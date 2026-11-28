@@ -13,7 +13,7 @@ from pathlib import Path
 
 from pc28touzhu.domain.rule_lab import ALLOWED_SETTLEMENT_RULE_IDS, apply_outcome, empty_stats
 from pc28touzhu.domain.rule_lab_risk import (
-    normalize_risk_policy, empty_risk_runtime, empty_risk_day, admit_risk, settle_risk,
+    normalize_risk_policy, empty_risk_runtime, empty_risk_day, admit_risk, settle_risk, close_risk_round,
 )
 from pc28touzhu.domain.rule_lab_comparison import risk_variants
 
@@ -159,7 +159,7 @@ class RuleLabStore:
             connection.execute('PRAGMA journal_mode=WAL')
         with self._connect(write=True) as c:
             version = c.execute('PRAGMA user_version').fetchone()[0]
-            if version not in (0, 1, 2, 3, 4, 5, 6, 7, 8):
+            if version not in (0, 1, 2, 3, 4, 5, 6, 7, 8, 9):
                 raise RuleLabError('store_unavailable', '模拟账本版本不兼容', 503)
             statements = [
                 '''CREATE TABLE IF NOT EXISTS lab_batches (
@@ -254,7 +254,9 @@ class RuleLabStore:
             queue_schema(c)
             from pc28touzhu.services.rule_lab_favorites import init_schema as favorite_schema
             favorite_schema(c)
-            c.execute('PRAGMA user_version=8')
+            from pc28touzhu.services.rule_lab_staking import init_schema as staking_schema
+            staking_schema(c)
+            c.execute('PRAGMA user_version=9')
 
     def storage_status(self):
         from pc28touzhu.services.rule_lab_storage import storage_status
@@ -300,6 +302,7 @@ class RuleLabStore:
         from pc28touzhu.services.rule_lab_queue import batch_fields
         result.update(batch_fields(c,row,result['continuation']))
         result.update(template_snapshot=_load(row['template_snapshot_json']),risk_template_snapshot=_load(row['risk_template_snapshot_json']),creation_request_id=row['creation_request_id'])
+        if _load(row['staking_policy_json']):result['staking_policy']=_load(row['staking_policy_json'])
         return result
 
     @staticmethod
@@ -310,13 +313,16 @@ class RuleLabStore:
                     WHERE e.batch_id=? LIMIT 1''',(row['id'],)).fetchone())
 
     def set_risk_policy(self,user_id,batch_id,policy,*,now):
-        policy=normalize_risk_policy(policy)
         with self._connect(write=True) as c:
             row=self._owned(c,user_id,batch_id)
             if c.execute('SELECT 1 FROM lab_study_batches WHERE batch_id=?',(batch_id,)).fetchone():
                 raise RuleLabError('study_managed','比较组子批次由比较队列统一管理，不能单独修改',409)
             if not self._risk_editable(c,row):
                 raise RuleLabError('risk_policy_locked','只有尚未启动且无模拟记录的暂停批次可以修改风控，请新建批次比较其他口径',409)
+            policy=normalize_risk_policy(policy,allow_natural_exit=_load(row['staking_policy_json']).get('mode')=='win_streak_roll')
+            if _load(row['staking_policy_json']):
+                from pc28touzhu.domain.rule_lab_staking import normalize_staking_policy
+                normalize_staking_policy(_load(row['staking_policy_json']),metric=row['metric'],stake_cents=row['stake_cents'],risk_policy=policy)
             c.execute("UPDATE lab_batches SET risk_policy_json=?,risk_template_snapshot_json='{}',revision=revision+1,updated_at=? WHERE id=?",(_dump(policy),now,batch_id))
             from pc28touzhu.services.rule_lab_management import _control
             _control(c,'batch',batch_id,user_id,now,optout=True)
@@ -375,7 +381,7 @@ class RuleLabStore:
     def _experiment(c,row):
         stats = _load(row['stats_json'])
         snapshot = _load(row['settlement_snapshot_json'])
-        return dict(id=row['id'],batch_id=row['batch_id'],name=row['name'],condition_key=row['condition_key'],condition=_load(row['condition_json']),
+        result=dict(id=row['id'],batch_id=row['batch_id'],name=row['name'],condition_key=row['condition_key'],condition=_load(row['condition_json']),
                     settlement_rule_id=row['settlement_rule_id'],settlement_rule_name=snapshot['rule']['name'],
                     settlement_odds=snapshot.get('resolved_odds') or snapshot.get('implemented_odds') or {},
                     legacy_odds=RuleLabStore._legacy_netdisk_odds(snapshot),
@@ -385,6 +391,12 @@ class RuleLabStore:
                     roi_percent=round(100*stats['net_cents']/stats['stake_cents'],2) if stats['stake_cents'] else None,
                     max_drawdown=stats['max_drawdown_cents']/100,sample_label='样本较少' if stats['settled_count']<100 else '仍需验证',
                     risk_state=RuleLabStore._risk_view(c,row))
+        funding=_load(c.execute('SELECT staking_policy_json FROM lab_batches WHERE id=?',(row['batch_id'],)).fetchone()[0])
+        if funding:
+            from pc28touzhu.domain.rule_lab_staking import staking_view
+            result['staking_policy']=funding
+            result['staking']=staking_view(funding,_load(row['staking_runtime_json']),stats,_load(row['risk_runtime_json']))
+        return result
 
     def create_batch(self, user_id, config, predictor_name, experiments, *, now, replay_input_basis=None):
         if replay_input_basis not in (None,'current_source'):
@@ -403,7 +415,7 @@ class RuleLabStore:
             bid = allocate_id(c,'lab_batches')
             c.execute('''INSERT INTO lab_batches (id,user_id,name,mode,predictor_id,predictor_name,metric,template_pack,
                 stake_cents,start_date,end_date,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)''',[bid]+params)
-            c.execute('UPDATE lab_batches SET risk_policy_json=? WHERE id=?',(_dump(normalize_risk_policy(config.get('risk_policy'))),bid))
+            c.execute('UPDATE lab_batches SET risk_policy_json=? WHERE id=?',(_dump(normalize_risk_policy(config.get('risk_policy'),allow_natural_exit=(config.get('staking_policy') or {}).get('mode')=='win_streak_roll')),bid))
             from pc28touzhu.services.rule_lab_templates import write_snapshots,check_selections
             check_selections(c,user_id,config)
             write_snapshots(c,bid,config)
@@ -416,6 +428,8 @@ class RuleLabStore:
                 c.execute('''INSERT INTO lab_experiments(id,batch_id,condition_key,name,condition_json,settlement_rule_id,
                     settlement_snapshot_json,stats_json) VALUES(?,?,?,?,?,?,?,?)''',
                     (allocate_id(c,'lab_experiments'),bid,e['condition_key'],e['name'],_dump(e['condition']),e['settlement_rule_id'],_dump(e['settlement_snapshot']),_dump(empty_stats())))
+            from pc28touzhu.services.rule_lab_staking import write_initial_staking
+            write_initial_staking(c,bid,config)
             return self._batch(c,self._owned(c,user_id,bid))
 
     def set_batch_state(self,user_id,batch_id,state,*,now):
@@ -440,7 +454,7 @@ class RuleLabStore:
             if row['status']=='completed':
                 raise RuleLabError('invalid_transition','已完成的历史回放不能重新启动，请新建批次',409)
             if state=='running':
-                normalize_risk_policy(_load(row['risk_policy_json']))
+                normalize_risk_policy(_load(row['risk_policy_json']),allow_natural_exit=_load(row['staking_policy_json']).get('mode')=='win_streak_roll')
                 self._require_space()
                 if _load(row['cursor_json']).get('input_expired'):
                     raise RuleLabError('input_expired','所需输入已过期，请新建实验批次',409)
@@ -485,7 +499,7 @@ class RuleLabStore:
     def comparison_preview(self,user_id,batch_id):
         with self._connect() as c:
             batch,experiments=self._comparison_source(c,user_id,batch_id)
-            variants=risk_variants(_load(batch['risk_policy_json']),metric=batch['metric'])
+            variants=risk_variants(_load(batch['risk_policy_json']),metric=batch['metric'],allow_natural_exit=_load(batch['staking_policy_json']).get('mode')=='win_streak_roll')
             count=sum(v['available'] for v in variants)
             return dict(source_batch_id=batch_id,variants=variants,candidate_count=count,new_experiments=count*len(experiments),
                         capacity=self._capacity(c),source_name=batch['name'],
@@ -508,6 +522,7 @@ class RuleLabStore:
             count=c.execute('SELECT COUNT(*) FROM lab_experiments WHERE batch_id=?',(child['id'],)).fetchone()[0]
             children.append(dict(batch_id=child['id'],variant_key=child['variant_key'],label=child['label'],status=child['status'],
                 processed_issues=child['processed_issues'],experiment_count=count,changes=_load(child['change_json']),error=child['error']))
+            if _load(child['staking_policy_json']):children[-1]['staking_policy']=_load(child['staking_policy_json'])
             signatures.append((evidence.get('digest'),evidence.get('count',0),evidence.get('warm_count',0),
                                evidence.get('first_issue'),evidence.get('last_issue'),json.dumps(_load(child['skip_counts_json']),sort_keys=True)))
             conflict|=bool(evidence.get('conflict'))
@@ -527,6 +542,8 @@ class RuleLabStore:
         result=dict(id=row['id'],name=row['name'],source_batch_id=row['source_batch_id'],status=row['status'],created_at=row['created_at'],
                     updated_at=row['updated_at'],cutoff_issue=row['cutoff_issue'],cutoff_at=row['cutoff_at'],error=row['error'],waiting_reason=waiting,
                     children=children,completed_children=complete,total_children=len(children),comparable=comparable,comparison_reason=reason,actual_coverage=coverage,review_required=review_required)
+        if row['kind']=='staking':
+            result.update(kind='staking',origin=_load(row['origin_snapshot_json']))
         from pc28touzhu.services.rule_lab_series import study_summary
         continuation=study_summary(c,row)
         result['continuation']=continuation
@@ -547,7 +564,7 @@ class RuleLabStore:
                 if existing['request_hash']!=request_hash:raise RuleLabError('request_conflict','同一请求标识不能用于不同的比较组',409)
                 return dict(study=self._study(c,existing),created=False)
             batch,experiments=self._comparison_source(c,user_id,source_batch_id)
-            variants=[v for v in risk_variants(_load(batch['risk_policy_json']),metric=batch['metric']) if v['available']]
+            variants=[v for v in risk_variants(_load(batch['risk_policy_json']),metric=batch['metric'],allow_natural_exit=_load(batch['staking_policy_json']).get('mode')=='win_streak_roll') if v['available']]
             if len(variants)<2:raise RuleLabError('invalid_input','至少需要两种不同且有效的风控候选')
             self._require_space()
             if self._capacity(c)['saved']+len(variants)*len(experiments)>MAX_TOTAL_EXPERIMENTS:
@@ -570,6 +587,9 @@ class RuleLabStore:
                     c.execute('''INSERT INTO lab_experiments(id,batch_id,condition_key,name,condition_json,settlement_rule_id,
                         settlement_snapshot_json,stats_json) VALUES(?,?,?,?,?,?,?,?)''',(allocate_id(c,'lab_experiments'),bid,experiment['condition_key'],experiment['name'],
                         experiment['condition_json'],experiment['settlement_rule_id'],experiment['settlement_snapshot_json'],_dump(empty_stats())))
+                if _load(batch['staking_policy_json']):
+                    from pc28touzhu.services.rule_lab_staking import write_initial_staking
+                    write_initial_staking(c,bid,dict(metric=batch['metric'],stake_cents=batch['stake_cents'],risk_policy=variant['policy'],staking_policy=_load(batch['staking_policy_json'])))
                 c.execute('INSERT INTO lab_study_batches(study_id,batch_id,variant_key,position,label,change_json) VALUES(?,?,?,?,?,?)',
                     (sid,bid,variant['key'],position,variant['label'],_dump(variant['changes'])))
             return dict(study=self._study(c,self._owned_study(c,user_id,sid)),created=True)
@@ -758,6 +778,8 @@ class RuleLabStore:
         result=monthly_report(internal,_load(experiment['stats_json']),daily,now=now,observed_at=observed,
                               cutoff_at=cutoff,first_observed_at=first_observed,pending_since=pending)
         result['snapshots']=snapshots_for_experiment(c,experiment['id'])
+        if internal.get('staking_policy'):
+            result['staking']=RuleLabStore._experiment(c,experiment)['staking']
         return result
 
     def worker_status(self,*,now):
@@ -782,6 +804,8 @@ class RuleLabStore:
         result['cursor']=_load(result.pop('cursor_json'))
         result['skip_counts']=_load(result.pop('skip_counts_json'))
         result['risk_policy']=_load(result.pop('risk_policy_json'))
+        funding=_load(result.pop('staking_policy_json','{}'))
+        if funding:result['staking_policy']=funding
         return result
 
     def list_work_batches(self):
@@ -829,6 +853,7 @@ class RuleLabStore:
                 experiments.append(dict(id=row['id'],batch_id=row['batch_id'],name=row['name'],condition=_load(row['condition_json']),
                     settlement_snapshot=_load(row['settlement_snapshot_json']),settlement_rule_id=row['settlement_rule_id'],stats=_load(row['stats_json']),
                     risk_runtime={**empty_risk_runtime(),**_load(row['risk_runtime_json'])}))
+                if _load(batch['staking_policy_json']):experiments[-1]['staking_runtime']=_load(row['staking_runtime_json'])
             return dict(batch=self._work_batch(c,batch),experiments=experiments)
 
     def input_evidence(self,predictor_id,issue_no):
@@ -921,6 +946,10 @@ class RuleLabStore:
             experiments={r['id']:dict(r) for r in c.execute('SELECT * FROM lab_experiments WHERE batch_id=?',(batch_id,))}
             stats={eid:_load(e['stats_json']) for eid,e in experiments.items()}
             policy=_load(batch['risk_policy_json'])
+            funding=_load(batch['staking_policy_json'])
+            funds={eid:_load(e['staking_runtime_json']) for eid,e in experiments.items()} if funding else {}
+            if funding:
+                from pc28touzhu.domain.rule_lab_staking import admit_staking,settle_stake,close_staking_round
             round_mode=policy.get('mode')=='round'
             runtimes={eid:{**empty_risk_runtime(),**_load(e['risk_runtime_json'])} for eid,e in experiments.items()}
             if round_mode and len({str(d['issue_no']) for d in decisions})>1:
@@ -930,31 +959,41 @@ class RuleLabStore:
             applied_outcomes=[]
             for decision in sorted(decisions,key=lambda d:(_issue(d['issue_no']),d['experiment_id'])):
                 eid=decision['experiment_id']; issue=_issue(decision['issue_no'])
-                if eid not in experiments or decision['stake_cents']!=batch['stake_cents'] or decision['decision_mode']!=batch['mode']:
+                if eid not in experiments or (not funding and decision['stake_cents']!=batch['stake_cents']) or decision['decision_mode']!=batch['mode']:
                     raise ValueError('决策与实验不一致')
                 if issue<=max(old_watermark,experiments[eid]['last_decided_issue']):
                     continue
                 conflict=False if continuous else c.execute('''SELECT COALESCE((SELECT conflict FROM lab_predictions WHERE predictor_id=? AND issue_no=?),0)
                     OR COALESCE((SELECT conflict FROM lab_draws WHERE issue_no=?),0)''',
                     (batch['predictor_id'],str(decision['issue_no']),str(decision['issue_no']))).fetchone()[0]
-                round_no=None;risk_date=None
+                round_no=None;risk_date=None;staking_context={}
+                if funding and conflict:
+                    continue  # 冲突输入未成为有效下注，不冻结任何资金。
                 if round_mode and not conflict:
                     risk_date=decision.get('risk_date') or _day(decision.get('target_open_at') or decision['decided_at'])
                     if not isinstance(risk_date,str) or datetime.strptime(risk_date,'%Y-%m-%d').date().isoformat()!=risk_date:
                         raise ValueError('风险日期无效')
                     pending_count=c.execute("SELECT COUNT(*) FROM lab_decisions WHERE experiment_id=? AND status='pending'",(eid,)).fetchone()[0]
-                    admitted=admit_risk(policy,runtimes[eid],self._risk_day(c,eid,risk_date),issue_no=str(issue),
-                        at=decision['decided_at'],matched=decision.get('condition_matched') is True,pending_count=pending_count)
+                    if funding:
+                        admitted=admit_staking(funding,funds[eid],policy,runtimes[eid],self._risk_day(c,eid,risk_date),
+                            decision,base_stake_cents=batch['stake_cents'],pending_count=pending_count)
+                        funds[eid]=admitted['runtime'];runtimes[eid]=admitted['risk_runtime'];dirty.add(eid)
+                        if admitted['closed_round']:self._save_round(c,eid,admitted['closed_round'],now)
+                        staking_context=admitted['context']
+                    else:
+                        admitted=admit_risk(policy,runtimes[eid],self._risk_day(c,eid,risk_date),issue_no=str(issue),
+                            at=decision['decided_at'],matched=decision.get('condition_matched') is True,pending_count=pending_count)
+                        if admitted['allowed']:runtimes[eid]=admitted['runtime']
                     if not admitted['allowed']:
                         result['risk_blocked']=result.get('risk_blocked',0)+1
                         continue
-                    runtimes[eid]=admitted['runtime'];round_no=runtimes[eid]['active_round']['round_no']
+                    round_no=runtimes[eid]['active_round']['round_no']
                     self._save_risk_day(c,eid,admitted['day'])
                     self._save_round(c,eid,runtimes[eid]['active_round'],now)
                 cur=c.execute('''INSERT OR IGNORE INTO lab_decisions(experiment_id,issue_no,issue_key,bet_value,stake_cents,
-                    decided_at,decision_mode,feature_issue_no,condition_value_json,round_no,risk_date) VALUES(?,?,?,?,?,?,?,?,?,?,?)''',
+                    decided_at,decision_mode,feature_issue_no,condition_value_json,round_no,risk_date,staking_context_json) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)''',
                     (eid,str(decision['issue_no']),issue,decision['bet_value'],decision['stake_cents'],decision['decided_at'],decision['decision_mode'],
-                     decision.get('feature_issue_no'),_dump(decision.get('condition_value')),round_no,risk_date))
+                     decision.get('feature_issue_no'),_dump(decision.get('condition_value')),round_no,risk_date,_dump(staking_context)))
                 if cur.rowcount:
                     stats[eid]['trigger_count']+=1; dirty.add(eid);result['inserted_decisions']+=1
                     experiments[eid]['last_decided_issue']=issue
@@ -981,6 +1020,9 @@ class RuleLabStore:
                         continue
                     if issue<experiments[eid]['last_settled_issue']:
                         raise ValueError('结算必须按期号顺序处理')
+                    if funding:
+                        funded_outcome=settle_stake(funding,funds[eid],_load(pending['staking_context_json']),outcome)
+                        funds[eid]=funded_outcome['runtime']
                     stats[eid]=apply_outcome(stats[eid],outcome,stake_cents=pending['stake_cents'])
                     c.execute('UPDATE lab_experiments SET last_settled_issue=? WHERE id=?',(issue,eid))
                     experiments[eid]['last_settled_issue']=issue
@@ -991,6 +1033,9 @@ class RuleLabStore:
                 else:
                     if outcome.get('result_type') is not None or outcome.get('net_cents') is not None:
                         raise ValueError('跳过的决策不能记收益')
+                    if funding:
+                        funded_outcome=settle_stake(funding,funds[eid],_load(pending['staking_context_json']),outcome)
+                        funds[eid]=funded_outcome['runtime']
                     stats[eid]['skipped_count']+=1;result['skipped']+=1
                     self._daily(c,eid,_day(outcome['settled_at']),skipped_count=1)
                 if round_mode and pending['round_no'] is not None:
@@ -1000,8 +1045,16 @@ class RuleLabStore:
                     risk_day=self._risk_day(c,eid,_day(outcome['settled_at']))
                     settled_risk=settle_risk(policy,runtimes[eid],risk_day,outcome)
                     runtimes[eid]=settled_risk['runtime']
+                    closed=settled_risk['closed_round']
+                    if funding and not closed and funded_outcome['strategy_close_reason']:
+                        closure=close_risk_round(runtimes[eid],reason=funded_outcome['strategy_close_reason'],
+                            at=outcome['settled_at'],issue_no=outcome['issue_no'])
+                        runtimes[eid]=closure['runtime'];closed=closure['closed_round']
+                    if funding and closed:
+                        funds[eid]=close_staking_round(funding,funds[eid],round_summary=closed,reason=closed['stop_reason'],
+                            issue_no=outcome['issue_no'],stat_date=_day(outcome['settled_at']),action=funded_outcome['after_close_action'])
                     self._save_risk_day(c,eid,settled_risk['day'])
-                    self._save_round(c,eid,settled_risk['closed_round'] or runtimes[eid]['active_round'],now)
+                    self._save_round(c,eid,closed or runtimes[eid]['active_round'],now)
                 dirty.add(eid)
                 # Persist results and remove their pending input in the same
                 # transaction. Last-decided/settled watermarks survive deletion.
@@ -1009,6 +1062,7 @@ class RuleLabStore:
                 applied_outcomes.append(outcome)
             for eid in dirty:
                 c.execute('UPDATE lab_experiments SET stats_json=?,risk_runtime_json=? WHERE id=?',(_dump(stats[eid]),_dump(runtimes[eid]),eid))
+                if funding:c.execute('UPDATE lab_experiments SET staking_runtime_json=? WHERE id=?',(_dump(funds[eid]),eid))
             if cursor.get('evidence') is not None:
                 conflict=bool(input_conflict_outcomes) or any(r.get('conflict') for r in draws) or progress.get('status')=='error'
                 if conflict:cursor={**cursor,'evidence':{**cursor['evidence'],'conflict':True}}

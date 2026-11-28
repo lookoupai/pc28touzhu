@@ -15,9 +15,9 @@ __APP_SHELL__
     </header>
     <div id="labSelectionBar" class="lab-selection-bar">
         <div id="labBatchSelection" class="lab-field"><label for="labBatchSelect">实验批次</label><select id="labBatchSelect"><option value="">读取批次…</option></select></div>
-        <div id="labStudySelection" class="lab-field" hidden><label for="labStudySelect">风控比较组</label><select id="labStudySelect"><option value="">读取比较组…</option></select></div>
+        <div id="labStudySelection" class="lab-field" hidden><label for="labStudySelect">方案比较组</label><select id="labStudySelect"><option value="">读取比较组…</option></select></div>
     </div>
-    <div id="labResultTabs" class="lab-result-tabs" role="tablist" aria-label="结果类型"><button id="labTabExperiments" type="button" role="tab" aria-selected="true" aria-controls="labResults">实验结果</button><button id="labTabStudies" type="button" role="tab" aria-selected="false" aria-controls="labStudyResults" tabindex="-1">风控对比</button></div>
+    <div id="labResultTabs" class="lab-result-tabs" role="tablist" aria-label="结果类型"><button id="labTabExperiments" type="button" role="tab" aria-selected="true" aria-controls="labResults">实验结果</button><button id="labTabStudies" type="button" role="tab" aria-selected="false" aria-controls="labStudyResults" tabindex="-1">方案对比</button></div>
     <div class="lab-results-toolbar">
         <div class="lab-view-switch" role="group" aria-label="结果视图"><button id="labViewOverview" type="button" data-result-view="overview" aria-pressed="true">概览</button><button id="labViewMonthly" type="button" data-result-view="monthly" aria-pressed="false">月度</button><button id="labViewRisk" type="button" data-result-view="risk" aria-pressed="false">风险</button></div>
         <label id="labMonthlyMetricField" class="lab-monthly-metric" hidden>月度指标<select id="labMonthlyMetricSelect"><option value="roi">投注收益率</option><option value="drawdown">日结回撤</option></select></label>
@@ -125,7 +125,7 @@ __APP_SHELL__
         <details id="labStudyTools" class="lab-owner-tools"><summary>比较操作与方案筛选</summary>
         <div class="lab-section-heading"><h2 id="labStudyTitle"></h2><div class="lab-actions"><button id="labManageStudyButton" class="lab-button" type="button" aria-controls="labManagementPanel">管理比较组</button><button id="labStudyContinuationButton" class="lab-button" type="button" aria-controls="labContinuationPanel" aria-expanded="false">增量续算</button><button id="labStudyStateButton" class="lab-button" type="button">启动比较队列</button><button id="labStudyExportButton" class="lab-button" type="button">导出比较 CSV</button></div></div>
         <p id="labStudyMeta" class="lab-muted"></p><p id="labStudyNotice" class="lab-note"></p><div id="labStudyProgress"></div>
-        <div class="lab-form-grid"><div class="lab-field"><label for="labStudyVariant">风控方案筛选</label><select id="labStudyVariant"><option value="">全部风控方案</option></select></div><div class="lab-field"><label for="labStudySettlement">结算筛选</label><select id="labStudySettlement"><option value="">两套OK结算</option><option value="pc28_netdisk_regular">OK游戏网盘</option><option value="pc28_high_regular">OK游戏高赔常规</option></select></div><div class="lab-field"><label for="labStudyCondition">触发条件筛选</label><select id="labStudyCondition"><option value="">全部条件</option></select></div></div>
+        <div class="lab-form-grid"><div class="lab-field"><label for="labStudyVariant">方案筛选</label><select id="labStudyVariant"><option value="">全部方案</option></select></div><div class="lab-field"><label for="labStudySettlement">结算筛选</label><select id="labStudySettlement"><option value="">两套OK结算</option><option value="pc28_netdisk_regular">OK游戏网盘</option><option value="pc28_high_regular">OK游戏高赔常规</option></select></div><div class="lab-field"><label for="labStudyCondition">触发条件筛选</label><select id="labStudyCondition"><option value="">全部条件</option></select></div></div>
         <p class="lab-muted">各行是互斥模拟，不合计为实际利润。ROI差为百分点，回撤差为方案减基准（负值代表更小）；没有足够样本不代表稳定优势。</p>
         </details>
         <div class="lab-result-toolbar"><p id="labObservationStudySummary" class="lab-muted"></p><label for="labStudySort">比较排序<select id="labStudySort"><option value="paired">按条件及风控配对</option><option value="observation">观察达标优先</option><option value="minimum_roi">最低月收益率从高到低</option><option value="monthly_spread">月收益率差距从小到大</option><option value="monthly_drawdown">月回撤注数从低到高</option></select></label></div>
@@ -150,6 +150,7 @@ __APP_SHELL__
                 <div class="lab-field" id="labDefinitionStartField"><label for="labDefinitionStart">新配置开始日期</label><input id="labDefinitionStart" type="date"></div>
                 <div class="lab-field" id="labDefinitionEndField"><label for="labDefinitionEnd">新配置结束日期</label><input id="labDefinitionEnd" type="date"></div>
             </div>
+            <div id="labDefinitionFunding"></div>
             <fieldset class="lab-risk-box"><legend>新配置风控</legend><div class="lab-field"><label for="labDefinitionRiskTemplate">风控模板</label><select id="labDefinitionRiskTemplate"><option value="manual">原实验风控 / 手动配置</option></select></div><div id="labDefinitionRiskEditor"></div></fieldset>
             <p id="labDefinitionCount" class="lab-muted"></p><div class="lab-actions"><button id="labDefinitionSave" class="lab-button lab-button-primary" type="submit">保存修改</button><button id="labDefinitionCancel" class="lab-button" type="button">取消编辑</button></div>
         </form>
@@ -191,8 +192,9 @@ __APP_SHELL__
     </section>
 
     <section id="labExperimentDetail" class="lab-panel lab-drawer" aria-labelledby="labDetailTitle" hidden role="dialog" aria-modal="true" tabindex="-1">
-        <div class="lab-section-heading lab-drawer-heading"><div><p class="lab-kicker">实验详情</p><h2 id="labDetailTitle" tabindex="-1"></h2></div><button id="labFavoriteDetailButton" class="lab-button" type="button">收藏候选</button><button id="labCloseDetailButton" class="lab-button" type="button">关闭详情</button></div>
+        <div class="lab-section-heading lab-drawer-heading"><div><p class="lab-kicker">实验详情</p><h2 id="labDetailTitle" tabindex="-1"></h2></div><button id="labStakingDetailButton" class="lab-button" type="button">比较资金策略</button><button id="labFavoriteDetailButton" class="lab-button" type="button">收藏候选</button><button id="labCloseDetailButton" class="lab-button" type="button">关闭详情</button></div>
         <p id="labDetailObservation" class="lab-note"></p><p id="labDetailMeta" class="lab-muted"></p><dl id="labDetailComparison" class="lab-summary" hidden></dl><div id="labDetailRuntime"></div><div id="labDetailFeedback" class="lab-feedback" role="status"></div>
+        <section id="labFundingResult" class="lab-risk-box" hidden></section>
         <section id="labAmountProjection" class="lab-risk-box" aria-label="每注金额换算" hidden>
             <div class="lab-section-heading"><div class="lab-field lab-initial-capital"><label for="labDisplayStake">展示每注金额</label><input id="labDisplayStake" type="number" min="0" max="10000" step="1" aria-describedby="labAmountEstimateNote labAmountEstimateFeedback" aria-invalid="false"></div><button id="labAmountReset" class="lab-button" type="button">恢复原金额</button></div>
             <p id="labAmountEstimateNote" class="lab-note"></p>
@@ -213,11 +215,11 @@ __APP_SHELL__
             <div class="lab-table-scroll" role="region" aria-label="月度成绩表，可横向滚动" tabindex="0"><table class="lab-table"><caption>北京时间自然月；部分月份与无交易月份不计入月度胜率。月内回撤按日结算统计，可能低于逐笔回撤。</caption><thead><tr><th scope="col">月份</th><th scope="col">统计状态</th><th scope="col">结算笔数</th><th scope="col">累计投注额</th><th scope="col">月度净利润</th><th scope="col">投注收益率</th><th scope="col">盈利 / 亏损 / 投注天数</th><th scope="col">最差单日盈亏</th><th scope="col">最大回撤金额（日结）</th></tr></thead><tbody id="labMonthlyBody"></tbody></table></div>
             <h3 class="lab-report-subtitle">资金表现</h3>
             <p id="labCapitalStake" class="lab-note"></p>
-            <div class="lab-field lab-initial-capital"><label for="labInitialCapital">初始资金</label><input id="labInitialCapital" type="number" min="0" max="1000000000" step="1" placeholder="例如：1000" aria-describedby="labCapitalBasis"><span id="labCapitalBasis" class="lab-muted">本金用于计算资金曲线与收益率，不随展示每注金额自动改变。</span></div>
+            <div id="labCapitalProjectionInput" class="lab-field lab-initial-capital"><label for="labInitialCapital">初始资金</label><input id="labInitialCapital" type="number" min="0" max="1000000000" step="1" placeholder="例如：1000" aria-describedby="labCapitalBasis"><span id="labCapitalBasis" class="lab-muted">本金用于计算资金曲线与收益率，不随展示每注金额自动改变。</span></div>
             <div id="labCapitalFeedback" class="lab-feedback" role="status"></div>
             <dl id="labCapitalSummary" class="lab-summary"></dl>
             <div id="labEquityChart" class="lab-monthly-chart"></div>
-            <p class="lab-muted">资金曲线按每日结算统计；最大回撤率 = 各日相对此前最高资金的下降比例中的最大值。日内亏损可能更大。当前结果未单独建模费用或多策略同时占款，初始资金只是报表参数，不是最低本金建议。</p>
+            <p id="labCapitalCurveNote" class="lab-muted">资金曲线按每日结算统计；最大回撤率 = 各日相对此前最高资金的下降比例中的最大值。日内亏损可能更大。当前结果未单独建模费用或多策略同时占款，初始资金只是报表参数，不是最低本金建议。</p>
         </section>
         <h3>最近每日成绩</h3><div class="lab-table-scroll" role="region" aria-label="每日成绩表，可横向滚动" tabindex="0"><table class="lab-table"><caption>最多显示最近 90 天；未显示的日期不等于没有记录。</caption><thead><tr><th scope="col">日期</th><th scope="col">结算数</th><th scope="col">实赔 / 退本 / 全亏</th><th scope="col">投注额</th><th scope="col">净收益</th></tr></thead><tbody id="labDailyBody"></tbody></table></div>
         </div>
@@ -232,9 +234,14 @@ __APP_SHELL__
 <div id="labResearchTabs" class="lab-actions" role="tablist" aria-label="研究工具"><button class="lab-button" role="tab" data-research-tab="rankings">来源排名</button><button class="lab-button" role="tab" data-research-tab="favorites">候选收藏</button><button class="lab-button" role="tab" data-research-tab="bulk">批量管理</button><button class="lab-button" role="tab" data-research-tab="quality">数据质量</button></div>
 <p id="labResearchFeedback" class="lab-feedback" role="status" tabindex="-1"></p><div id="labResearchBody"></div>
 </section>
+<section id="labStakingPanel" class="lab-panel lab-drawer lab-self-service" hidden role="dialog" aria-modal="true" aria-labelledby="labStakingTitle" tabindex="-1">
+<div class="lab-drawer-heading"><div><p class="lab-kicker">同条件资金研究</p><h2 id="labStakingTitle">比较资金策略</h2></div><button id="labStakingClose" class="lab-button" type="button">关闭</button></div>
+<div id="labStakingLeave" class="lab-note" hidden role="alert"><p>有尚未保存的修改。</p><div class="lab-actions"><button id="labStakingDiscard" class="lab-button" type="button">放弃修改并关闭</button><button id="labStakingStay" class="lab-button" type="button">继续编辑</button></div></div>
+<p id="labStakingFeedback" class="lab-feedback" role="status" tabindex="-1"></p><div id="labStakingBody"></div>
+</section>
 </main>
 <div id="labDrawerBackdrop" class="lab-drawer-backdrop" hidden></div>
 __ACCOUNT_DIALOG__
-<script src="/assets/ui-text.js"></script><script src="/assets/auth-panel.js"></script><script src="/assets/account-menu.js"></script><script src="/assets/auth-guard.js"></script><script src="/assets/rule_lab.js"></script><script src="/assets/rule_lab_self_service.js"></script><script src="/assets/rule_lab_research.js"></script>
+<script src="/assets/ui-text.js"></script><script src="/assets/auth-panel.js"></script><script src="/assets/account-menu.js"></script><script src="/assets/auth-guard.js"></script><script src="/assets/rule_lab_staking.js"></script><script src="/assets/rule_lab.js"></script><script src="/assets/rule_lab_self_service.js"></script><script src="/assets/rule_lab_research.js"></script>
 </body>
 </html>

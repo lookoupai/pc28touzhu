@@ -9,10 +9,10 @@ from decimal import Decimal
 from pc28touzhu.domain.rule_lab_risk import normalize_risk_policy
 
 
-def risk_variants(policy, *, metric):
+def risk_variants(policy, *, metric, allow_natural_exit=False):
     if metric not in ('big_small','odd_even','combo'):
         raise ValueError('不支持的实验玩法')
-    original=normalize_risk_policy(policy)
+    original=normalize_risk_policy(policy,allow_natural_exit=allow_natural_exit)
     if original['mode']!='round':raise ValueError('只有按轮风控批次可以生成比较组')
     result=[dict(key='baseline',label='原风控基准',available=True,reason='',policy=copy.deepcopy(original),changes=['完整复制原风控'])]
     for key,label,section,field in [('round_tp_half','提前止盈','round','profit_target'),
@@ -47,13 +47,13 @@ def risk_variants(policy, *, metric):
     seen=set()
     for item in result:
         if not item['available']:continue
-        current=normalize_risk_policy(item['policy'])
+        current=normalize_risk_policy(item['policy'],allow_natural_exit=allow_natural_exit)
         fingerprint=json.dumps({k:v for k,v in current.items() if k!='source'},sort_keys=True,separators=(',',':'))
         if fingerprint in seen:
             item.update(available=False,reason='与已有候选无有效差异',policy=None);continue
         seen.add(fingerprint)
         if item['key']!='baseline' and current.get('source'):current['source']['modified']=True
-        item['policy']=normalize_risk_policy(current)
+        item['policy']=normalize_risk_policy(current,allow_natural_exit=allow_natural_exit)
     return result
 
 

@@ -236,12 +236,20 @@ class RuleLabWorker:
             matched = match_cache[key]
             round_mode=work['batch'].get('risk_policy',{}).get('mode')=='round'
             continuing=round_mode and bool(experiment.get('risk_runtime',{}).get('active_round'))
-            if matched['matched'] or continuing:
+            restarting=experiment.get('staking_runtime',{}).get('state')=='continuation'
+            if matched['matched'] or continuing or restarting:
+                risk_date=_time(target_open_at or decided_at).astimezone(SHANGHAI).date().isoformat()
+                amount=work['batch']['stake_cents']
+                if work['batch'].get('staking_policy'):
+                    from pc28touzhu.domain.rule_lab_staking import plan_stake
+                    planned=plan_stake(work['batch']['staking_policy'],experiment['staking_runtime'],
+                        base_stake_cents=amount,issue_no=issue,feature_issue_no=features['latest_issue_no'],
+                        stat_date=risk_date,starting=not continuing)
+                    amount=planned['stake_cents']
                 decisions.append(dict(experiment_id=experiment['id'], issue_no=issue, bet_value=value,
-                    stake_cents=work['batch']['stake_cents'], decided_at=decided_at,
+                    stake_cents=amount, decided_at=decided_at,
                     decision_mode=work['batch']['mode'], feature_issue_no=features['latest_issue_no'],
-                    condition_value=matched['value'],condition_matched=matched['matched'],
-                    risk_date=_time(target_open_at or decided_at).astimezone(SHANGHAI).date().isoformat()))
+                    condition_value=matched['value'],condition_matched=matched['matched'],risk_date=risk_date))
         return decisions
 
     def _observe_live(self, batch_id):

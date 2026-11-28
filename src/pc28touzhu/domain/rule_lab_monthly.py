@@ -139,7 +139,7 @@ def monthly_report(batch, stats, daily, *, now, observed_at=None, cutoff_at=None
         points.append(dict(date=day['stat_date'],cumulative_net_cents=cumulative))
     full_curve=(month_index(first)==month_index(start) and opening_net==0
                 and sum(d['settled_count'] for d in curve_days)==stats['settled_count'])
-    return dict(timezone='Asia/Shanghai',rows=rows,
+    result=dict(timezone='Asia/Shanghai',rows=rows,
         time_complete=bool(batch.get('processed_issues',0)>0 and observed and batch['status']=='completed'
                            and local_time(now).date()>end
                            and (not continuous or 'completed_through_date' not in continuation
@@ -161,3 +161,8 @@ def monthly_report(batch, stats, daily, *, now, observed_at=None, cutoff_at=None
             max_drawdown=stats['max_drawdown_cents']/100,net_profit=stats['net_cents']/100,
             batch_status=batch['status'],scope='entire_processed_interval',
             available=stats['settled_count']>0 and stats['max_drawdown_cents']>0))
+
+    if batch.get('staking_policy'):
+        result['capital'].update(amount_basis='actual',projection_allowed=False,staking_policy=batch['staking_policy'],
+            initial_capital_cents=int(round(batch['staking_policy']['initial_capital']*100)))
+    return result

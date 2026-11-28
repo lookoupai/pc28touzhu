@@ -105,11 +105,15 @@ def rankings(store,uid,payload,*,now):
             for row in c.execute('SELECT * FROM lab_daily WHERE experiment_id IN ('+','.join('?' for _ in eids)+') AND stat_date>=? AND stat_date<=? ORDER BY experiment_id,stat_date',eids+[window['start_date'],window['end_date']]):daily[row['experiment_id']].append(row)
         items=[];groups={}
         for exp in experiments:
-            batch=batches[exp['batch_id']];observation=observations[exp['id']];policy=normalize_risk_policy(_load(batch['risk_policy_json']));policy={k:v for k,v in policy.items() if k!='source'}
+            batch=batches[exp['batch_id']];observation=observations[exp['id']];policy=normalize_risk_policy(_load(batch['risk_policy_json']),allow_natural_exit=_load(batch['staking_policy_json']).get('mode')=='win_streak_roll');policy={k:v for k,v in policy.items() if k!='source'}
             snapshot=_load(exp['settlement_snapshot_json']);frozen_condition=_load(exp['condition_json'])
             semantic={k:v for k,v in frozen_condition.items() if k not in ('name','condition_key')}
-            key=fingerprint(dict(condition=semantic,settlement=settlement_behavior(snapshot,metric),risk=policy,stake_cents=batch['stake_cents'],mode=batch['mode'],window=window))
+            identity=dict(condition=semantic,settlement=settlement_behavior(snapshot,metric),risk=policy,stake_cents=batch['stake_cents'],mode=batch['mode'],window=window)
+            funding=_load(batch['staking_policy_json'])
+            if funding:identity.update(staking_policy=funding,start_date=batch['start_date'])
+            key=fingerprint(identity)
             if key not in groups:groups[key]=dict(key=key,label='口径 '+str(len(groups)+1),eligible_count=0,sources=set(),stake_cents=batch['stake_cents'],risk_policy=policy,settlement=settlement_behavior(snapshot,metric))
+            if funding:groups[key].update(staking_policy=funding,start_date=batch['start_date'])
             blocked=list(observation['quality']['blockers'])
             if batch['mode']!='backtest':blocked.append('not_backtest')
             if batch['status']=='deleting':blocked.append('deleting')
@@ -125,6 +129,7 @@ def rankings(store,uid,payload,*,now):
                 rank=None,eligible=not blocked,reasons=[dict(code=v,message=REASONS.get(v,v)) for v in dict.fromkeys(blocked)],
                 metrics=dict(net_cents=net,stake_cents=stake,roi_percent=round(net/stake*100,6) if stake else None,settled_count=count,betting_days=sum(v['settled_count']>0 for v in values),daily_drawdown_cents=drawdown if count else None),
                 observation=observation,favorite_id=favs.get(exp['id']),source_updated_at=batch['updated_at'])
+            if funding:item.update(staking_policy=funding,start_date=batch['start_date'])
             if not blocked:groups[key]['eligible_count']+=1;groups[key]['sources'].add(batch['predictor_id'])
             items.append(item)
         metric_key={'roi':'roi_percent','net_profit':'net_cents','drawdown':'daily_drawdown_cents'}[sort]
@@ -143,6 +148,9 @@ def rankings(store,uid,payload,*,now):
                 row['rank']=rank;previous=actual
         items.sort(key=lambda r:(r['group_label'],not r['eligible'],value(r),r['experiment_id']))
         public_groups=[dict(key=g['key'],label=g['label'],eligible_count=g['eligible_count'],source_count=len(g['sources']),stake_cents=g['stake_cents'],risk_policy=g['risk_policy'],settlement=g['settlement']) for g in groups.values()]
+        for public in public_groups:
+            if groups[public['key']].get('staking_policy'):
+                public.update(staking_policy=groups[public['key']]['staking_policy'],start_date=groups[public['key']]['start_date'])
         revision='ranking:'+fingerprint(dict(filters=filters,window=window,items=items,groups=public_groups));offset=0
         if payload['cursor'] is not None:
             cursor=decode_cursor(payload['cursor'])

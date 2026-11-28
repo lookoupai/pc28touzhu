@@ -95,6 +95,8 @@ def _configuration(c,rows):
     values=[]
     for row in rows:
         value={key:row[key] for key in ('id','predictor_id','metric','template_pack','stake_cents','risk_policy_json')}
+        if 'staking_policy_json' in row.keys() and _load(row['staking_policy_json']):
+            value['staking_policy_json']=row['staking_policy_json']
         value['experiments']=[{key:e[key] for key in ('id','condition_key','condition_json','settlement_rule_id','settlement_snapshot_json')}
             for e in c.execute('SELECT * FROM lab_experiments WHERE batch_id=? ORDER BY id',(row['id'],))]
         values.append(value)
@@ -876,9 +878,13 @@ def create_archive_replay(store,user_id,batch_id,experiment_id,config,*,now):
         c.execute('''INSERT INTO lab_batches(id,user_id,name,mode,predictor_id,predictor_name,metric,template_pack,stake_cents,
             start_date,end_date,status,created_at,updated_at,risk_policy_json) VALUES(?,?,?,'backtest',?,?,?,?,?,?,?,'paused',?,?,?)''',
             (bid,user_id,config['name'],source['predictor_id'],source['predictor_name'],source['metric'],source['template_pack'],config['stake_cents'],
-             start_date,chunk_end,now,now,_dump(normalize_risk_policy(config['risk_policy']))))
+             start_date,chunk_end,now,now,_dump(normalize_risk_policy(config['risk_policy'],allow_natural_exit=(config.get('staking_policy') or {}).get('mode')=='win_streak_roll'))))
         c.execute('''INSERT INTO lab_experiments(id,batch_id,condition_key,name,condition_json,settlement_rule_id,settlement_snapshot_json,stats_json)
             VALUES(?,?,?,?,?,?,?,?)''',(allocate_id(c,'lab_experiments'),bid,original['condition_key'],original['name'],original['condition_json'],original['settlement_rule_id'],original['settlement_snapshot_json'],_dump(empty_stats())))
+        from pc28touzhu.services.rule_lab_staking import write_initial_staking
+        if _load(source['staking_policy_json']) and not config.get('staking_policy'):
+            config=dict(config,staking_policy=_load(source['staking_policy_json']))
+        write_initial_staking(c,bid,config)
         new=c.execute('SELECT * FROM lab_batches WHERE id=?',(bid,)).fetchone();config_hash=_configuration(c,[new])
         sid=allocate_id(c,'lab_series')
         c.execute('''INSERT INTO lab_series(id,owner_kind,owner_id,user_id,predictor_id,stream_id,configuration_hash,state,created_at,updated_at,

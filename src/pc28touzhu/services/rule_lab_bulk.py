@@ -34,7 +34,7 @@ def blockers_for(cap,batches,experiments):
 
 
 def _bulk_rows(service,user_id,payload,now):
-    validate_request(payload,BULK_FIELDS,optional=('name_pattern','names'))
+    validate_request(payload,BULK_FIELDS,optional=('name_pattern','names','staking_policy'))
     sources=payload['sources'];metrics=payload['metric_configs'];warnings=[]
     if not isinstance(sources,list) or not 1<=len(sources)<=20 or any(type(pid) is not int or pid<1 for pid in sources):
         raise RuleLabError('invalid_input','请选择1至20个有效来源')
@@ -65,6 +65,7 @@ def _bulk_rows(service,user_id,payload,now):
         for metric in metrics:
             draft={k:payload[k] for k in ('mode','start_date','end_date','stake_amount')}
             draft.update(name='批量实验',predictor_id=pid,**metric)
+            if 'staking_policy' in payload:draft['staking_policy']=payload['staking_policy']
             config,predictor,experiments=service._resolve_definition(user_id,draft,now=now)
             label={'big_small':'大小','odd_even':'单双','combo':'组合'}[metric['metric']]
             template=config.get('template_snapshot',{}).get('name',config['template_pack'])
@@ -88,6 +89,7 @@ def _bulk_preview(service,user_id,rows,warnings,*,c=None):
             name=config['name'],condition_count=len({e['condition_key'] for e in row['experiments']}),experiment_count=len(row['experiments']),
             start_date=config['start_date'],end_date=config['end_date'],template_snapshot=config.get('template_snapshot',{}),
             risk_template_snapshot=config.get('risk_template_snapshot',{}),risk_policy=config['risk_policy']))
+        if config.get('staking_policy'):batches[-1]['staking_policy']=config['staking_policy']
     return dict(available=not blockers,preview_revision='bulk:'+fingerprint(rows),batches=batches,batch_count=len(rows),
         new_experiments=count,capacity=cap,blockers=blockers,warnings=warnings)
 
@@ -98,7 +100,7 @@ def preview_bulk(service,user_id,payload,*,now):
 
 
 def create_bulk(service,user_id,payload,*,now):
-    validate_request(payload,BULK_FIELDS+('request_id','preview_revision','enqueue'),optional=('name_pattern','names'))
+    validate_request(payload,BULK_FIELDS+('request_id','preview_revision','enqueue'),optional=('name_pattern','names','staking_policy'))
     if type(payload['enqueue']) is not bool or not isinstance(payload['preview_revision'],str):raise RuleLabError('invalid_input','预览版本或入队开关无效')
     with service.store._connect() as c:
         previous=receipt(c,user_id,'bulk.create',payload)
@@ -124,8 +126,8 @@ def create_bulk(service,user_id,payload,*,now):
         save_receipt(c,user_id,'bulk.create',payload,result,now);return result
 
 
-def _policy_identity(policy):
-    return fingerprint({k:v for k,v in normalize_risk_policy(policy).items() if k!='source'})
+def _policy_identity(policy,allow_natural_exit=False):
+    return fingerprint({k:v for k,v in normalize_risk_policy(policy,allow_natural_exit=allow_natural_exit).items() if k!='source'})
 
 
 def _changes(baseline,policy):
@@ -169,9 +171,10 @@ def _study_selection(service,c,user_id,payload):
     pairs={(e['condition_key'],e['settlement_rule_id']):e for e in all_experiments}
     if any((key,rid) not in pairs for key in keys for rid in rules):raise RuleLabError('invalid_input','来源没有选定条件与赔率的完整冻结组合')
     experiments=[e for e in all_experiments if e['condition_key'] in keys and e['settlement_rule_id'] in rules]
-    original=_load(batch['risk_policy_json']);presets={v['key']:v for v in risk_variants(original,metric=batch['metric'])}
+    natural=_load(batch['staking_policy_json']).get('mode')=='win_streak_roll'
+    original=_load(batch['risk_policy_json']);presets={v['key']:v for v in risk_variants(original,metric=batch['metric'],allow_natural_exit=natural)}
     baseline=dict(presets['baseline'],risk_template_snapshot=_load(batch['risk_template_snapshot_json']))
-    variants=[baseline];seen={_policy_identity(original)};warnings=[];references=[]
+    variants=[baseline];seen={_policy_identity(original,natural)};warnings=[];references=[]
     for candidate in candidates:
         if not isinstance(candidate,dict):raise RuleLabError('invalid_input','风控候选参数无效')
         kind=candidate.get('kind');policy=None;available=True;reason='';snapshot={}
@@ -187,7 +190,7 @@ def _study_selection(service,c,user_id,payload):
             available=any(control['enabled'] for control in controls)
             # Validate even when no active layer can use the candidate.
             probe=copy.deepcopy(policy);probe['day']['hit_rate_gate']=dict(enabled=True,threshold=candidate['threshold'],min_settled_count=candidate['min_settled_count'])
-            normalize_risk_policy(probe)
+            normalize_risk_policy(probe,allow_natural_exit=natural)
             for control in controls:
                 if control['enabled']:control['hit_rate_gate'].update(enabled=True,threshold=candidate['threshold'],min_settled_count=candidate['min_settled_count'])
             key='gate_'+str(candidate['threshold'])+'_'+str(candidate['min_settled_count']);label='熔断 %s%% / %s 单'%(candidate['threshold'],candidate['min_settled_count'])
@@ -200,13 +203,13 @@ def _study_selection(service,c,user_id,payload):
         elif kind=='policy':
             validate_request(candidate,('kind','label','policy'))
             if not isinstance(candidate['label'],str) or not 1<=len(candidate['label'].strip())<=60:raise RuleLabError('invalid_input','对照名称须为1至60个字符')
-            policy=normalize_risk_policy(candidate['policy']);key='policy_'+_policy_identity(policy)[:16];label=candidate['label'].strip()
+            policy=normalize_risk_policy(candidate['policy'],allow_natural_exit=natural);key='policy_'+_policy_identity(policy,natural)[:16];label=candidate['label'].strip()
         else:raise RuleLabError('invalid_input','未知风控候选类型')
         if not available:
             warnings.append(label+'：'+reason);continue
-        policy=normalize_risk_policy(policy)
+        policy=normalize_risk_policy(policy,allow_natural_exit=natural)
         if policy['mode']!='round':raise RuleLabError('invalid_input','比较方案必须使用按轮风控')
-        identity=_policy_identity(policy)
+        identity=_policy_identity(policy,natural)
         if identity in seen:
             warnings.append(label+'：与基准或已有方案相同，不重复生成');continue
         seen.add(identity)
@@ -234,7 +237,7 @@ def _validate_candidate_sources(service,user_id,payload):
         if isinstance(candidates,list):
             for candidate in candidates:
                 if isinstance(candidate,dict) and candidate.get('kind')=='policy':
-                    candidate['policy']=service._risk_snapshot(user_id,candidate.get('policy'),batch['metric'])
+                    candidate['policy']=service._risk_snapshot(user_id,candidate.get('policy'),batch['metric'],allow_natural_exit=(batch.get('staking_policy') or {}).get('mode')=='win_streak_roll')
     return payload
 
 
@@ -270,6 +273,7 @@ def create_selected_study(service,user_id,payload,*,now):
         if template_snapshot:template_snapshot['condition_keys']=list(dict.fromkeys(e['condition_key'] for e in experiments))
         for position,variant in enumerate(preview['variants']):
             config={k:batch[k] for k in ('mode','predictor_id','metric','template_pack','stake_cents','start_date','end_date')}
+            if _load(batch['staking_policy_json']):config['staking_policy']=_load(batch['staking_policy_json'])
             config.update(name=(name+' · '+variant['label'])[:80],risk_policy=variant['policy'],
                 template_snapshot=template_snapshot,risk_template_snapshot=variant['risk_template_snapshot'],
                 creation_request_id=payload['request_id'])

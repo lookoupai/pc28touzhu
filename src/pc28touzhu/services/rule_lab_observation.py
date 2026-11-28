@@ -92,4 +92,6 @@ def load_observations(store, connection, batches, experiments, *, months, includ
             cutoff_at=context['cutoff_at'], first_observed_at=context['first_observed_at'],
             pending_days=pending[eid], history_totals=aggregate,
             legacy_engine=context['legacy_engine'], study_comparable=study_comparable)
+        if context['internal'].get('staking_policy'):
+            result[eid].update(staking_policy=context['internal']['staking_policy'],drawdown_unit='base_stake',amount_basis='actual')
     return result

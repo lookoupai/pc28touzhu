@@ -42,6 +42,14 @@ class RuleLabService:
         self.resources=resources
         self.store.initialize()
 
+    def preview_staking_study(self,user_id,payload,*,now=None):
+        from pc28touzhu.services.rule_lab_staking import preview_staking_study
+        return preview_staking_study(self,user_id,payload,now=_now(now))
+
+    def create_staking_study(self,user_id,payload,*,now=None):
+        from pc28touzhu.services.rule_lab_staking import create_staking_study
+        return create_staking_study(self,user_id,payload,now=_now(now))
+
     def research_options(self,user_id):
         from pc28touzhu.services.rule_lab_research import options
         return options(self.store,user_id)
@@ -160,8 +168,8 @@ class RuleLabService:
                         if len(presets)>=200:return presets
         return presets
 
-    def _risk_snapshot(self,user_id,policy,metric):
-        policy=normalize_risk_policy(policy)
+    def _risk_snapshot(self,user_id,policy,metric,*,allow_natural_exit=False):
+        policy=normalize_risk_policy(policy,allow_natural_exit=allow_natural_exit)
         source=policy.get('source') or {}
         if source:
             matches=[p for p in self._risk_presets(user_id) if p['metric']==metric and all(p['policy']['source'].get(k)==source.get(k) for k in ('rule_id','route_id','subscription_id'))]
@@ -197,7 +205,8 @@ class RuleLabService:
                               big_odd_small_even_odds=odds['combo']['大单'],
                               refund_note='命中正常赔付，无特殊退本' if rule_id == 'pc28_netdisk_regular'
                               else '命中遇13/14、对子、顺子或豹子退本；未中全亏'))
-        return dict(predictors=predictors, metrics=[dict(id=k, name=v) for k, v in
+        from pc28touzhu.services.rule_lab_staking import staking_options
+        return dict(staking=staking_options(),predictors=predictors, metrics=[dict(id=k, name=v) for k, v in
                     [('big_small', '大小'), ('odd_even', '单双'), ('combo', '组合')]],
                     settlement_rules=rules, template_pack='basic_v2',
                     template_packs=[dict(id='basic_v2',name='综合条件 v2（多种触发）',metrics=['big_small','odd_even','combo'],
@@ -413,6 +422,8 @@ class RuleLabService:
             'settled_count','stake_total','net_profit','roi_percent','max_drawdown','worst_day_profit','profitable_days','betting_days',
             'completed_rounds','sample_label','cutoff_issue','cutoff_at','comparable','comparison_reason','input_digest',
             'delta_net_profit','delta_roi_pp','delta_drawdown']
+        from pc28touzhu.services.rule_lab_staking import FUNDING_CSV_FIELDS,funding_csv
+        fields+=FUNDING_CSV_FIELDS
         output=io.StringIO(newline='');writer=csv.writer(output);writer.writerow(fields)
         digest={coverage['variant_key']:coverage.get('digest') for coverage in study['actual_coverage']}
         for source in data['rows']:
@@ -421,6 +432,7 @@ class RuleLabService:
                  'risk_policy':json.dumps(source['risk_policy'],ensure_ascii=False,separators=(',',':')),
                  'cutoff_issue':study['cutoff_issue'],'cutoff_at':study['cutoff_at'],'comparison_reason':study['comparison_reason'],
                  'input_digest':digest[source['variant_key']]}
+            row.update(funding_csv(source.get('staking_policy'),source.get('staking')))
             writer.writerow([_csv_cell(row.get(k)) for k in fields])
         return output.getvalue().encode('utf-8-sig')
 
@@ -477,6 +489,7 @@ class RuleLabService:
         with self.store._connect() as c:
             if original_batch_id is not None:
                 original=self.store._owned(c,user_id,original_batch_id)
+                if 'staking_policy' not in raw and _load(original['staking_policy_json']):raw['staking_policy']=_load(original['staking_policy_json'])
                 preserve=selection is None and raw.get('metric')==original['metric'] and raw.get('template_pack',original['template_pack'])==original['template_pack']
                 if raw.get('metric')!=original['metric'] and selection is None and raw.get('template_pack') not in ('basic_v1','basic_v2','combo_long_miss_v1'):
                     raise RuleLabError('invalid_input','更换玩法时必须重新选择条件模板')
@@ -505,7 +518,7 @@ class RuleLabService:
         predictor=self._source_predictor(config['predictor_id'])
         try:
             if original is None or config['risk_policy']!=_load(original['risk_policy_json']):
-                config['risk_policy']=self._risk_snapshot(user_id,config['risk_policy'],config['metric'])
+                config['risk_policy']=self._risk_snapshot(user_id,config['risk_policy'],config['metric'],allow_natural_exit=(config.get('staking_policy') or {}).get('mode')=='win_streak_roll')
         except ValueError as exc:raise RuleLabError('invalid_input',str(exc)) from exc
         return config,predictor,definitions
 
@@ -515,7 +528,7 @@ class RuleLabService:
         batch=self.store.get_batch(user_id,batch_id)
         if not batch['risk_editable']:
             raise RuleLabError('risk_policy_locked','批次已启动或有记录，风控不可修改，请新建批次',409)
-        try:policy=self._risk_snapshot(user_id,payload['risk_policy'],batch['metric'])
+        try:policy=self._risk_snapshot(user_id,payload['risk_policy'],batch['metric'],allow_natural_exit=(batch.get('staking_policy') or {}).get('mode')=='win_streak_roll')
         except ValueError as exc:raise RuleLabError('invalid_input',str(exc)) from exc
         return dict(batch=self.store.set_risk_policy(user_id,batch_id,policy,now=_now(now)))
 
@@ -524,6 +537,8 @@ class RuleLabService:
         timestamp=_now(now)
         batch,_=self.store.replay_definition(user_id,batch_id,experiment_id)
         preview=self.store.replay_input_preview(user_id,batch_id,experiment_id,now=timestamp)
+        if batch.get('staking_policy'):
+            return dict(preview,available=False,input_basis='unavailable',reason='资金模拟更改本金或基础注额需修改并新建版本，再逐期回测')
         if batch['mode']!='backtest':
             return dict(preview,available=False,input_basis='unavailable',reason='只有历史回测支持金额重测')
         if (batch.get('continuation') or {}).get('active_segment_id'):
@@ -550,6 +565,8 @@ class RuleLabService:
                 or payload['risk_amount_mode'] not in ('scale','keep')):
             raise RuleLabError('invalid_input','请提供每注金额和止盈止损调整方式（scale或keep）')
         batch,definition=self.store.replay_definition(user_id,batch_id,experiment_id)
+        if batch.get('staking_policy'):
+            raise RuleLabError('funding_replay_requires_new_version','资金模拟更改本金或基础注额需修改并新建版本，不支持同比金额重测',409)
         if batch['mode']!='backtest':
             raise RuleLabError('invalid_input','请从历史回测实验发起金额重测')
         timestamp=_now(now)
@@ -620,6 +637,8 @@ class RuleLabService:
                   'refund_count', 'miss_count', 'stake_total', 'net_profit', 'roi_percent', 'max_drawdown',
                   'max_loss_streak', 'trigger_count', 'skipped_count','risk_mode','risk_policy','started_rounds','completed_rounds',
                   'profit_rounds','loss_rounds','flat_rounds','invalid_rounds','round_profit_stops','round_loss_stops','round_net_profit','risk_state','stop_reason']
+        from pc28touzhu.services.rule_lab_staking import FUNDING_CSV_FIELDS,funding_csv
+        fields+=FUNDING_CSV_FIELDS
         output = io.StringIO(newline='')
         writer = csv.writer(output)
         writer.writerow(fields)
@@ -629,5 +648,6 @@ class RuleLabService:
                        condition=json.dumps(experiment['condition'], ensure_ascii=False, separators=(',', ':')))
             row.update(experiment['risk_state']);row.update(risk_mode=batch['risk_policy']['mode'],
                 risk_policy=json.dumps(batch['risk_policy'],ensure_ascii=False,separators=(',',':')),risk_state=experiment['risk_state']['state'])
+            row.update(funding_csv(batch.get('staking_policy'),experiment.get('staking')))
             writer.writerow([_csv_cell(row.get(key)) for key in fields])
         return output.getvalue().encode('utf-8-sig')

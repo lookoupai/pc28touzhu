@@ -36,15 +36,22 @@ def _text(payload):
 
 
 def definition(batch,exp):
-    return dict(predictor_id=batch['predictor_id'],metric=batch['metric'],stake_cents=batch['stake_cents'],
+    result=dict(predictor_id=batch['predictor_id'],metric=batch['metric'],stake_cents=batch['stake_cents'],
         condition=_load(exp['condition_json']),settlement_rule_id=exp['settlement_rule_id'],
         settlement_snapshot=_load(exp['settlement_snapshot_json']),risk_policy=_load(batch['risk_policy_json']))
+    if 'staking_policy_json' in batch.keys() and _load(batch['staking_policy_json']):
+        result['staking_policy']=_load(batch['staking_policy_json'])
+    return result
 
 
-def score(exp):
+def score(exp,batch=None):
     stats=_load(exp['stats_json']);stake=stats['stake_cents']
-    return dict(net_cents=stats['net_cents'],stake_cents=stake,settled_count=stats['settled_count'],
+    result=dict(net_cents=stats['net_cents'],stake_cents=stake,settled_count=stats['settled_count'],
         roi_percent=round(stats['net_cents']/stake*100,6) if stake else None)
+    if batch is not None and _load(batch['staking_policy_json']):
+        from pc28touzhu.domain.rule_lab_staking import staking_view
+        result['staking']=staking_view(_load(batch['staking_policy_json']),_load(exp['staking_runtime_json']),stats,_load(exp['risk_runtime_json']))
+    return result
 
 
 def present(c,row):
@@ -55,7 +62,7 @@ def present(c,row):
         state=batch['status'] if available else 'deleted' if batch is None or batch['status']=='deleting' else 'definition_changed',
         updated_at=batch['updated_at'] if available else None)
     return dict(id=row['id'],name=row['name'],notes=row['notes'],revision=row['revision'],snapshot=snapshot,
-        created_at=row['created_at'],updated_at=row['updated_at'],source=source,current_result=score(exp) if available else None,
+        created_at=row['created_at'],updated_at=row['updated_at'],source=source,current_result=score(exp,batch) if available else None,
         saved_result=snapshot['saved_result'],result_label='当前成绩' if available else '收藏时快照')
 
 
@@ -94,7 +101,7 @@ def save_favorite(store,uid,payload,*,now,fid=None):
                 batch_name=batch['name'],predictor_name=batch['predictor_name'],condition_name=exp['name'],
                 condition_key=exp['condition_key'],template_pack=batch['template_pack'],
                 template_snapshot=_load(batch['template_snapshot_json']),risk_template_snapshot=_load(batch['risk_template_snapshot_json']),
-                saved_result=score(exp),saved_at=now,source_updated_at=batch['updated_at'])
+                saved_result=score(exp,batch),saved_at=now,source_updated_at=batch['updated_at'])
             fid=c.execute('INSERT INTO lab_favorites(user_id,source_batch_id,source_experiment_id,name,notes,snapshot_json,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)',
                 (uid,batch['id'],exp['id'],name,notes,_dump(snapshot),now,now)).lastrowid
         else:
@@ -126,7 +133,8 @@ def create_from_favorite(service,uid,fid,payload,*,now):
         frozen=_load(row['snapshot_json'])
     predictor=service._source_predictor(frozen['predictor_id'])
     try:config=normalize_batch_payload(dict(name=payload['name'],mode='backtest',predictor_id=frozen['predictor_id'],metric=frozen['metric'],
-        stake_amount=frozen['stake_cents']/100,start_date=payload['start_date'],end_date=payload['end_date'],risk_policy=frozen['risk_policy']),now=now)
+        stake_amount=frozen['stake_cents']/100,start_date=payload['start_date'],end_date=payload['end_date'],risk_policy=frozen['risk_policy'],
+        **({'staking_policy':frozen['staking_policy']} if frozen.get('staking_policy') else {})),now=now)
     except ValueError as exc:raise RuleLabError('invalid_input',str(exc)) from exc
     config.update(template_pack='custom_v1',template_snapshot=dict(frozen['template_snapshot'],favorite_id=fid,name=row['name'],condition_keys=[frozen['condition_key']]),
         risk_template_snapshot=frozen['risk_template_snapshot'],creation_request_id=payload['request_id'])

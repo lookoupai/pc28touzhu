@@ -46,7 +46,7 @@ def _control(value, *, day=False):
     return result
 
 
-def normalize_risk_policy(value):
+def normalize_risk_policy(value, *, allow_natural_exit=False):
     if value is None:
         return dict(version=1,mode='legacy')
     p=_object(value,('version','mode','round','day','additional_day_guards','cooldown_issues','source'),'风控')
@@ -72,7 +72,7 @@ def normalize_risk_policy(value):
         if key=='modified':_boolean(item,'预设已修改')
     result['source']=source
     controls=[result['round'],result['day']]+result['additional_day_guards']
-    if not any(c['enabled'] and any(c[k]>0 for k in ('profit_target','loss_limit','max_bets')) for c in controls):
+    if not allow_natural_exit and not any(c['enabled'] and any(c[k]>0 for k in ('profit_target','loss_limit','max_bets')) for c in controls):
         raise ValueError('尚未设置退出条件：请启用至少一项单轮或日止盈、止损、最多下注')
     return result
 
@@ -145,15 +145,23 @@ def settle_risk(policy,runtime,day,outcome):
         if active['settled_count']==0:reason='no_valid_bets'
         elif policy['round']['enabled'] and policy['round']['max_bets'] and active['bet_count']>=policy['round']['max_bets']:reason='round_max_bets'
     r['latest_day']=max(r.get('latest_day',''),d['stat_date'])
-    closed=None
     if reason:
-        active.update(status='closed',stop_reason=reason,ended_at=outcome['settled_at'],end_issue=str(outcome['issue_no']))
-        closed=copy.deepcopy(active);r['active_round']=None;r['last_stop_reason']=reason
-        if reason=='no_valid_bets':r['invalid_rounds']+=1
-        else:
-            r['completed_rounds']+=1
-            r['profit_rounds' if active['net_cents']>0 else 'loss_rounds' if active['net_cents']<0 else 'flat_rounds']+=1
-        if reason=='round_profit_target':r['round_profit_stops']+=1
-        if reason=='round_loss_limit':r['round_loss_stops']+=1
-    else:r['active_round']=active
-    return dict(runtime=r,day=d,closed_round=closed)
+        closure=close_risk_round(r,reason=reason,at=outcome['settled_at'],issue_no=outcome['issue_no'])
+        return dict(runtime=closure['runtime'],day=d,closed_round=closure['closed_round'])
+    r['active_round']=active
+    return dict(runtime=r,day=d,closed_round=None)
+
+
+def close_risk_round(runtime, *, reason, at, issue_no):
+    """风险及资金策略使用同一闭轮计数，不伪造一笔零金额结算。"""
+    r=copy.deepcopy(runtime);active=r.get('active_round')
+    if active is None:return dict(runtime=r,closed_round=None)
+    active.update(status='closed',stop_reason=reason,ended_at=at,end_issue=str(issue_no))
+    r['active_round']=None;r['last_stop_reason']=reason
+    if reason=='no_valid_bets':r['invalid_rounds']+=1
+    else:
+        r['completed_rounds']+=1
+        r['profit_rounds' if active['net_cents']>0 else 'loss_rounds' if active['net_cents']<0 else 'flat_rounds']+=1
+    if reason=='round_profit_target':r['round_profit_stops']+=1
+    if reason=='round_loss_limit':r['round_loss_stops']+=1
+    return dict(runtime=r,closed_round=active)

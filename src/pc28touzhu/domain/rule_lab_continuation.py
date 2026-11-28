@@ -57,6 +57,7 @@ def checkpoint_readiness(study, batches, experiments, history, *, pending_count)
         fixed_inputs.append(sorted((e['condition_key'],e['settlement_rule_id'],
                                     fingerprint(e['condition']),fingerprint(e['settlement_snapshot'])) for e in members))
         config={k:batch[k] for k in ('id','predictor_id','metric','template_pack','stake_cents','risk_policy')}
+        if batch.get('staking_policy'):config['staking_policy']=batch['staking_policy']
         config['experiments']=[{k:e[k] for k in ('id','condition_key','condition','settlement_rule_id','settlement_snapshot')} for e in members]
         configs.append(config)
     if shared and any(s!=shared[0] for s in shared):

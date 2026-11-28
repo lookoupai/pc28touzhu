@@ -1,0 +1,583 @@
+{
+  "schemaVersion": 1,
+  "feature": "rule-lab-staking",
+  "maxConcurrentAgents": 1,
+  "productWriteOwner": "root",
+  "waves": [
+    {
+      "id": "W1",
+      "title": "纯资金与兼容基础",
+      "scope": "domain/schema/identity",
+      "redTests": [
+        [
+          "env",
+          "PYTHONPATH=src",
+          "python3",
+          "-m",
+          "unittest",
+          "tests.test_rule_lab_staking_domain",
+          "tests.test_rule_lab_staking_migration",
+          "-q"
+        ],
+        [
+          "env",
+          "PYTHONPATH=src",
+          "python3",
+          "-m",
+          "unittest",
+          "tests.test_rule_lab_staking_contract_qa",
+          "-q"
+        ]
+      ],
+      "greenGates": [
+        [
+          "env",
+          "PYTHONPATH=src",
+          "python3",
+          "-m",
+          "unittest",
+          "tests.test_rule_lab_staking_contract_qa",
+          "-q"
+        ],
+        [
+          "env",
+          "PYTHONPATH=src",
+          "python3",
+          "-m",
+          "unittest",
+          "tests.test_rule_lab_staking_domain",
+          "tests.test_rule_lab_staking_migration",
+          "tests.test_rule_lab_domain",
+          "tests.test_rule_lab_risk",
+          "-q"
+        ],
+        [
+          "env",
+          "PYTHONPATH=src",
+          "python3",
+          "-m",
+          "unittest",
+          "tests.test_rule_lab_results_store",
+          "tests.test_rule_lab_series",
+          "tests.test_rule_lab_templates",
+          "tests.test_rule_lab_continuous_qa",
+          "tests.test_rule_lab_comparison",
+          "tests.test_rule_lab_research_migration",
+          "-q"
+        ],
+        [
+          "python3",
+          "/tmp/pc28-staking-release/verify_migration.py",
+          "--source-root",
+          "/www/wwwroot/pc28touzhu-lab-staking",
+          "--baseline",
+          "/tmp/pc28-staking-release/baseline-schema8.db",
+          "--fingerprints",
+          "/tmp/pc28-staking-release/baseline-fingerprints.json",
+          "--expected-schema",
+          "9",
+          "--output",
+          "/tmp/pc28-staking-release/migration-schema9.json"
+        ],
+        [
+          "python3",
+          "/tmp/pc28-staking-release/check_legacy_economics.py",
+          "--source-root",
+          "/www/wwwroot/pc28touzhu-lab-staking",
+          "--baseline",
+          "/tmp/pc28-staking-release/legacy-economics.json"
+        ]
+      ],
+      "contractRows": [
+        "CM01",
+        "CM02",
+        "CM03"
+      ],
+      "stopCondition": "旧字段/hash/golden变化、资金守恒或金额边界失败即停止",
+      "dependsOn": [],
+      "status": "completed",
+      "cwd": "/www/wwwroot/pc28touzhu-lab-staking",
+      "owner": "root",
+      "writeSet": [
+        "src/pc28touzhu/domain/rule_lab_continuation.py",
+        "src/pc28touzhu/domain/rule_lab_staking.py",
+        "src/pc28touzhu/services/rule_lab_favorites.py",
+        "src/pc28touzhu/services/rule_lab_management.py",
+        "src/pc28touzhu/services/rule_lab_series.py",
+        "src/pc28touzhu/services/rule_lab_staking.py",
+        "src/pc28touzhu/services/rule_lab_store.py",
+        "tests/test_rule_lab_comparison.py",
+        "tests/test_rule_lab_continuous_qa.py",
+        "tests/test_rule_lab_research_migration.py",
+        "tests/test_rule_lab_results_store.py",
+        "tests/test_rule_lab_risk.py",
+        "tests/test_rule_lab_series.py",
+        "tests/test_rule_lab_staking_domain.py",
+        "tests/test_rule_lab_staking_migration.py",
+        "tests/test_rule_lab_templates.py"
+      ],
+      "redEvidence": {
+        "owner": "/tmp/pc28-staking-release/W1-owner-red.json",
+        "root": "/tmp/pc28-staking-release/root-contract-red.log"
+      },
+      "evidence": {
+        "red": "/tmp/pc28-staking-release/W1-owner-red.json",
+        "green": "/tmp/pc28-staking-release/W1-owner-green.json",
+        "tests_run": 113,
+        "passed": 111,
+        "skipped": 2,
+        "failed": 0,
+        "migration": "/tmp/pc28-staking-release/migration-schema9.json",
+        "root_acceptance": {
+          "status": "passed",
+          "tests": 14,
+          "failed": 0,
+          "checks": [
+            "py_compile",
+            "git diff --check",
+            "owner evidence review",
+            "code review"
+          ]
+        }
+      }
+    },
+    {
+      "id": "W2",
+      "title": "倍投执行与研究闭环",
+      "scope": "worker/transactions/API/studies/continuation/research",
+      "redTests": [
+        [
+          "env",
+          "PYTHONPATH=src",
+          "python3",
+          "-m",
+          "unittest",
+          "tests.test_rule_lab_staking_worker",
+          "tests.test_rule_lab_staking_api",
+          "tests.test_rule_lab_staking_continuation",
+          "tests.test_rule_lab_staking_reports",
+          "-q"
+        ]
+      ],
+      "greenGates": [
+        [
+          "env",
+          "PYTHONPATH=src",
+          "python3",
+          "-m",
+          "unittest",
+          "tests.test_rule_lab_staking_contract_qa",
+          "-q"
+        ],
+        [
+          "env",
+          "PYTHONPATH=src",
+          "python3",
+          "-m",
+          "unittest",
+          "tests.test_rule_lab_staking_qa",
+          "-q"
+        ],
+        [
+          "env",
+          "PYTHONPATH=src",
+          "python3",
+          "-m",
+          "unittest",
+          "tests.test_rule_lab_staking_worker",
+          "tests.test_rule_lab_staking_api",
+          "tests.test_rule_lab_staking_continuation",
+          "tests.test_rule_lab_staking_reports",
+          "-q"
+        ],
+        [
+          "env",
+          "PYTHONPATH=src",
+          "python3",
+          "-m",
+          "unittest",
+          "tests.test_rule_lab_self_service_qa",
+          "tests.test_rule_lab_research_qa",
+          "tests.test_rule_lab_continuous_qa",
+          "tests.test_rule_lab_comparison",
+          "-q"
+        ],
+        [
+          "env",
+          "PYTHONPATH=src",
+          "python3",
+          "-m",
+          "unittest",
+          "tests.test_rule_lab_worker",
+          "tests.test_rule_lab_api",
+          "tests.test_rule_lab_monthly",
+          "tests.test_rule_lab_results_replay",
+          "tests.test_rule_lab_continuation",
+          "tests.test_rule_lab_staking_domain",
+          "tests.test_rule_lab_staking_migration",
+          "-q"
+        ],
+        [
+          "python3",
+          "/tmp/pc28-staking-release/check_legacy_economics.py",
+          "--source-root",
+          "/www/wwwroot/pc28touzhu-lab-staking",
+          "--baseline",
+          "/tmp/pc28-staking-release/legacy-economics.json"
+        ]
+      ],
+      "contractRows": [
+        "CM02",
+        "CM03",
+        "CM04",
+        "CM05",
+        "CM06",
+        "CM07"
+      ],
+      "stopCondition": "原子账本、恢复、真实API或同口径比较任一不符即停止",
+      "dependsOn": [
+        "W1"
+      ],
+      "status": "completed",
+      "cwd": "/www/wwwroot/pc28touzhu-lab-staking",
+      "owner": "root",
+      "writeSet": [
+        "src/pc28touzhu/api/app.py",
+        "src/pc28touzhu/domain/rule_lab.py",
+        "src/pc28touzhu/domain/rule_lab_monthly.py",
+        "src/pc28touzhu/domain/rule_lab_observation.py",
+        "src/pc28touzhu/domain/rule_lab_risk.py",
+        "src/pc28touzhu/domain/rule_lab_staking.py",
+        "src/pc28touzhu/rule_lab_worker.py",
+        "src/pc28touzhu/services/rule_lab_bulk.py",
+        "src/pc28touzhu/services/rule_lab_favorites.py",
+        "src/pc28touzhu/services/rule_lab_management.py",
+        "src/pc28touzhu/services/rule_lab_observation.py",
+        "src/pc28touzhu/services/rule_lab_research.py",
+        "src/pc28touzhu/services/rule_lab_series.py",
+        "src/pc28touzhu/services/rule_lab_service.py",
+        "src/pc28touzhu/services/rule_lab_staking.py",
+        "src/pc28touzhu/services/rule_lab_store.py",
+        "src/pc28touzhu/services/rule_lab_templates.py",
+        "tests/test_rule_lab_staking_api.py",
+        "tests/test_rule_lab_staking_continuation.py",
+        "tests/test_rule_lab_staking_reports.py",
+        "tests/test_rule_lab_staking_worker.py"
+      ],
+      "evidence": {
+        "red": [
+          "/tmp/pc28-staking-release/W2-engine-red.json",
+          "/tmp/pc28-staking-release/W2-reports-red.log",
+          "/tmp/pc28-staking-release/W2-replay-red.log"
+        ],
+        "green": "/tmp/pc28-staking-release/W2-owner-green.json",
+        "tests_run": 205,
+        "passed": 203,
+        "skipped": 2,
+        "failed": 0,
+        "root_precheck": {
+          "tests": 18,
+          "failed": 0,
+          "checks": [
+            "28 Python AST",
+            "git diff --check",
+            "core diff review"
+          ]
+        },
+        "root_acceptance": {
+          "status": "passed",
+          "independent_tests": 18,
+          "failed": 0,
+          "checks": [
+            "owner all six gates",
+            "core diff",
+            "28 Python AST",
+            "git diff --check"
+          ]
+        }
+      }
+    },
+    {
+      "id": "W3",
+      "title": "M1页面验收",
+      "scope": "forms/comparison/funding results",
+      "redTests": [
+        [
+          "node",
+          "tests/test_rule_lab_staking_ui.cjs"
+        ],
+        [
+          "node",
+          "tests/test_rule_lab_staking_browser.cjs"
+        ]
+      ],
+      "greenGates": [
+        [
+          "node",
+          "tests/test_rule_lab_staking_ui.cjs"
+        ],
+        [
+          "node",
+          "tests/test_rule_lab_staking_browser.cjs"
+        ],
+        [
+          "node",
+          "tests/test_rule_lab_self_service_browser.cjs"
+        ],
+        [
+          "node",
+          "tests/test_rule_lab_amount_ui.cjs"
+        ],
+        [
+          "node",
+          "tests/test_rule_lab_results_ui.cjs"
+        ]
+      ],
+      "contractRows": [
+        "CM04",
+        "CM06",
+        "CM08"
+      ],
+      "stopCondition": "真实页面主流程或旧金额展示失败不得进入M2",
+      "dependsOn": [
+        "W2"
+      ],
+      "status": "completed",
+      "cwd": "/www/wwwroot/pc28touzhu-lab-staking",
+      "owner": "root",
+      "writeSet": [
+        "src/pc28touzhu/ui/rule_lab.css",
+        "src/pc28touzhu/ui/rule_lab.html",
+        "src/pc28touzhu/ui/rule_lab.js",
+        "src/pc28touzhu/ui/rule_lab_research.js",
+        "src/pc28touzhu/ui/rule_lab_self_service.js",
+        "src/pc28touzhu/ui/rule_lab_staking.js",
+        "tests/rule_lab_staking_ui_server.py",
+        "tests/test_rule_lab_staking_browser.cjs",
+        "tests/test_rule_lab_staking_ui.cjs"
+      ],
+      "evidence": [
+        "/tmp/pc28-staking-release/W3-browser-final.log",
+        "/tmp/pc28-staking-release/W3-old-self-browser.log",
+        "/tmp/pc28-staking-release/W3-old-management.log",
+        "/tmp/pc28-staking-release/W3-old-layout.log"
+      ]
+    },
+    {
+      "id": "W4",
+      "title": "单玩法过关",
+      "scope": "roll lifecycle and complete product integration",
+      "redTests": [
+        [
+          "env",
+          "PYTHONPATH=src",
+          "python3",
+          "-m",
+          "unittest",
+          "tests.test_rule_lab_staking_roll",
+          "-q"
+        ],
+        [
+          "node",
+          "tests/test_rule_lab_staking_browser.cjs"
+        ]
+      ],
+      "greenGates": [
+        [
+          "env",
+          "PYTHONPATH=src",
+          "python3",
+          "-m",
+          "unittest",
+          "tests.test_rule_lab_staking_contract_qa",
+          "-q"
+        ],
+        [
+          "env",
+          "PYTHONPATH=src",
+          "python3",
+          "-m",
+          "unittest",
+          "tests.test_rule_lab_staking_roll",
+          "tests.test_rule_lab_staking_worker",
+          "tests.test_rule_lab_staking_api",
+          "tests.test_rule_lab_staking_continuation",
+          "tests.test_rule_lab_staking_reports",
+          "-q"
+        ],
+        [
+          "node",
+          "tests/test_rule_lab_staking_ui.cjs"
+        ],
+        [
+          "node",
+          "tests/test_rule_lab_staking_browser.cjs"
+        ],
+        [
+          "python3",
+          "/tmp/pc28-staking-release/check_legacy_economics.py",
+          "--source-root",
+          "/www/wwwroot/pc28touzhu-lab-staking",
+          "--baseline",
+          "/tmp/pc28-staking-release/legacy-economics.json"
+        ]
+      ],
+      "contractRows": [
+        "CM02",
+        "CM05",
+        "CM06",
+        "CM08",
+        "CM09"
+      ],
+      "stopCondition": "隐式注资、关数/净利/跨日动作不一致，或M1回归失败即停止",
+      "dependsOn": [
+        "W3"
+      ],
+      "status": "completed",
+      "cwd": "/www/wwwroot/pc28touzhu-lab-staking",
+      "owner": "root",
+      "writeSet": [
+        "src/pc28touzhu/domain/rule_lab_risk.py",
+        "src/pc28touzhu/domain/rule_lab_staking.py",
+        "src/pc28touzhu/rule_lab_worker.py",
+        "src/pc28touzhu/services/rule_lab_favorites.py",
+        "src/pc28touzhu/services/rule_lab_service.py",
+        "src/pc28touzhu/services/rule_lab_staking.py",
+        "src/pc28touzhu/services/rule_lab_store.py",
+        "src/pc28touzhu/ui/rule_lab.js",
+        "src/pc28touzhu/ui/rule_lab_staking.js",
+        "tests/rule_lab_staking_ui_server.py",
+        "tests/test_rule_lab_staking_api.py",
+        "tests/test_rule_lab_staking_browser.cjs",
+        "tests/test_rule_lab_staking_continuation.py",
+        "tests/test_rule_lab_staking_reports.py",
+        "tests/test_rule_lab_staking_roll.py",
+        "tests/test_rule_lab_staking_ui.cjs",
+        "tests/test_rule_lab_staking_worker.py"
+      ],
+      "evidence": [
+        "/tmp/pc28-staking-release/W4-target-green.log",
+        "/tmp/pc28-staking-release/W4-browser-run2.log"
+      ]
+    },
+    {
+      "id": "W5",
+      "title": "完整QA与发布准备",
+      "scope": "verification-only release acceptance",
+      "redTests": [],
+      "redEvidence": "本波不实现新功能，继承W1-W4真实红绿证据；新增独立反例若失败则先记录红测，修复后重跑，不人为制造失败。",
+      "verificationOnly": true,
+      "greenGates": [
+        [
+          "env",
+          "PYTHONPATH=src",
+          "python3",
+          "-m",
+          "unittest",
+          "tests.test_rule_lab_staking_contract_qa",
+          "-q"
+        ],
+        [
+          "env",
+          "PYTHONPATH=src",
+          "python3",
+          "-m",
+          "unittest",
+          "tests.test_rule_lab_staking_qa",
+          "-q"
+        ],
+        [
+          "env",
+          "PYTHONPATH=src",
+          "python3",
+          "-m",
+          "unittest",
+          "discover",
+          "-s",
+          "tests",
+          "-q"
+        ],
+        [
+          "node",
+          "tests/test_rule_lab_staking_browser.cjs"
+        ],
+        [
+          "node",
+          "tests/test_rule_lab_research_browser.cjs"
+        ],
+        [
+          "node",
+          "tests/test_rule_lab_refresh_browser.cjs"
+        ],
+        [
+          "python3",
+          "/tmp/pc28-staking-release/verify_migration.py",
+          "--source-root",
+          "/www/wwwroot/pc28touzhu-lab-staking",
+          "--baseline",
+          "/tmp/pc28-staking-release/baseline-schema8.db",
+          "--fingerprints",
+          "/tmp/pc28-staking-release/baseline-fingerprints.json",
+          "--expected-schema",
+          "9",
+          "--output",
+          "/tmp/pc28-staking-release/migration-schema9.json"
+        ],
+        [
+          "python3",
+          "/tmp/pc28-staking-release/check_legacy_economics.py",
+          "--source-root",
+          "/www/wwwroot/pc28touzhu-lab-staking",
+          "--baseline",
+          "/tmp/pc28-staking-release/legacy-economics.json"
+        ],
+        [
+          "git",
+          "diff",
+          "--check"
+        ]
+      ],
+      "contractRows": [
+        "CM01",
+        "CM02",
+        "CM03",
+        "CM04",
+        "CM05",
+        "CM06",
+        "CM07",
+        "CM08",
+        "CM09"
+      ],
+      "stopCondition": "存在未修复失败、旧数据变化、未验证提交或未授权线上动作则不发布",
+      "dependsOn": [
+        "W4"
+      ],
+      "status": "completed",
+      "cwd": "/www/wwwroot/pc28touzhu-lab-staking",
+      "owner": "root",
+      "writeSet": [
+        ".boss/rule-lab-staking/deploy-report.md",
+        ".boss/rule-lab-staking/qa-report.md",
+        "docs/RULE_LAB.md",
+        "tests/test_rule_lab_staking_qa.py",
+        "tests/test_rule_lab_staking_contract_qa.py"
+      ],
+      "evidence": {
+        "python": "/tmp/pc28-staking-release/python-final.json",
+        "tests_run": 1447,
+        "passed": 1445,
+        "skipped": 2,
+        "failed": 0,
+        "ui_groups": 14,
+        "migration": "/tmp/pc28-staking-release/migration-final-precommit.json",
+        "economics": "/tmp/pc28-staking-release/legacy-economics-final.json",
+        "performance": "/tmp/pc28-staking-release/benchmark.json",
+        "coverage": "/tmp/pc28-staking-release/coverage.json",
+        "acceptance": "passed; exact commit bound after code/doc commit"
+      }
+    }
+  ],
+  "qaContractOwner": "root",
+  "qaContractPath": "tests/test_rule_lab_staking_contract_qa.py",
+  "qaContractNotes": "按阶段追加当前应实现的行为；W1-M1未承诺的roll用例留W4，不用skip伪造通过。"
+}

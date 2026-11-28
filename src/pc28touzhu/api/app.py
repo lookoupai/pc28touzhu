@@ -326,6 +326,7 @@ class PlatformApiApplication:
             "/assets/workbench.css": ("workbench.css", "text/css"),
             "/assets/rule_lab.css": ("rule_lab.css", "text/css"),
             "/assets/rule_lab.js": ("rule_lab.js", "application/javascript"),
+            "/assets/rule_lab_staking.js": ("rule_lab_staking.js", "application/javascript"),
             "/assets/rule_lab_self_service.js": ("rule_lab_self_service.js", "application/javascript"),
             "/assets/rule_lab_research.js": ("rule_lab_research.js", "application/javascript"),
         }
@@ -1471,7 +1472,7 @@ class PlatformApiApplication:
             elif suffix=='/queue':expected='GET'
             elif suffix=='/queue/enqueue' or queue_match:expected='POST'
             elif suffix=='/templates':expected=method if method in ('GET','POST') else 'GET'
-            elif suffix in ('/templates/preview','/batches/preview','/batches/bulk','/studies/preview'):expected='POST'
+            elif suffix in ('/templates/preview','/batches/preview','/batches/bulk','/studies/preview','/staking-studies/preview','/staking-studies'):expected='POST'
             elif template_match:expected='POST' if template_match.group(2) else 'GET'
             elif suffix=='/performance':expected=method if method in ('GET','POST') else 'GET'
             elif suffix=='/storage':expected='GET'
@@ -1494,7 +1495,7 @@ class PlatformApiApplication:
                     length = int(environ.get("CONTENT_LENGTH") or 0)
                 except (TypeError, ValueError):
                     raise RuleLabError("invalid_input", "请求长度无效")
-                limit=131072 if suffix.startswith(("/templates","/research","/favorites","/management/bulk")) or suffix in ("/batches/preview","/batches/bulk","/studies/preview","/studies") else 16384
+                limit=131072 if suffix.startswith(("/templates","/research","/favorites","/management/bulk")) or suffix in ("/batches/preview","/batches/bulk","/studies/preview","/studies","/staking-studies/preview","/staking-studies") else 16384
                 if not 0 <= length <= limit:
                     raise RuleLabError("invalid_input", "实验配置请求超过允许大小")
             if self.rule_lab_service is None:
@@ -1558,6 +1559,10 @@ class PlatformApiApplication:
                     else:payload=service.request_delete(user_id,kind,owner_id,body)
                     status=202 if action=='delete' and payload['created'] else 201 if action=='fork' and payload['created'] else 200
                     return _json_response(start_response,status,payload,headers)
+            elif suffix=='/staking-studies/preview':payload=service.preview_staking_study(user_id,_read_json_body(environ))
+            elif suffix=='/staking-studies':
+                payload=service.create_staking_study(user_id,_read_json_body(environ))
+                return _json_response(start_response,201 if payload['created'] else 200,payload,headers)
             elif suffix=='/batches/preview':payload=service.preview_bulk(user_id,_read_json_body(environ))
             elif suffix=='/studies/preview':payload=service.preview_study(user_id,_read_json_body(environ))
             elif suffix=='/batches/bulk':

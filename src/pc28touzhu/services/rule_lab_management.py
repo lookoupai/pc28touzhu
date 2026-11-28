@@ -92,6 +92,8 @@ def _token(c,kind,row):
     if kind=='batch':
         fields=('id','user_id','name','mode','predictor_id','metric','template_pack','stake_cents','start_date','end_date','status','risk_policy_json')
         fixed={k:row[k] for k in fields};fixed['started']=bool(row['started_at'])
+        if 'staking_policy_json' in row.keys() and _load(row['staking_policy_json']):
+            fixed['staking_policy_json']=row['staking_policy_json']
         fixed['experiments']=[tuple(r) for r in c.execute('SELECT id,condition_json,settlement_snapshot_json FROM lab_experiments WHERE batch_id=? ORDER BY id',(row['id'],))]
         fixed['study_id']=next(iter(c.execute('SELECT study_id FROM lab_study_batches WHERE batch_id=?',(row['id'],))),[None])[0]
         fixed['dependencies']=_dependencies(c,kind,row)
@@ -99,13 +101,19 @@ def _token(c,kind,row):
         fixed={k:row[k] for k in ('id','user_id','name','source_batch_id','status')}
         fixed['children']=[tuple(r) for r in c.execute('''SELECT b.id,b.status,b.name,b.risk_policy_json FROM lab_study_batches x
             JOIN lab_batches b ON b.id=x.batch_id WHERE x.study_id=? ORDER BY b.id''',(row['id'],))]
+        policies=[(child['id'],child['staking_policy_json']) for child in c.execute('''SELECT b.* FROM lab_study_batches x
+            JOIN lab_batches b ON b.id=x.batch_id WHERE x.study_id=? ORDER BY b.id''',(row['id'],))
+            if 'staking_policy_json' in child.keys() and _load(child['staking_policy_json'])]
+        if policies:fixed['staking_policies']=policies
     meta=c.execute('SELECT generation,deleted FROM lab_object_controls WHERE owner_kind=? AND owner_id=?',(kind,row['id'])).fetchone()
     return 'management:'+_hash([kind,fixed,list(meta) if meta else None])
 
 
 def _config(row):
-    return dict(name=row['name'],mode=row['mode'],predictor_id=row['predictor_id'],metric=row['metric'],
+    result=dict(name=row['name'],mode=row['mode'],predictor_id=row['predictor_id'],metric=row['metric'],
         template_pack=row['template_pack'],stake_amount=row['stake_cents']/100,start_date=row['start_date'],end_date=row['end_date'],risk_policy=_load(row['risk_policy_json']))
+    if _load(row['staking_policy_json']):result['staking_policy']=_load(row['staking_policy_json'])
+    return result
 
 
 def _editable(c,row):
@@ -203,10 +211,13 @@ def _insert_batch(c,user_id,config,predictor_name,experiments,now):
     c.execute('''INSERT INTO lab_batches(id,user_id,name,mode,predictor_id,predictor_name,metric,template_pack,stake_cents,start_date,end_date,
         created_at,updated_at,risk_policy_json) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)''',
         (bid,user_id,config['name'],config['mode'],config['predictor_id'],predictor_name,config['metric'],config['template_pack'],config['stake_cents'],
-         config['start_date'],config['end_date'],now,now,_dump(normalize_risk_policy(config['risk_policy']))))
+         config['start_date'],config['end_date'],now,now,_dump(normalize_risk_policy(config['risk_policy'],allow_natural_exit=(config.get('staking_policy') or {}).get('mode')=='win_streak_roll'))))
     from pc28touzhu.services.rule_lab_templates import write_snapshots,check_selections
     check_selections(c,user_id,config);write_snapshots(c,bid,config)
-    insert_experiments(c,bid,experiments);return bid
+    insert_experiments(c,bid,experiments)
+    from pc28touzhu.services.rule_lab_staking import write_initial_staking
+    write_initial_staking(c,bid,config)
+    return bid
 
 
 def edit_batch(store,user_id,batch_id,payload,*,predictor_name,experiments,now,request_payload=None):
@@ -224,9 +235,11 @@ def edit_batch(store,user_id,batch_id,payload,*,predictor_name,experiments,now,r
         c.execute('''UPDATE lab_batches SET name=?,mode=?,predictor_id=?,predictor_name=?,metric=?,template_pack=?,stake_cents=?,
             start_date=?,end_date=?,risk_policy_json=?,revision=revision+1,updated_at=? WHERE id=?''',
             (config['name'],config['mode'],config['predictor_id'],predictor_name,config['metric'],config['template_pack'],config['stake_cents'],
-             config['start_date'],config['end_date'],_dump(normalize_risk_policy(config['risk_policy'])),now,batch_id))
+             config['start_date'],config['end_date'],_dump(normalize_risk_policy(config['risk_policy'],allow_natural_exit=(config.get('staking_policy') or {}).get('mode')=='win_streak_roll')),now,batch_id))
         from pc28touzhu.services.rule_lab_templates import write_snapshots,check_selections
         check_selections(c,user_id,config);write_snapshots(c,batch_id,config)
+        from pc28touzhu.services.rule_lab_staking import write_initial_staking
+        write_initial_staking(c,batch_id,config)
         _control(c,'batch',batch_id,user_id,now,optout=True)
         result=dict(created=True,batch=store._batch(c,store._owned(c,user_id,batch_id)),queue_removed=True)
         _save_receipt(c,user_id,'batch',batch_id,raw,'edit',result,now);return result

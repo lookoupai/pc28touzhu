@@ -336,3 +336,12 @@ body.lab-drawer-open { overflow: hidden; }
  .lab-research-metrics { grid-template-columns: repeat(2,minmax(0,1fr)); }
  .lab-research #labResearchTabs .lab-button { flex: 1 1 40%; }
 }
+
+/* Funding configuration follows the existing shared drawer and token scale. */
+.lab-funding-editor { min-width: 0; margin-block: var(--lab-lg); }
+.lab-funding-editor .lab-self-check input[type=checkbox] { width: var(--lab-lg); height: var(--lab-lg); min-width: var(--lab-lg); min-height: var(--lab-lg); margin: 0; padding: 0; flex: none; }
+.lab-funding-editor > div { margin-top: var(--lab-md); }
+#labFundingResult .lab-note { overflow-wrap: anywhere; }
+#labExperimentDetail > .lab-drawer-heading { flex-wrap: wrap; gap: var(--lab-sm); }
+#labExperimentDetail > .lab-drawer-heading > div { flex: 1 1 100%; }
+#labStakingPreviewResult { margin-block: var(--lab-lg); overflow-wrap: anywhere; }

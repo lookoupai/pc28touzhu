@@ -38,7 +38,7 @@ def _time(value):
 
 
 def normalize_batch_payload(payload: dict, *, now: str) -> dict:
-    allowed = {'name', 'mode', 'predictor_id', 'metric', 'template_pack', 'stake_amount', 'start_date', 'end_date','risk_policy'}
+    allowed = {'name', 'mode', 'predictor_id', 'metric', 'template_pack', 'stake_amount', 'start_date', 'end_date','risk_policy','staking_policy'}
     if not isinstance(payload, dict) or set(payload)-allowed:
         raise ValueError('实验参数包含不支持的字段')
     name = payload.get('name')
@@ -76,8 +76,13 @@ def normalize_batch_payload(payload: dict, *, now: str) -> dict:
                 raise ValueError()
         except (ValueError, TypeError) as exc:
             raise ValueError('回放日期须完整、按先后排列、不晚于今天，且最多90天') from exc
-    return dict(name=name.strip(), mode=mode, predictor_id=pid, metric=metric, template_pack=template_pack,
-                stake_cents=int(money*100), start_date=start, end_date=end,risk_policy=normalize_risk_policy(payload.get('risk_policy')))
+    result=dict(name=name.strip(), mode=mode, predictor_id=pid, metric=metric, template_pack=template_pack,
+                stake_cents=int(money*100), start_date=start, end_date=end,risk_policy=normalize_risk_policy(payload.get('risk_policy'),allow_natural_exit=isinstance(payload.get('staking_policy'),dict) and payload['staking_policy'].get('mode')=='win_streak_roll'))
+    if 'staking_policy' in payload:
+        from pc28touzhu.domain.rule_lab_staking import normalize_staking_policy
+        result['staking_policy']=normalize_staking_policy(payload['staking_policy'],metric=metric,
+            stake_cents=result['stake_cents'],risk_policy=result['risk_policy'])
+    return result
 
 
 def build_conditions(metric: str, *, template_pack='basic_v2') -> list[dict]:

@@ -1,0 +1,254 @@
+{
+  "schemaVersion": "1.0.0",
+  "artifact": "ui-design",
+  "mode": "wireframe",
+  "feature": "rule-lab-staking",
+  "updatedAt": "2026-11-28T00:00:00Z",
+  "tokens": {
+    "colors": {
+      "primary": "var(--primary)",
+      "primary-strong": "var(--primary-strong)",
+      "text": "var(--text)",
+      "muted": "var(--muted)",
+      "danger": "var(--danger)",
+      "surface": "var(--surface)",
+      "line": "var(--line)"
+    },
+    "typography": {
+      "fontFamily": "var(--lab-font)",
+      "body": "var(--lab-body)",
+      "caption": "var(--lab-caption)",
+      "title": "var(--lab-title)"
+    },
+    "spacing": {
+      "sm": "var(--lab-sm)",
+      "md": "var(--lab-md)",
+      "lg": "var(--lab-lg)",
+      "xl": "var(--lab-xl)"
+    },
+    "radius": {
+      "md": "var(--radius-md)",
+      "lg": "var(--radius-lg)"
+    },
+    "touch": "var(--lab-touch)"
+  },
+  "pages": [
+    {
+      "id": "rule-lab",
+      "name": "规则实验室",
+      "route": "/rule-lab",
+      "viewport": {
+        "width": 1440,
+        "height": 1000
+      },
+      "frames": [
+        {
+          "id": "results",
+          "type": "page",
+          "layout": "vertical",
+          "children": [
+            "staking-origin-actions",
+            "funding-results"
+          ]
+        },
+        {
+          "id": "create-or-edit",
+          "type": "drawer",
+          "layout": "vertical",
+          "children": [
+            "funding-editor"
+          ]
+        },
+        {
+          "id": "labStakingPanel",
+          "type": "drawer",
+          "layout": "vertical",
+          "children": [
+            "staking-comparison"
+          ]
+        }
+      ],
+      "states": [
+        "legacy",
+        "funded fixed",
+        "martingale",
+        "win_streak_roll",
+        "loading",
+        "no_samples",
+        "stopped",
+        "response_unknown",
+        "forbidden"
+      ]
+    }
+  ],
+  "components": [
+    {
+      "id": "funding-editor",
+      "name": "资金模拟配置",
+      "requirements": [
+        "FR-001",
+        "FR-002",
+        "FR-003",
+        "FR-005",
+        "FR-006",
+        "FR-012"
+      ],
+      "anatomy": [
+        "enabled checkbox",
+        "strategy select",
+        "initial capital",
+        "max stake",
+        "mode-specific fields"
+      ],
+      "states": {
+        "default": "existing-token-style",
+        "hover": "--lab-hover / --primary-strong",
+        "focus": "--lab-focus-width/offset + --primary",
+        "active": "existing-pressed-style",
+        "disabled": "native disabled + inherited opacity",
+        "loading": "aria-busy + prevent duplicate submit",
+        "error": "aria-invalid + describedby + visible message",
+        "empty": "visible reason and next available action"
+      },
+      "wire": "staking_policy",
+      "defaults": {
+        "enabled": false,
+        "mode": "fixed",
+        "initial_capital": null,
+        "multiplier": 2,
+        "max_steps": 5,
+        "refund_action": "hold",
+        "cap_action": "stop_round",
+        "target_streak": 3,
+        "roll_mode": "chain",
+        "on_target": "wait_condition",
+        "on_bust": "wait_condition"
+      }
+    },
+    {
+      "id": "staking-comparison",
+      "name": "比较资金策略",
+      "requirements": [
+        "FR-009",
+        "NFR-001"
+      ],
+      "anatomy": [
+        "frozen origin",
+        "shared dates/capital/max stake",
+        "fixed baseline",
+        "1-2 candidates",
+        "preview",
+        "save draft/enqueue"
+      ],
+      "states": {
+        "default": "existing-token-style",
+        "hover": "--lab-hover / --primary-strong",
+        "focus": "--lab-focus-width/offset + --primary",
+        "active": "existing-pressed-style",
+        "disabled": "native disabled + inherited opacity",
+        "loading": "aria-busy + prevent duplicate submit",
+        "error": "aria-invalid + describedby + visible message",
+        "empty": "visible reason and next available action"
+      },
+      "candidateLimit": 2,
+      "endpoints": [
+        "/api/platform/rule-lab/staking-studies/preview",
+        "/api/platform/rule-lab/staking-studies"
+      ]
+    },
+    {
+      "id": "funding-results",
+      "name": "真实资金与策略结果",
+      "requirements": [
+        "FR-010",
+        "FR-011"
+      ],
+      "anatomy": [
+        "policy identity",
+        "balance/available/reserved",
+        "capital return/drawdown",
+        "stop reason",
+        "step or stage metrics"
+      ],
+      "states": {
+        "default": "PublicStaking data",
+        "hover": "不适用",
+        "focus": "expand/action controls only",
+        "active": "不适用",
+        "disabled": "不适用",
+        "loading": "preserve last loaded data with status",
+        "error": "visible read failure",
+        "empty": "no settlements; show capital, ratios null"
+      },
+      "legacyProjectionEnabled": false
+    },
+    {
+      "id": "staking-origin-actions",
+      "name": "详情与收藏入口",
+      "requirements": [
+        "FR-009",
+        "FR-011"
+      ],
+      "anatomy": [
+        "compare button",
+        "source identity",
+        "frozen snapshot"
+      ],
+      "states": {
+        "default": "existing-token-style",
+        "hover": "--lab-hover / --primary-strong",
+        "focus": "--lab-focus-width/offset + --primary",
+        "active": "existing-pressed-style",
+        "disabled": "native disabled + inherited opacity",
+        "loading": "aria-busy + prevent duplicate submit",
+        "error": "aria-invalid + describedby + visible message",
+        "empty": "visible reason and next available action"
+      }
+    }
+  ],
+  "prototype": {
+    "startPageId": "rule-lab",
+    "links": [
+      {
+        "from": "detail or favorite compare action",
+        "to": "labStakingPanel"
+      },
+      {
+        "from": "preview available",
+        "to": "save draft or enqueue"
+      },
+      {
+        "from": "created study",
+        "to": "results"
+      },
+      {
+        "from": "results row",
+        "to": "funding-results"
+      }
+    ]
+  },
+  "implementationHints": {
+    "preferredFramework": "existing native JavaScript",
+    "requiredComponents": [
+      "funding-editor",
+      "staking-comparison",
+      "funding-results",
+      "staking-origin-actions"
+    ],
+    "accessibilityNotes": [
+      "Use existing drawer focus/dirty guards",
+      "visible labels and reasons",
+      "native controls",
+      "contrast 4.5 text / 3 focus",
+      "390/768/1440 responsive checks"
+    ],
+    "newSchedules": false,
+    "candidateLimit": 2,
+    "apiSource": "architecture.md §5",
+    "supportedModes": [
+      "fixed",
+      "martingale",
+      "win_streak_roll"
+    ]
+  }
+}

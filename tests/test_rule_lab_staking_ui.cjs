@@ -1,0 +1,22 @@
+/* Funding editor validation and actual-money rendering; no network. */
+const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path');
+const {JSDOM}=require('/tmp/pc28-draw-trigger-ui-check/node_modules/jsdom');
+const file=path.join(__dirname,'../src/pc28touzhu/ui/rule_lab_staking.js');
+assert.ok(fs.existsSync(file),'资金策略界面尚未实现');
+const dom=new JSDOM('<main id="target"></main><section id="summary"></section>',{runScripts:'outside-only',url:'http://localhost'}),w=dom.window;
+w.structuredClone=structuredClone;w.eval(fs.readFileSync(file,'utf8'));
+const api=w.RuleLabStaking;assert.ok(api,'资金控件接口可用');let metrics=['big_small'];
+const editor=api.createEditor(w.document.getElementById('target'),{prefix:'test',metrics:()=>metrics,base:()=>10});
+assert.deepEqual(JSON.parse(JSON.stringify(editor.value())),{});
+const by=id=>w.document.getElementById('test'+id),change=id=>by(id).dispatchEvent(new w.Event('change',{bubbles:true}));
+by('Enabled').checked=true;change('Enabled');assert.throws(()=>editor.value(),/初始本金/);assert.equal(w.document.activeElement,by('Capital'));
+by('Capital').value=100;by('Mode').value='martingale';change('Mode');
+assert.deepEqual(JSON.parse(JSON.stringify(editor.value())),{version:1,mode:'martingale',initial_capital:100,max_stake:1000,multiplier:2,max_steps:5,refund_action:'hold',cap_action:'stop_round'});
+metrics=['big_small','combo'];editor.refresh();assert.equal(editor.value().max_stake,500);
+by('Limit').value=700;change('Limit');assert.throws(()=>editor.value(),/单注上限/);
+by('Limit').value=500;by('Mode').value='fixed';change('Mode');assert.equal('multiplier' in editor.value(),false);
+editor.set({version:1,mode:'martingale',initial_capital:25,max_stake:100,multiplier:3,max_steps:4,refund_action:'reset',cap_action:'hold'});assert.equal(editor.value().multiplier,3);assert.equal(editor.value().initial_capital,25);
+by('Mode').value='win_streak_roll';change('Mode');by('Target').value=3;by('RollMode').value='all_in';by('OnTarget').value='new_cycle';by('OnBust').value='close_day';const roll=editor.value();assert.equal(roll.roll_mode,'all_in');assert.equal(roll.on_target,'new_cycle');assert.equal('multiplier' in roll,false);assert.equal(roll.target_streak,3);
+const target=w.document.getElementById('summary');api.renderFunds(target,{mode:'martingale',initial_capital_cents:2500,balance_cents:1500,available_cents:1500,reserved_cents:0,net_cents:-1000,state:'exhausted',stop_reason:'insufficient_next_stake',stop_issue:'1101',step:2,max_step:1,step_counts:[1,0],max_stake_cents:1000,cap_hits:0,insufficient_next_count:1,insufficient_base_count:0,stake_limit_stops:0,max_drawdown_cents:1000,max_drawdown_percent:40,min_equity_cents:1500,capital_return_percent:-40});
+assert.match(target.textContent,/余额不足以支付下一注/);assert.match(target.textContent,/15\.00/);assert.match(target.textContent,/1101/);assert.equal(target.querySelectorAll('input').length,0);
+dom.window.close();console.log('Funding editor and actual funds DOM passed');
