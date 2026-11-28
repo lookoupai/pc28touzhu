@@ -573,7 +573,9 @@
         "economics": "/tmp/pc28-staking-release/legacy-economics-final.json",
         "performance": "/tmp/pc28-staking-release/benchmark.json",
         "coverage": "/tmp/pc28-staking-release/coverage.json",
-        "acceptance": "passed; exact commit bound after code/doc commit"
+        "acceptance": "passed; deployed and read-only verified; recovered executor restart documented",
+        "accepted_commit": "aef89ae75dece7bac66cbe178d56ab9b1be464bf",
+        "deployment": "/tmp/pc28-staking-release/completion.json"
       }
     }
   ],
