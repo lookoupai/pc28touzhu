@@ -186,7 +186,7 @@
         "CM7"
       ],
       "stopCondition": "完整回归、数据副本或精确发布核验不通过",
-      "status": "accepted_pending_deploy"
+      "status": "completed"
     }
   ]
 }
