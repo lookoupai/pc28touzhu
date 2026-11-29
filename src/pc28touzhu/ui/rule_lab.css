@@ -300,6 +300,7 @@ body.lab-drawer-open { overflow: hidden; }
 .lab-choice-list { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 4px 16px; max-height: 290px; overflow: auto; padding: 4px; border: 1px solid var(--line,#dbe3ec); border-radius: 6px; }
 .lab-self-check { display: flex; gap: 10px; align-items: center; min-height: 44px; font-size: 13px; cursor: pointer; overflow-wrap: anywhere; }
 .lab-page.lab-self-service .lab-self-check input[type=checkbox] { flex: 0 0 17px; width: 17px; height: 17px; min-width: 17px; min-height: 17px; padding: 0; margin: 0; accent-color: var(--primary,#2b5bd7); }
+.lab-page .lab-odds-editor .lab-self-check input[type=checkbox] { flex: 0 0 17px; width: 17px; height: 17px; min-width: 17px; min-height: 17px; padding: 0; margin: 0; accent-color: var(--primary); }
 .lab-self-check[hidden] { display: none; }
 .lab-self-check small { color: var(--muted); }
 .lab-condition-editor { display: grid; grid-template-columns: 64px minmax(0,1.4fr) minmax(0,1fr); gap: 4px 12px; border-bottom: 1px solid var(--line,#dbe3ec); padding-block: 10px; align-items: end; }

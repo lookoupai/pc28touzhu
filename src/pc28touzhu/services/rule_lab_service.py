@@ -11,7 +11,7 @@ import copy
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, ROUND_HALF_UP
 
-from pc28touzhu.domain.rule_lab import ALLOWED_SETTLEMENT_RULE_IDS, COMBO_LONG_MISS_THRESHOLDS, build_conditions, build_experiments, build_experiments_from_conditions, normalize_batch_payload
+from pc28touzhu.domain.rule_lab import ALLOWED_SETTLEMENT_RULE_IDS, DEFAULT_SETTLEMENT_RULE_IDS, COMBO_LONG_MISS_THRESHOLDS, build_conditions, build_experiments, build_experiments_from_conditions, normalize_batch_payload
 from pc28touzhu.domain.settlement_rules import build_settlement_snapshot
 from pc28touzhu.domain.rule_lab_risk import normalize_risk_policy
 from pc28touzhu.domain.subscription_strategy import upgrade_subscription_strategy
@@ -213,7 +213,7 @@ class RuleLabService:
         from pc28touzhu.services.rule_lab_staking import staking_options
         return dict(staking=staking_options(),predictors=predictors, metrics=[dict(id=k, name=v) for k, v in
                     [('big_small', '大小'), ('odd_even', '单双'), ('combo', '组合'), ('kill_group','杀组（排除一组，等额投三组）')]],
-                    settlement_rules=rules, template_pack='basic_v2',
+                    settlement_rules=rules, default_settlement_rule_ids=list(DEFAULT_SETTLEMENT_RULE_IDS), template_pack='basic_v2',
                     template_packs=[dict(id='basic_v2',name='综合条件 v2（多种触发）',metrics=['big_small','odd_even','combo','kill_group'],
                         condition_counts={metric:len(build_conditions(metric)) for metric in ('big_small','odd_even','combo','kill_group')},
                         description='无条件跟随、预测连错3～7期、连中、连续开出/不出及窗口命中率。',

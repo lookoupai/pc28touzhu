@@ -32,13 +32,14 @@ def write_initial_staking(connection, batch_id, config):
 
 def staking_options():
     from pc28touzhu.domain.rule_lab_staking import STAKE_LIMITS
+    from pc28touzhu.domain.rule_lab import DEFAULT_SETTLEMENT_RULE_IDS
     return dict(modes=[dict(id='fixed',label='均注 · 资金模拟'),dict(id='martingale',label='有限倍投'),dict(id='win_streak_roll',label='单玩法过关')],
         max_candidates=2,policy_versions=[1,2],default_policy_version=2,cycle_funding_modes=['fixed','equity_percent'],
         cycle_funding_percent=dict(min=0.01,max=100),day_transitions=['carry','restart'],initial_capital=dict(min=1,max=100000000),
         stake_limits={metric:dict(min=1,max=limit) for metric,limit in STAKE_LIMITS.items()},
         group_plays={'kill_group':dict(unit_count=3,roll_minimum=3,max_per_combo=500,roll_base_maximum=1500,
             selection_modes=['follow','fixed','filter'],max_windows=24,weekdays=[1,2,3,4,5,6,7],
-            default_settlement_rule_ids=['pc28_fullpay_netdisk_regular','pc28_fullpay_2_8_regular'])},
+            default_settlement_rule_ids=list(DEFAULT_SETTLEMENT_RULE_IDS))},
         multiplier=dict(min_exclusive=1,max=10,decimals=4,default=2),max_steps=dict(min=1,max=20,default=5),
         refund_actions=['hold','reset'],cap_actions=['stop_round','reset','hold'],target_streak=dict(min=1,max=100,default=3),roll_modes=['chain','all_in'],end_actions=['wait_condition','new_cycle','close_day'])
 
@@ -157,7 +158,9 @@ def preview_staking(service,user_id,payload,*,now):
     from pc28touzhu.domain.rule_lab_staking_preview import staking_diagnostics
     from pc28touzhu.services.rule_lab_templates import validate_request
     from pc28touzhu.services.rule_lab_store import RuleLabError
-    validate_request(payload,('metric','stake_amount','risk_policy','staking_policy'),optional=('settlement_rule_id','source_batch_id'))
+    validate_request(payload,('metric','stake_amount','risk_policy','staking_policy'),optional=('settlement_rule_id','settlement_rule_ids','source_batch_id'))
+    if 'settlement_rule_id' in payload and 'settlement_rule_ids' in payload:
+        raise RuleLabError('invalid_input','请只提供一组冻结赔率选择')
     rid=payload.get('settlement_rule_id','pc28_netdisk_regular')
     if rid not in ALLOWED_SETTLEMENT_RULE_IDS:raise RuleLabError('invalid_input','请选择支持的冻结赔率')
     try:
@@ -171,7 +174,11 @@ def preview_staking(service,user_id,payload,*,now):
                 batch=service.store._owned(c,user_id,bid)
                 if batch['metric']!=cfg['metric']:raise ValueError('更换玩法后不能使用原冻结赔率')
                 snapshots={r['settlement_rule_id']:_load(r['settlement_snapshot_json']) for r in c.execute('SELECT settlement_rule_id,settlement_snapshot_json FROM lab_experiments WHERE batch_id=? ORDER BY id',(bid,))}
-        else:snapshots={rid:build_settlement_snapshot(rule_source='subscription_fixed',settlement_rule_id=rid,fallback_profit_ratio=1,resolved_from='rule_lab')}
+            if 'settlement_rule_ids' in cfg:
+                wanted=cfg['settlement_rule_ids']
+                if not set(wanted)<=set(snapshots):raise ValueError('请选择原实验已有的冻结赔率')
+                snapshots={key:snapshots[key] for key in wanted}
+        else:snapshots={key:build_settlement_snapshot(rule_source='subscription_fixed',settlement_rule_id=key,fallback_profit_ratio=1,resolved_from='rule_lab') for key in cfg.get('settlement_rule_ids',[rid])}
         if not snapshots:raise ValueError('没有可用的冻结赔率')
         results=[dict(settlement_rule_id=key,settlement_rule_name=snapshot['rule']['name'],diagnostics=staking_diagnostics(cfg['staking_policy'],risk_policy=cfg['risk_policy'],base_stake_cents=cfg['stake_cents'],metric=cfg['metric'],snapshot=snapshot)) for key,snapshot in snapshots.items()]
     except ValueError as exc:raise RuleLabError('invalid_input',str(exc)) from exc

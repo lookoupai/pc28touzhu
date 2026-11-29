@@ -74,7 +74,7 @@ __APP_SHELL__
                 </div>
             </div>
             <fieldset class="lab-risk-box"><legend>模拟轮次与风控</legend><div id="labRiskEditor"></div></fieldset>
-            <details id="labSettlementDetails" class="lab-settlements"><summary>固定比较：OK 游戏网盘与 OK 游戏高赔常规</summary><div id="labSettlementSummary">读取结算规则…</div><p class="lab-muted">每个实验使用创建时的结算配置。实赔、退本与全亏分别统计。</p></details>
+            <details id="labSettlementDetails" class="lab-settlements"><summary>可选赔率与结算说明（默认 OK 游戏）</summary><div id="labSettlementSummary">读取结算规则…</div><p class="lab-muted">各玩法可选择一至两套赔率，每个实验使用创建时的结算配置。实赔、退本与全亏分别统计。</p></details>
             <div class="lab-generator-footer"><div><strong id="labCandidatePreview">25 个条件 × 2 套结算 = 50 个实验版本</strong><p class="lab-muted">统一固定金额，生成后暂停。按轮模式条件只负责开轮，轮内继续跟随至退出。</p></div><button id="labCreateButton" class="lab-button lab-button-primary" type="submit" disabled>生成并保存</button></div>
             <div id="labFormFeedback" class="lab-feedback" role="status" tabindex="-1"></div>
         </form>
@@ -125,7 +125,7 @@ __APP_SHELL__
         <details id="labStudyTools" class="lab-owner-tools"><summary>比较操作与方案筛选</summary>
         <div class="lab-section-heading"><h2 id="labStudyTitle"></h2><div class="lab-actions"><button id="labManageStudyButton" class="lab-button" type="button" aria-controls="labManagementPanel">管理比较组</button><button id="labStudyContinuationButton" class="lab-button" type="button" aria-controls="labContinuationPanel" aria-expanded="false">增量续算</button><button id="labStudyStateButton" class="lab-button" type="button">启动比较队列</button><button id="labStudyExportButton" class="lab-button" type="button">导出比较 CSV</button></div></div>
         <p id="labStudyMeta" class="lab-muted"></p><p id="labStudyNotice" class="lab-note"></p><div id="labStudyProgress"></div>
-        <div class="lab-form-grid"><div class="lab-field"><label for="labStudyVariant">方案筛选</label><select id="labStudyVariant"><option value="">全部方案</option></select></div><div class="lab-field"><label for="labStudySettlement">结算筛选</label><select id="labStudySettlement"><option value="">两套OK结算</option><option value="pc28_netdisk_regular">OK游戏网盘</option><option value="pc28_high_regular">OK游戏高赔常规</option></select></div><div class="lab-field"><label for="labStudyCondition">触发条件筛选</label><select id="labStudyCondition"><option value="">全部条件</option></select></div></div>
+        <div class="lab-form-grid"><div class="lab-field"><label for="labStudyVariant">方案筛选</label><select id="labStudyVariant"><option value="">全部方案</option></select></div><div class="lab-field"><label for="labStudySettlement">结算筛选</label><select id="labStudySettlement"><option value="">全部赔率</option></select></div><div class="lab-field"><label for="labStudyCondition">触发条件筛选</label><select id="labStudyCondition"><option value="">全部条件</option></select></div></div>
         <p class="lab-muted">各行是互斥模拟，不合计为实际利润。ROI差为百分点，回撤差为方案减基准（负值代表更小）；没有足够样本不代表稳定优势。</p>
         </details>
         <div class="lab-result-toolbar"><p id="labObservationStudySummary" class="lab-muted"></p><label for="labStudySort">比较排序<select id="labStudySort"><option value="paired">按条件及风控配对</option><option value="observation">观察达标优先</option><option value="minimum_roi">最低月收益率从高到低</option><option value="monthly_spread">月收益率差距从小到大</option><option value="monthly_drawdown">月回撤注数从低到高</option></select></label></div>
@@ -151,6 +151,7 @@ __APP_SHELL__
                 <div class="lab-field" id="labDefinitionEndField"><label for="labDefinitionEnd">新配置结束日期</label><input id="labDefinitionEnd" type="date"></div>
             </div>
             <div id="labDefinitionFunding"></div>
+            <div id="labDefinitionOdds"></div>
             <fieldset class="lab-risk-box"><legend>新配置风控</legend><div class="lab-field"><label for="labDefinitionRiskTemplate">风控模板</label><select id="labDefinitionRiskTemplate"><option value="manual">原实验风控 / 手动配置</option></select></div><div id="labDefinitionRiskEditor"></div></fieldset>
             <p id="labDefinitionCount" class="lab-muted"></p><div class="lab-actions"><button id="labDefinitionSave" class="lab-button lab-button-primary" type="submit">保存修改</button><button id="labDefinitionCancel" class="lab-button" type="button">取消编辑</button></div>
         </form>

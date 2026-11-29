@@ -608,6 +608,18 @@
         Object.keys(riskEditors).forEach(updateRiskEditor);
         updateRefreshStatus();
     }
+    function defaultSettlementRules() {
+        return state.options?.default_settlement_rule_ids||['pc28_netdisk_regular','pc28_high_regular'];
+    }
+    function createOddsEditor(target,{rules=state.options?.settlement_rules||[],selected=defaultSettlementRules(),frozen=false}={}) {
+        target.replaceChildren();
+        const fieldset=element('fieldset',null,'lab-risk-box lab-odds-editor'),list=element('div',null,'lab-choice-list');
+        fieldset.append(element('legend','冻结赔率（选择一至两套）'),list);
+        rules.forEach(rule=>{const label=element('label',null,'lab-self-check'),input=element('input');input.type='checkbox';input.dataset.oddsRule=rule.id;input.checked=selected.includes(rule.id);label.append(input,element('span',rule.name));list.append(label);});
+        fieldset.append(element('p',frozen?'沿用原实验的冻结赔率，可保留其中一至两套。要换用其他赔率，请选择新条件模板。':'默认选择 OK 游戏网盘与高赔常规；也可改选其他赔率，保存时冻结。','lab-muted'));target.append(fieldset);
+        const chosen=()=>[...list.querySelectorAll('input:checked')].map(n=>n.dataset.oddsRule);
+        return {selected:chosen,value:()=>{const values=chosen();if(!values.length||values.length>2)throw Error('请选择一至两套冻结赔率。');return values;}};
+    }
     function renderOptions() {
         const options = state.options;
         if (!options) return;
@@ -1094,6 +1106,8 @@
         $("labStudyProgress").replaceChildren();study.children.forEach(child=>{const row=element('p');const waiting=child.status==='paused'&&['running','queued'].includes(study.status);row.append(document.createTextNode(child.label+'：'+(waiting?'等待前序方案完成':statusNames[child.status]||child.status)+'，已处理 '+child.processed_issues+' 期。'+child.changes.join('；')+' '));const button=actionButton('查看子批次',()=>selectBatch(child.batch_id));button.dataset.childBatch=child.batch_id;row.append(button);$("labStudyProgress").append(row);});
         function fillSelect(id,options){const select=$(id),value=select.value;select.replaceChildren();options.forEach(([key,label])=>{const option=element('option',label);option.value=key;select.append(option);});if(options.some(([key])=>key===value))select.value=value;}
         fillSelect('labStudyVariant',[['','全部方案'],...study.children.map(c=>[c.variant_key,c.label])]);
+        const settlementMap=new Map();state.studyRows.forEach(r=>settlementMap.set(r.settlement_rule_id,r.settlement_rule_name||r.settlement_rule_id));
+        fillSelect('labStudySettlement',[['','全部赔率'],...settlementMap.entries()]);
         const conditionMap=new Map();state.studyRows.forEach(r=>conditionMap.set(r.condition_key,conditionName(r.condition)));
         fillSelect('labStudyCondition',[['','全部条件'],...conditionMap.entries()]);
         const variantOrder=new Map(study.children.map((c,i)=>[c.variant_key,i]));
@@ -1338,7 +1352,14 @@
         else (state.options?.template_packs||[]).filter(pack=>pack.selectable!==false&&pack.metrics.includes(metric)).forEach(pack=>{const option=element('option',pack.name);option.value=pack.id;select.append(option);});
         if([...select.options].some(option=>option.value===selected))select.value=selected;
         const current=candidates.find(t=>(t.builtin?t.ref.key:'custom:'+t.id)===select.value),pack=(state.options?.template_packs||[]).find(pack=>pack.id===select.value),count=current?.condition_count||pack?.condition_counts?.[metric];
-        $("labDefinitionCount").textContent=select.value==='__snapshot__'?'保留原实验实际选择的条件及冻结赔率；源模板改名、删除不影响复制。':count?count+' 个条件 × 2 套'+(metric==='kill_group'?'彩28':'当前OK')+'赔率 = '+(count*2)+' 个版本。':'';
+        const view=state.management,frozen=select.value==='__snapshot__',oddsKey=frozen?'snapshot':'current:'+metric;
+        if(view&&view.oddsKey!==oddsKey){
+            if(view.oddsEditor)view.oddsChoices.set(view.oddsKey,view.oddsEditor.selected());
+            const rules=frozen?(view.preview.settlement_rules||[]):state.options?.settlement_rules||[];
+            view.oddsEditor=createOddsEditor($('labDefinitionOdds'),{rules,selected:view.oddsChoices.get(oddsKey)||(frozen?rules.map(r=>r.id):defaultSettlementRules()),frozen});view.oddsKey=oddsKey;
+        }
+        const oddsCount=view?.oddsEditor?.selected().length||0;
+        $("labDefinitionCount").textContent=frozen?'保留原实验条件及所选冻结赔率；源模板改名、删除不影响复制。':count?count+' 个条件 × '+oddsCount+' 套赔率 = '+(count*oddsCount)+' 个版本。':'';
         const riskSelect=$("labDefinitionRiskTemplate"),riskSelected=riskSelect.value;
         riskSelect.replaceChildren();const manual=element('option','原实验风控 / 手动配置');manual.value='manual';riskSelect.append(manual);
         templateCatalog.filter(t=>t.kind==='risk'&&t.metrics.includes(metric)).forEach(t=>{const option=element('option',t.name+' · v'+t.revision);option.value='custom:'+t.id;riskSelect.append(option);});
@@ -1348,7 +1369,7 @@
     }
     function editDefinition(mode) {
         const view=state.management;if(locked()||!view?.preview?.config)return;
-        view.mode=mode;view.dirty=false;const config=view.preview.config;
+        view.mode=mode;view.dirty=false;view.oddsKey=null;view.oddsEditor=null;view.oddsChoices=new Map();const config=view.preview.config;
         $("labDeleteForm").hidden=true;$("labDefinitionForm").hidden=false;
         $("labDefinitionTitle").textContent=mode==='fork'?'修改并新建版本':'编辑未启动实验';
         $("labDefinitionNote").textContent=mode==='fork'?'新版本默认保留原实验冻结条件及赔率；显式选择新模板时才重新生成。保存后为草稿，成绩从零开始。原实验及历史成绩保持。仅按比例调整金额时，可直接在详情中修改“展示每注金额”查看估算。':'保存后按新配置重新生成实验版本，仍保持暂停，并退出当前自动排队；请检查后手动启动。';
@@ -1366,7 +1387,7 @@
         const output=element('div'),control=actionButton('预览新配置的资金路径',async()=>{
             if(locked())return;let config;try{config=definitionValue();if(!config.staking_policy?.mode)throw Error('请先启用资金模拟。');}catch(error){feedback('labManagementFeedback',error.message,true);return;}
             control.disabled=true;state.loading=true;updateControls();
-            try{const raw={metric:config.metric,stake_amount:config.stake_amount,risk_policy:riskValue('labDefinitionRisk'),staking_policy:config.staking_policy,...($('labDefinitionTemplate').value==='__snapshot__'?{source_batch_id:view.id}:{})};const result=await request(base+'/staking-preview','POST',raw);if(state.management!==view)return;output.replaceChildren();result.diagnostics_by_rule.forEach(item=>{output.append(element('h4',item.settlement_rule_name));window.RuleLabStaking.renderDiagnostics(output,item.diagnostics)});}
+            try{const raw={metric:config.metric,stake_amount:config.stake_amount,risk_policy:riskValue('labDefinitionRisk'),staking_policy:config.staking_policy,settlement_rule_ids:config.settlement_rule_ids,...($('labDefinitionTemplate').value==='__snapshot__'?{source_batch_id:view.id}:{})};const result=await request(base+'/staking-preview','POST',raw);if(state.management!==view)return;output.replaceChildren();result.diagnostics_by_rule.forEach(item=>{output.append(element('h4',item.settlement_rule_name));window.RuleLabStaking.renderDiagnostics(output,item.diagnostics)});}
             catch(error){feedback('labManagementFeedback',error.message,true);if(error.status===401||error.status===403)denyAccess();}
             finally{state.loading=false;control.disabled=false;updateControls();}
         });control.id='labDefinitionFundingPreviewButton';preview.append(control,output);view.fundingPreviewOutput=output;
@@ -1377,6 +1398,7 @@
             stake_amount:Number($("labDefinitionStake").value),start_date:mode==='backtest'?$("labDefinitionStart").value:null,
             end_date:mode==='backtest'?$("labDefinitionEnd").value:null,risk_policy:riskValue('labDefinitionRisk')};
         if(state.definitionFunding)config.staking_policy=state.definitionFunding.value();
+        config.settlement_rule_ids=state.management.oddsEditor.value();
         if(value!=='__snapshot__'){
             const template=templateCatalog.find(t=>t.kind==='condition'&&t.metrics.includes(metric)&&(t.builtin?t.ref.key:'custom:'+t.id)===value);
             config.condition_selection={template_ref:template?.ref||{kind:'builtin',key:value,metric},expected_revision:template?.revision||(value==='basic_v2'?2:1)};
@@ -1558,7 +1580,7 @@
     $("labObservationForm").addEventListener('submit',event=>{event.preventDefault();applyObservation();});
     $("labObservationReset").addEventListener('click',()=>{fillObservationForm(observationDefaults);state.observation.dirty=true;applyObservation();});
     document.querySelectorAll('[data-observation-months]').forEach(button=>button.addEventListener('click',()=>{$("labObservationMonths").value=button.dataset.observationMonths;state.observation.dirty=true;}));
-    window.RuleLabUI={request,refresh,openDrawer,dismissDrawer,closeActiveDrawer,denyAccess,feedback,createRiskEditor,fillRisk,riskValue,riskError,riskSummary,renderRiskPresets,
+    window.RuleLabUI={request,refresh,openDrawer,dismissDrawer,closeActiveDrawer,denyAccess,feedback,createRiskEditor,fillRisk,riskValue,riskError,riskSummary,renderRiskPresets,createOddsEditor,
         getContext:()=>({options:state.options,batch:state.batch,selectedId:state.selectedId,selectedCondition:state.detailContext?.item?.condition,detailBatch:state.detailContext?.batch,detailExperiment:state.detailResult?.experiment,accessDenied:state.accessDenied,loading:state.loading,mutating:state.mutating}),
         setBusy:value=>{state.mutating=Boolean(value);updateControls();},register:handlers=>{const {drawerId,close,reset,...actions}=handlers;if(drawerId)drawerExtensions.set(drawerId,{close,reset});Object.assign(extensions,actions);},selectBatch,openStudy};
     initializeLayout();initializeObservation();updatePreview(); updateControls(); refresh(true);

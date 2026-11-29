@@ -48,7 +48,7 @@ class KillGroupApiTests(unittest.TestCase):
         self.assertEqual({row['settlement_rule_id'] for row in rows},{'pc28_high_regular'})
         self.assertEqual(batch['staking_policy']['selection'],funding()['selection'])
         default=self.create()
-        self.assertEqual({r['settlement_rule_id'] for r in self.call('/batches/'+str(default['id']))['experiments']},{NETDISK,HIGH})
+        self.assertEqual({r['settlement_rule_id'] for r in self.call('/batches/'+str(default['id']))['experiments']},{'pc28_netdisk_regular','pc28_high_regular'})
 
     def test_bulk_real_preview_create_and_receipt_preserve_group_settings(self):
         chosen=next(t for t in self.call('/templates')['templates'] if t['kind']=='condition' and t['ref'].get('metric')=='kill_group' and t['ref'].get('key')=='basic_v2')
@@ -102,7 +102,7 @@ class KillGroupApiTests(unittest.TestCase):
         self.assertEqual(json.loads(row['entry_policy'])['max_starts_per_day'],1)
 
     def test_group_preview_proves_partial_refund_and_owner_boundaries(self):
-        batch=self.create();raw=dict(metric='kill_group',stake_amount=10,risk_policy=natural_risk(),staking_policy=funding(),source_batch_id=batch['id'])
+        batch=self.create(settlement_rule_ids=[NETDISK,HIGH]);raw=dict(metric='kill_group',stake_amount=10,risk_policy=natural_risk(),staking_policy=funding(),source_batch_id=batch['id'])
         pv=self.call('/staking-preview',raw)
         self.assertEqual({d['settlement_rule_id'] for d in pv['diagnostics_by_rule']},{NETDISK,HIGH})
         high=next(d['diagnostics'] for d in pv['diagnostics_by_rule'] if d['settlement_rule_id']==HIGH)

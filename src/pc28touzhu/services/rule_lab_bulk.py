@@ -92,8 +92,7 @@ def _bulk_preview(service,user_id,rows,warnings,*,c=None):
             name=config['name'],condition_count=len({e['condition_key'] for e in row['experiments']}),experiment_count=len(row['experiments']),
             start_date=config['start_date'],end_date=config['end_date'],template_snapshot=config.get('template_snapshot',{}),
             risk_template_snapshot=config.get('risk_template_snapshot',{}),risk_policy=config['risk_policy']))
-        if config['metric']=='kill_group':
-            batches[-1]['settlement_rules']=list({e['settlement_rule_id']:dict(id=e['settlement_rule_id'],name=e['settlement_snapshot']['rule']['name']) for e in row['experiments']}.values())
+        batches[-1]['settlement_rules']=list({e['settlement_rule_id']:dict(id=e['settlement_rule_id'],name=e['settlement_snapshot']['rule']['name']) for e in row['experiments']}.values())
         if config.get('staking_policy'):
             from pc28touzhu.domain.rule_lab_staking_preview import staking_diagnostics
             batches[-1]['staking_policy']=config['staking_policy']

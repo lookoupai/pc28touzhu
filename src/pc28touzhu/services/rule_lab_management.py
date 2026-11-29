@@ -134,9 +134,13 @@ def management_preview(store,user_id,kind,owner_id,*,now):
         if row['status']=='deleting':blockers.append(dict(code='deleting',message='实验正在删除'))
         receipt=c.execute('SELECT request_id,action,job_id,result_json FROM lab_management_receipts WHERE user_id=? AND owner_kind=? AND owner_id=? ORDER BY created_at DESC,rowid DESC LIMIT 1',(user_id,kind,owner_id)).fetchone()
         latest=dict(request_id=receipt['request_id'],action=receipt['action'],job_id=receipt['job_id'],result=_load(receipt['result_json'])) if receipt else None
+        rules=[]
+        if kind=='batch':
+            rules=list({e['settlement_rule_id']:dict(id=e['settlement_rule_id'],name=_load(e['settlement_snapshot_json'])['rule']['name'])
+                        for e in c.execute('SELECT settlement_rule_id,settlement_snapshot_json FROM lab_experiments WHERE batch_id=? ORDER BY id',(owner_id,))}.values())
         return dict(latest_request=latest,owner_kind=kind,owner_id=owner_id,name=row['name'],expected_revision=_token(c,kind,row),
             editable=bool(kind=='batch' and _editable(c,row)),can_fork=bool(kind=='batch' and not child and row['status']!='deleting'),
-            config=_config(row) if kind=='batch' else None,blockers=blockers,
+            config=_config(row) if kind=='batch' else None,settlement_rules=rules,blockers=blockers,
             queue_managed=bool(kind=='batch' and not (controls and controls[0]) and row['started_at'] is None))
 
 

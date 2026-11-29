@@ -94,7 +94,7 @@ def normalize_batch_payload(payload: dict, *, now: str) -> dict:
 
 def normalize_settlement_rules(value, metric):
     if value is None:
-        return list(KILL_SETTLEMENT_RULE_IDS if metric == 'kill_group' else DEFAULT_SETTLEMENT_RULE_IDS)
+        return list(DEFAULT_SETTLEMENT_RULE_IDS)
     if (not isinstance(value, list) or not 1 <= len(value) <= 2 or
             any(not isinstance(rid, str) or rid not in ALLOWED_SETTLEMENT_RULE_IDS for rid in value) or
             len(set(value)) != len(value)):

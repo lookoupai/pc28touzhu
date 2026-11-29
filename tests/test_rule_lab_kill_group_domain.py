@@ -36,9 +36,9 @@ def planned(p, state, base=1000, index=0, starting=True):
 
 
 class KillGroupDomainTests(unittest.TestCase):
-    def test_group_defaults_freeze_actual_odds_without_changing_single_play_defaults(self):
+    def test_group_defaults_match_ok_single_play_defaults(self):
         definitions = build_experiments('kill_group')
-        self.assertEqual({e['settlement_rule_id'] for e in definitions}, {NETDISK, HIGH})
+        self.assertEqual({e['settlement_rule_id'] for e in definitions}, {'pc28_netdisk_regular', 'pc28_high_regular'})
         self.assertLessEqual(len(definitions), 100)
         for metric in ('big_small', 'odd_even', 'combo'):
             self.assertEqual({e['settlement_rule_id'] for e in build_experiments(metric)},

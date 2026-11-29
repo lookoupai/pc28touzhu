@@ -36,7 +36,7 @@ class KillGroupWorkerTests(unittest.TestCase):
         if not live:
             raw.update(start_date=date_range[0], end_date=date_range[1])
         config = normalize_batch_payload(raw, now=self.now)
-        definitions = [e for e in build_experiments('kill_group') if e['settlement_rule_id'] == rule and e['condition']['type'] == condition][:1]
+        definitions = [e for e in build_experiments('kill_group', settlement_rule_ids=[rule]) if e['settlement_rule_id'] == rule and e['condition']['type'] == condition][:1]
         batch = self.store.create_batch(1, config, 'source', definitions, now=self.now)
         self.store.set_batch_state(1, batch['id'], 'running', now=self.now)
         return batch['id']
