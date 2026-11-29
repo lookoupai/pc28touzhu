@@ -1,5 +1,6 @@
 """Independent, bounded simulation ledger. Never opens the production ledger."""
 from __future__ import annotations
+from pc28touzhu.domain.rule_lab_risk import allows_funded_exit
 
 import json
 import os
@@ -319,7 +320,7 @@ class RuleLabStore:
                 raise RuleLabError('study_managed','比较组子批次由比较队列统一管理，不能单独修改',409)
             if not self._risk_editable(c,row):
                 raise RuleLabError('risk_policy_locked','只有尚未启动且无模拟记录的暂停批次可以修改风控，请新建批次比较其他口径',409)
-            policy=normalize_risk_policy(policy,allow_natural_exit=_load(row['staking_policy_json']).get('mode')=='win_streak_roll')
+            policy=normalize_risk_policy(policy,allow_natural_exit=allows_funded_exit(_load(row['staking_policy_json'])))
             if _load(row['staking_policy_json']):
                 from pc28touzhu.domain.rule_lab_staking import normalize_staking_policy
                 normalize_staking_policy(_load(row['staking_policy_json']),metric=row['metric'],stake_cents=row['stake_cents'],risk_policy=policy)
@@ -415,7 +416,7 @@ class RuleLabStore:
             bid = allocate_id(c,'lab_batches')
             c.execute('''INSERT INTO lab_batches (id,user_id,name,mode,predictor_id,predictor_name,metric,template_pack,
                 stake_cents,start_date,end_date,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)''',[bid]+params)
-            c.execute('UPDATE lab_batches SET risk_policy_json=? WHERE id=?',(_dump(normalize_risk_policy(config.get('risk_policy'),allow_natural_exit=(config.get('staking_policy') or {}).get('mode')=='win_streak_roll')),bid))
+            c.execute('UPDATE lab_batches SET risk_policy_json=? WHERE id=?',(_dump(normalize_risk_policy(config.get('risk_policy'),allow_natural_exit=allows_funded_exit(config.get('staking_policy')))),bid))
             from pc28touzhu.services.rule_lab_templates import write_snapshots,check_selections
             check_selections(c,user_id,config)
             write_snapshots(c,bid,config)
@@ -454,7 +455,7 @@ class RuleLabStore:
             if row['status']=='completed':
                 raise RuleLabError('invalid_transition','已完成的历史回放不能重新启动，请新建批次',409)
             if state=='running':
-                normalize_risk_policy(_load(row['risk_policy_json']),allow_natural_exit=_load(row['staking_policy_json']).get('mode')=='win_streak_roll')
+                normalize_risk_policy(_load(row['risk_policy_json']),allow_natural_exit=allows_funded_exit(_load(row['staking_policy_json'])))
                 self._require_space()
                 if _load(row['cursor_json']).get('input_expired'):
                     raise RuleLabError('input_expired','所需输入已过期，请新建实验批次',409)
@@ -499,7 +500,7 @@ class RuleLabStore:
     def comparison_preview(self,user_id,batch_id):
         with self._connect() as c:
             batch,experiments=self._comparison_source(c,user_id,batch_id)
-            variants=risk_variants(_load(batch['risk_policy_json']),metric=batch['metric'],allow_natural_exit=_load(batch['staking_policy_json']).get('mode')=='win_streak_roll')
+            variants=risk_variants(_load(batch['risk_policy_json']),metric=batch['metric'],allow_natural_exit=allows_funded_exit(_load(batch['staking_policy_json'])))
             count=sum(v['available'] for v in variants)
             return dict(source_batch_id=batch_id,variants=variants,candidate_count=count,new_experiments=count*len(experiments),
                         capacity=self._capacity(c),source_name=batch['name'],
@@ -544,6 +545,7 @@ class RuleLabStore:
                     children=children,completed_children=complete,total_children=len(children),comparable=comparable,comparison_reason=reason,actual_coverage=coverage,review_required=review_required)
         if row['kind']=='staking':
             result.update(kind='staking',origin=_load(row['origin_snapshot_json']))
+            result['comparison_basis']=result['origin'].get('comparison_settings',{}).get('comparison_basis','staking_only')
         from pc28touzhu.services.rule_lab_series import study_summary
         continuation=study_summary(c,row)
         result['continuation']=continuation
@@ -564,7 +566,7 @@ class RuleLabStore:
                 if existing['request_hash']!=request_hash:raise RuleLabError('request_conflict','同一请求标识不能用于不同的比较组',409)
                 return dict(study=self._study(c,existing),created=False)
             batch,experiments=self._comparison_source(c,user_id,source_batch_id)
-            variants=[v for v in risk_variants(_load(batch['risk_policy_json']),metric=batch['metric'],allow_natural_exit=_load(batch['staking_policy_json']).get('mode')=='win_streak_roll') if v['available']]
+            variants=[v for v in risk_variants(_load(batch['risk_policy_json']),metric=batch['metric'],allow_natural_exit=allows_funded_exit(_load(batch['staking_policy_json']))) if v['available']]
             if len(variants)<2:raise RuleLabError('invalid_input','至少需要两种不同且有效的风控候选')
             self._require_space()
             if self._capacity(c)['saved']+len(variants)*len(experiments)>MAX_TOTAL_EXPERIMENTS:

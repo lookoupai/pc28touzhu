@@ -1,5 +1,6 @@
 """Fast configuration and result queries for the independent rule lab."""
 from __future__ import annotations
+from pc28touzhu.domain.rule_lab_risk import allows_funded_exit
 
 import csv
 import io
@@ -45,6 +46,10 @@ class RuleLabService:
     def preview_staking_study(self,user_id,payload,*,now=None):
         from pc28touzhu.services.rule_lab_staking import preview_staking_study
         return preview_staking_study(self,user_id,payload,now=_now(now))
+
+    def preview_staking(self,user_id,payload,*,now=None):
+        from pc28touzhu.services.rule_lab_staking import preview_staking
+        return preview_staking(self,user_id,payload,now=_now(now))
 
     def create_staking_study(self,user_id,payload,*,now=None):
         from pc28touzhu.services.rule_lab_staking import create_staking_study
@@ -518,7 +523,7 @@ class RuleLabService:
         predictor=self._source_predictor(config['predictor_id'])
         try:
             if original is None or config['risk_policy']!=_load(original['risk_policy_json']):
-                config['risk_policy']=self._risk_snapshot(user_id,config['risk_policy'],config['metric'],allow_natural_exit=(config.get('staking_policy') or {}).get('mode')=='win_streak_roll')
+                config['risk_policy']=self._risk_snapshot(user_id,config['risk_policy'],config['metric'],allow_natural_exit=allows_funded_exit(config.get('staking_policy')))
         except ValueError as exc:raise RuleLabError('invalid_input',str(exc)) from exc
         return config,predictor,definitions
 
@@ -528,7 +533,7 @@ class RuleLabService:
         batch=self.store.get_batch(user_id,batch_id)
         if not batch['risk_editable']:
             raise RuleLabError('risk_policy_locked','批次已启动或有记录，风控不可修改，请新建批次',409)
-        try:policy=self._risk_snapshot(user_id,payload['risk_policy'],batch['metric'],allow_natural_exit=(batch.get('staking_policy') or {}).get('mode')=='win_streak_roll')
+        try:policy=self._risk_snapshot(user_id,payload['risk_policy'],batch['metric'],allow_natural_exit=allows_funded_exit(batch.get('staking_policy')))
         except ValueError as exc:raise RuleLabError('invalid_input',str(exc)) from exc
         return dict(batch=self.store.set_risk_policy(user_id,batch_id,policy,now=_now(now)))
 

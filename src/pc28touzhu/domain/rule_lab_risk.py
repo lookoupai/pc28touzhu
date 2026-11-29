@@ -7,6 +7,13 @@ from decimal import Decimal
 from pc28touzhu.domain.subscription_strategy import hit_rate_gate_stop_reason
 
 
+def allows_funded_exit(policy):
+    """Only explicit finite v2 accounts or rollover can omit amount exits."""
+    return isinstance(policy, dict) and (policy.get('mode') == 'win_streak_roll' or
+        type(policy.get('version')) is int and policy['version'] == 2 and
+        policy.get('mode') in ('fixed', 'martingale'))
+
+
 def _object(value, allowed, label):
     if not isinstance(value, dict) or set(value)-set(allowed):
         raise ValueError(label+'字段无效')

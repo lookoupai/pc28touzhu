@@ -109,8 +109,8 @@
         editor.guards=p.additional_day_guards||[];
         const source=editor.source;editor.provenance.textContent=source.rule_id?"复制自："+[source.rule_name,source.route_name,source.subscription_name].join(" · ")+(source.modified?"（已修改预设）":"")+"。仅复制风控，来源与每注金额不变。":"未选择现有规则预设，当前为手动配置。";
         editor.extra.hidden=!editor.guards.length;editor.extra.textContent=editor.guards.length?"附加独立日保护："+riskSummary({mode:'round',round:{enabled:false},day:editor.guards[0],cooldown_issues:0,additional_day_guards:[]})+"。可在上方编辑或关闭此附加层。":"";
-        const natural=prefix==='labDefinitionRisk'?state.definitionFunding?.mode()==='win_streak_roll'&&state.definitionFunding.enabled():prefix==='labEditRisk'?state.batch?.staking_policy?.mode==='win_streak_roll':Boolean(editor.root.closest('form')?.querySelector('[data-funding-mode]')?.value==='win_streak_roll'&&editor.root.closest('form')?.querySelector('[data-funding-enabled]')?.checked);
-        editor.notice.textContent=riskError(p,natural)||(natural?'过关按目标关数或本轮资金耗尽结束；额外风控优先执行。':riskSummary(p));editor.notice.classList.toggle('is-error',Boolean(riskError(p,natural)));
+        const natural=prefix==='labDefinitionRisk'?state.definitionFunding?.naturalExit():prefix==='labEditRisk'?(state.batch?.staking_policy?.mode==='win_streak_roll'||state.batch?.staking_policy?.version===2):Boolean(editor.root.dataset.fundedExit||editor.root.closest('[data-funded-exit]')||editor.root.closest('form')?.querySelector('[data-funding-version="2"] [data-funding-enabled]:checked')||editor.root.closest('form')?.querySelector('[data-funding-mode]')?.value==='win_streak_roll'&&editor.root.closest('form')?.querySelector('[data-funding-enabled]')?.checked);
+        editor.notice.textContent=riskError(p,natural)||(natural?'有限账户按策略结束、余额不足或回测区间结束；额外风控优先执行，可能截断后续层数或关数。':riskSummary(p));editor.notice.classList.toggle('is-error',Boolean(riskError(p,natural)));
     }
     function renderRiskPresets(prefix,metric) {
         const editor=riskEditors[prefix],select=editor.fields.Preset,selected=select.value;
@@ -368,7 +368,7 @@
             row.dataset.experimentId=String(id);row.dataset.observationState=assessment.kind;row.dataset.matches=String(assessment.matches);
             const identity=element('td',null,'lab-compact-identity');
             const button=actionButton(conditionName(item.condition),()=>openDetail(item,button));button.className='lab-condition-button';button.dataset.experimentId=String(id);button.setAttribute('aria-haspopup','dialog');button.setAttribute('aria-controls','labExperimentDetail');
-            identity.append(button,element('span',settlementName(item)+(study?' · '+item.variant_label:''),'lab-identity-secondary'));if(item.staking)identity.append(element('span',item.staking.label+' · '+(window.RuleLabStaking?.status(item.staking)||''),'lab-identity-secondary'));row.append(identity,compactStatus(item));
+            identity.append(button,element('span',settlementName(item)+(study?' · '+item.variant_label:''),'lab-identity-secondary'));if(item.staking){identity.append(element('span',item.staking.label+' · '+(window.RuleLabStaking?.status(item.staking)||''),'lab-identity-secondary'));identity.append(element('span','全程最大单注 '+money(item.staking.max_stake_cents/100)+' · 平均注额 '+money(item.staking.average_stake_cents/100)+' · 累计投入 '+money(item.staking.total_stake_cents/100),'lab-identity-secondary'));}row.append(identity,compactStatus(item));
             if(view==='overview'){
                 row.append(compactValue(percent(observationMetric(item,'minimum_roi')),'最低月ROI'),
                     compactValue(o?.summary.max_month_drawdown_cents===null||!o?'—':money(o.summary.max_month_drawdown_cents/100),'月回撤'),
@@ -846,7 +846,7 @@
     }
     async function saveRisk(event) {
         event.preventDefault();if(locked()||!state.batch?.risk_editable||state.riskEditingId!==state.batch.id)return;
-        const policy=riskValue('labEditRisk'),problem=riskError(policy,state.batch?.staking_policy?.mode==='win_streak_roll');
+        const policy=riskValue('labEditRisk'),problem=riskError(policy,(state.batch?.staking_policy?.mode==='win_streak_roll'||state.batch?.staking_policy?.version===2));
         if(problem){feedback('labEditRiskFeedback',problem,true);return;}
         state.mutating=true;updateControls();
         try{
@@ -1053,9 +1053,9 @@
     function exportMonthly() {
         const view=state.amountView,report=view?.monthly;if(!report||state.accessDenied)return;
         const columns=['month','status','range_start','range_end','complete_month','eligible','settled_count','stake_total','net_profit','roi_percent','betting_days','profitable_days','losing_days','worst_day_profit','daily_close_drawdown','amount_basis','original_stake_amount','display_stake_amount'];
-        const funded=state.detailContext?.batch?.staking_policy;if(funded)columns.push('staking_mode','staking_policy','initial_capital','max_stake','stop_reason','balance_cents');
+        const funded=state.detailContext?.batch?.staking_policy;if(funded)columns.push('staking_mode','staking_policy','initial_capital','max_stake','stop_reason','balance_cents','total_average_stake','total_max_actual_stake','total_max_stake_percent_initial','total_turnover_multiple','execution_assumptions');
         const cell=value=>'"'+String(value??'').replaceAll('"','""')+'"';
-        const text=columns.join(',')+'\r\n'+report.rows.map(row=>columns.map(key=>cell(({amount_basis:funded?'actual':view.estimated?'estimate':'original',original_stake_amount:view.originalStake,display_stake_amount:view.stake,...(funded?{staking_mode:funded.mode,staking_policy:JSON.stringify(funded),initial_capital:funded.initial_capital,max_stake:funded.max_stake,stop_reason:view.experiment.staking?.stop_reason,balance_cents:view.experiment.staking?.balance_cents}:{}),...row})[key])).join(',')).join('\r\n');
+        const text=columns.join(',')+'\r\n'+report.rows.map(row=>columns.map(key=>cell(({amount_basis:funded?'actual':view.estimated?'estimate':'original',original_stake_amount:view.originalStake,display_stake_amount:view.stake,...(funded?{staking_mode:funded.mode,staking_policy:JSON.stringify(funded),initial_capital:funded.initial_capital,max_stake:funded.max_stake,stop_reason:view.experiment.staking?.stop_reason,balance_cents:view.experiment.staking?.balance_cents,total_average_stake:view.experiment.staking?.average_stake_cents==null?'':view.experiment.staking.average_stake_cents/100,total_max_actual_stake:view.experiment.staking?.max_stake_cents/100,total_max_stake_percent_initial:view.experiment.staking?.max_stake_percent_initial,total_turnover_multiple:view.experiment.staking?.turnover_multiple,execution_assumptions:'已接纳信号；冻结赔率；无补款；未模拟外部拒单和到账延迟；total字段为全程资金汇总'}:{}),...row})[key])).join(',')).join('\r\n');
         const url=URL.createObjectURL(new Blob(['\uFEFF',text],{type:'text/csv;charset=utf-8'})),link=element('a');
         link.href=url;link.download='rule-lab-'+state.detailContext.batchId+'-experiment-'+state.detailId+'-monthly'+(view.estimated?'-estimate':'')+'.csv';document.body.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
     }
@@ -1081,6 +1081,7 @@
     function renderStudyResults(){
         const study=state.study;$("labStudyResults").hidden=!study||state.layout.tab!=="studies";if(!study){renderLayout();return;}
         $("labStudyTitle").textContent=study.name;
+        let basis=$('labStakingComparisonBasis');if(!basis){basis=element('p',null,'lab-note');basis.id='labStakingComparisonBasis';$('labStudyResults').prepend(basis);}basis.hidden=study.kind!=='staking';basis.textContent=study.comparison_basis==='configured_plans'?'整体方案比较：候选起注或风控不同，差异不能全部归因于资金策略。':'资金策略比较：相同来源、条件、赔率、起注与风控；各版本独立使用相同初始本金。';
         const active=study.children.find(child=>child.status==='running');
         $("labStudyMeta").textContent=(studyNames[study.status]||study.status)+' · 已完成 '+study.completed_children+'/'+study.total_children+' 方案'+(active?' · 当前：'+active.label+'，已处理 '+active.processed_issues+' 期':'')+' · 共同截止期 '+(study.cutoff_issue||'首次调度时冻结')+' · 截止时间 '+time(study.cutoff_at);
         $("labStudyNotice").textContent=study.error||study.waiting_reason||(study.comparable?'输入指纹与实际覆盖一致，可查看相对基准差；历史表现仍需新数据验证。':study.comparison_reason);
@@ -1355,8 +1356,16 @@
         $("labDefinitionMode").value=config.mode;$("labDefinitionStart").value=config.start_date||'';$("labDefinitionEnd").value=config.end_date||'';
         $("labDefinitionRiskTemplate").value='manual';definitionOptions();$("labDefinitionTemplate").value="__snapshot__";
         request(base+"/templates").then(data=>{if(state.management!==view)return;templateCatalog=data.templates;definitionOptions();}).catch(error=>feedback("labManagementFeedback",error.message,true));
-        $("labDefinitionFunding").replaceChildren();state.definitionFunding=window.RuleLabStaking?.createEditor($("labDefinitionFunding"),{prefix:'labDefinitionFunding',policy:config.staking_policy,metrics:()=>[$("labDefinitionMetric").value],base:()=>Number($("labDefinitionStake").value)});
+        $("labDefinitionFunding").replaceChildren();state.definitionFunding=window.RuleLabStaking?.createEditor($("labDefinitionFunding"),{prefix:'labDefinitionFunding',version:2,policy:config.staking_policy,metrics:()=>[$("labDefinitionMetric").value],base:()=>Number($("labDefinitionStake").value)});
         fillRisk('labDefinitionRisk',config.risk_policy);definitionOptions();$("labDefinitionName").focus();
+        let preview=$('labDefinitionFundingPreview');if(!preview){preview=element('div');preview.id='labDefinitionFundingPreview';$('labDefinitionCount').before(preview);}preview.replaceChildren();
+        const output=element('div'),control=actionButton('预览新配置的资金路径',async()=>{
+            if(locked())return;let config;try{config=definitionValue();if(!config.staking_policy?.mode)throw Error('请先启用资金模拟。');}catch(error){feedback('labManagementFeedback',error.message,true);return;}
+            control.disabled=true;state.loading=true;updateControls();
+            try{const raw={metric:config.metric,stake_amount:config.stake_amount,risk_policy:riskValue('labDefinitionRisk'),staking_policy:config.staking_policy,...($('labDefinitionTemplate').value==='__snapshot__'?{source_batch_id:view.id}:{})};const result=await request(base+'/staking-preview','POST',raw);if(state.management!==view)return;output.replaceChildren();result.diagnostics_by_rule.forEach(item=>{output.append(element('h4',item.settlement_rule_name));window.RuleLabStaking.renderDiagnostics(output,item.diagnostics)});}
+            catch(error){feedback('labManagementFeedback',error.message,true);if(error.status===401||error.status===403)denyAccess();}
+            finally{state.loading=false;control.disabled=false;updateControls();}
+        });control.id='labDefinitionFundingPreviewButton';preview.append(control,output);view.fundingPreviewOutput=output;
     }
     function definitionValue() {
         const mode=$("labDefinitionMode").value,value=$("labDefinitionTemplate").value,metric=$("labDefinitionMetric").value;
@@ -1527,7 +1536,9 @@
     $("labDefinitionRiskTemplate").addEventListener('change',()=>{const template=templateCatalog.find(t=>t.kind==='risk'&&'custom:'+t.id===$("labDefinitionRiskTemplate").value);if(template)fillRisk('labDefinitionRisk',template.definition.policy);});
     $("labDefinitionRiskEditor").addEventListener('change',()=>{$("labDefinitionRiskTemplate").value='manual';});
     $("labDefinitionForm").addEventListener('change',()=>{if(state.management)state.management.dirty=true;definitionOptions();});
-    $("labDefinitionForm").addEventListener('submit',event=>{event.preventDefault();let config;try{config=definitionValue();}catch(error){feedback('labManagementFeedback',error.message,true);return;}const issue=riskError(riskValue('labDefinitionRisk'),config.staking_policy?.mode==='win_streak_roll');if(!config.name||!Number.isFinite(config.stake_amount)||config.stake_amount<.01||config.stake_amount>10000||issue){feedback('labManagementFeedback',issue||'请填写名称及有效的每注金额（0.01～10000）。',true);return;}mutateManagement(state.management?.mode,{config});});
+    $('labDefinitionForm').addEventListener('input',()=>state.management?.fundingPreviewOutput?.replaceChildren());
+    $('labDefinitionForm').addEventListener('change',()=>state.management?.fundingPreviewOutput?.replaceChildren());
+    $("labDefinitionForm").addEventListener('submit',event=>{event.preventDefault();let config;try{config=definitionValue();}catch(error){feedback('labManagementFeedback',error.message,true);return;}const issue=riskError(riskValue('labDefinitionRisk'),(config.staking_policy?.mode==='win_streak_roll'||config.staking_policy?.version===2));if(!config.name||!Number.isFinite(config.stake_amount)||config.stake_amount<.01||config.stake_amount>10000||issue){feedback('labManagementFeedback',issue||'请填写名称及有效的每注金额（0.01～10000）。',true);return;}mutateManagement(state.management?.mode,{config});});
     $("labDefinitionCancel").addEventListener('click',()=>{$("labDefinitionForm").hidden=true;if(state.management)state.management.dirty=false;});
     $("labManagementDelete").addEventListener('click',showDeletePreview);$("labDeleteCancel").addEventListener('click',()=>{$("labDeleteForm").hidden=true;});
     $("labDeleteConfirmName").addEventListener('input',updateControls);$("labDeleteForm").addEventListener('submit',event=>{event.preventDefault();if($("labDeleteConfirmName").value!==state.management?.deletePreview?.name)return;mutateManagement('delete',{confirm_name:$("labDeleteConfirmName").value});});

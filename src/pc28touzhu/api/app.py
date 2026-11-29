@@ -1472,7 +1472,7 @@ class PlatformApiApplication:
             elif suffix=='/queue':expected='GET'
             elif suffix=='/queue/enqueue' or queue_match:expected='POST'
             elif suffix=='/templates':expected=method if method in ('GET','POST') else 'GET'
-            elif suffix in ('/templates/preview','/batches/preview','/batches/bulk','/studies/preview','/staking-studies/preview','/staking-studies'):expected='POST'
+            elif suffix in ('/templates/preview','/batches/preview','/batches/bulk','/studies/preview','/staking-studies/preview','/staking-studies','/staking-preview'):expected='POST'
             elif template_match:expected='POST' if template_match.group(2) else 'GET'
             elif suffix=='/performance':expected=method if method in ('GET','POST') else 'GET'
             elif suffix=='/storage':expected='GET'
@@ -1559,6 +1559,7 @@ class PlatformApiApplication:
                     else:payload=service.request_delete(user_id,kind,owner_id,body)
                     status=202 if action=='delete' and payload['created'] else 201 if action=='fork' and payload['created'] else 200
                     return _json_response(start_response,status,payload,headers)
+            elif suffix=='/staking-preview':payload=service.preview_staking(user_id,_read_json_body(environ))
             elif suffix=='/staking-studies/preview':payload=service.preview_staking_study(user_id,_read_json_body(environ))
             elif suffix=='/staking-studies':
                 payload=service.create_staking_study(user_id,_read_json_body(environ))

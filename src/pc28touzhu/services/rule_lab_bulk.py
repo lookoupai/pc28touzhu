@@ -1,5 +1,6 @@
 """Bounded previews and atomic creation of independent experiments and studies."""
 from __future__ import annotations
+from pc28touzhu.domain.rule_lab_risk import allows_funded_exit
 
 import copy
 import re
@@ -89,7 +90,14 @@ def _bulk_preview(service,user_id,rows,warnings,*,c=None):
             name=config['name'],condition_count=len({e['condition_key'] for e in row['experiments']}),experiment_count=len(row['experiments']),
             start_date=config['start_date'],end_date=config['end_date'],template_snapshot=config.get('template_snapshot',{}),
             risk_template_snapshot=config.get('risk_template_snapshot',{}),risk_policy=config['risk_policy']))
-        if config.get('staking_policy'):batches[-1]['staking_policy']=config['staking_policy']
+        if config.get('staking_policy'):
+            from pc28touzhu.domain.rule_lab_staking_preview import staking_diagnostics
+            batches[-1]['staking_policy']=config['staking_policy']
+            snapshots={e['settlement_rule_id']:e['settlement_snapshot'] for e in row['experiments']}
+            batches[-1]['staking_diagnostics']=[dict(settlement_rule_name=snapshot['rule']['name'],
+                diagnostics=staking_diagnostics(config['staking_policy'],risk_policy=config['risk_policy'],
+                    base_stake_cents=config['stake_cents'],metric=config['metric'],snapshot=snapshot))
+                for snapshot in snapshots.values()]
     return dict(available=not blockers,preview_revision='bulk:'+fingerprint(rows),batches=batches,batch_count=len(rows),
         new_experiments=count,capacity=cap,blockers=blockers,warnings=warnings)
 
@@ -171,7 +179,7 @@ def _study_selection(service,c,user_id,payload):
     pairs={(e['condition_key'],e['settlement_rule_id']):e for e in all_experiments}
     if any((key,rid) not in pairs for key in keys for rid in rules):raise RuleLabError('invalid_input','来源没有选定条件与赔率的完整冻结组合')
     experiments=[e for e in all_experiments if e['condition_key'] in keys and e['settlement_rule_id'] in rules]
-    natural=_load(batch['staking_policy_json']).get('mode')=='win_streak_roll'
+    natural=allows_funded_exit(_load(batch['staking_policy_json']))
     original=_load(batch['risk_policy_json']);presets={v['key']:v for v in risk_variants(original,metric=batch['metric'],allow_natural_exit=natural)}
     baseline=dict(presets['baseline'],risk_template_snapshot=_load(batch['risk_template_snapshot_json']))
     variants=[baseline];seen={_policy_identity(original,natural)};warnings=[];references=[]
@@ -237,7 +245,7 @@ def _validate_candidate_sources(service,user_id,payload):
         if isinstance(candidates,list):
             for candidate in candidates:
                 if isinstance(candidate,dict) and candidate.get('kind')=='policy':
-                    candidate['policy']=service._risk_snapshot(user_id,candidate.get('policy'),batch['metric'],allow_natural_exit=(batch.get('staking_policy') or {}).get('mode')=='win_streak_roll')
+                    candidate['policy']=service._risk_snapshot(user_id,candidate.get('policy'),batch['metric'],allow_natural_exit=allows_funded_exit(batch.get('staking_policy')))
     return payload
 
 

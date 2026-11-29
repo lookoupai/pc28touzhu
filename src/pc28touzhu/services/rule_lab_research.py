@@ -1,5 +1,6 @@
 """Read-only common-window research ranks and owned experiment selectors."""
 from __future__ import annotations
+from pc28touzhu.domain.rule_lab_risk import allows_funded_exit
 
 import base64,json,re
 from collections import defaultdict
@@ -105,7 +106,7 @@ def rankings(store,uid,payload,*,now):
             for row in c.execute('SELECT * FROM lab_daily WHERE experiment_id IN ('+','.join('?' for _ in eids)+') AND stat_date>=? AND stat_date<=? ORDER BY experiment_id,stat_date',eids+[window['start_date'],window['end_date']]):daily[row['experiment_id']].append(row)
         items=[];groups={}
         for exp in experiments:
-            batch=batches[exp['batch_id']];observation=observations[exp['id']];policy=normalize_risk_policy(_load(batch['risk_policy_json']),allow_natural_exit=_load(batch['staking_policy_json']).get('mode')=='win_streak_roll');policy={k:v for k,v in policy.items() if k!='source'}
+            batch=batches[exp['batch_id']];observation=observations[exp['id']];policy=normalize_risk_policy(_load(batch['risk_policy_json']),allow_natural_exit=allows_funded_exit(_load(batch['staking_policy_json'])));policy={k:v for k,v in policy.items() if k!='source'}
             snapshot=_load(exp['settlement_snapshot_json']);frozen_condition=_load(exp['condition_json'])
             semantic={k:v for k,v in frozen_condition.items() if k not in ('name','condition_key')}
             identity=dict(condition=semantic,settlement=settlement_behavior(snapshot,metric),risk=policy,stake_cents=batch['stake_cents'],mode=batch['mode'],window=window)

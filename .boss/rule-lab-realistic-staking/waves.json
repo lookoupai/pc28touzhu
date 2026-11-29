@@ -1,0 +1,186 @@
+{
+  "feature": "rule-lab-realistic-staking",
+  "maxConcurrentAgents": 1,
+  "waves": [
+    {
+      "id": "W1",
+      "title": "资金版本2与恢复",
+      "owner": "root",
+      "status": "completed",
+      "redTests": [
+        [
+          "env",
+          "PYTHONPATH=src",
+          "python3",
+          "-m",
+          "unittest",
+          "tests.test_rule_lab_realistic_domain",
+          "tests.test_rule_lab_staking_contract_qa",
+          "tests.test_rule_lab_staking_roll",
+          "tests.test_rule_lab_staking_continuation",
+          "-q"
+        ]
+      ],
+      "greenGates": [
+        [
+          "env",
+          "PYTHONPATH=src",
+          "python3",
+          "-m",
+          "unittest",
+          "tests.test_rule_lab_realistic_domain",
+          "tests.test_rule_lab_staking_contract_qa",
+          "tests.test_rule_lab_staking_roll",
+          "tests.test_rule_lab_staking_continuation",
+          "-q"
+        ]
+      ],
+      "contractRows": [
+        "CM1",
+        "CM2",
+        "CM3"
+      ],
+      "stopCondition": "未修复失败/旧值或hash变化/金额不守恒则停止本波并修复",
+      "evidence": {
+        "red": "/tmp/pc28-realistic-staking-release/W1-red.log",
+        "green": "/tmp/pc28-realistic-staking-release/W1-green.log",
+        "tests": 54,
+        "failed": 0,
+        "golden": "/tmp/pc28-realistic-staking-release/W1-economics.json"
+      }
+    },
+    {
+      "id": "W2",
+      "title": "可配置对照和精确预览",
+      "owner": "root",
+      "status": "completed",
+      "redTests": [
+        [
+          "env",
+          "PYTHONPATH=src",
+          "python3",
+          "-m",
+          "unittest",
+          "tests.test_rule_lab_realistic_api",
+          "tests.test_rule_lab_staking_api",
+          "-q"
+        ]
+      ],
+      "greenGates": [
+        [
+          "env",
+          "PYTHONPATH=src",
+          "python3",
+          "-m",
+          "unittest",
+          "tests.test_rule_lab_realistic_api",
+          "tests.test_rule_lab_staking_api",
+          "-q"
+        ]
+      ],
+      "contractRows": [
+        "CM4",
+        "CM5"
+      ],
+      "stopCondition": "未修复失败/旧值或hash变化/金额不守恒则停止本波并修复",
+      "evidence": {
+        "red": "/tmp/pc28-realistic-staking-release/W2-red.log",
+        "green": "/tmp/pc28-realistic-staking-release/W2-run1.log",
+        "tests": 20,
+        "failed": 0
+      }
+    },
+    {
+      "id": "W3",
+      "title": "页面与报告",
+      "owner": "root",
+      "status": "completed",
+      "redTests": [
+        [
+          "env",
+          "PYTHONPATH=src",
+          "python3",
+          "-m",
+          "unittest",
+          "tests.test_rule_lab_realistic_reports",
+          "tests.test_rule_lab_staking_reports",
+          "-q"
+        ]
+      ],
+      "greenGates": [
+        [
+          "env",
+          "PYTHONPATH=src",
+          "python3",
+          "-m",
+          "unittest",
+          "tests.test_rule_lab_realistic_reports",
+          "tests.test_rule_lab_staking_reports",
+          "-q"
+        ],
+        [
+          "node",
+          "tests/test_rule_lab_realistic_browser.cjs"
+        ]
+      ],
+      "contractRows": [
+        "CM6",
+        "CM7",
+        "CM8"
+      ],
+      "stopCondition": "未修复失败/旧值或hash变化/金额不守恒则停止本波并修复",
+      "evidence": {
+        "red_browser": "/tmp/pc28-realistic-staking-release/W3-browser-red.log",
+        "red_reports": "/tmp/pc28-realistic-staking-release/W3-reports-red.log",
+        "green_browser": "/tmp/pc28-realistic-staking-release/W3-browser-final.log",
+        "green_reports": "/tmp/pc28-realistic-staking-release/W3-reports-green.log",
+        "legacy_ui_groups": 14,
+        "realistic_python": 19,
+        "coverage_percent": 95.75
+      }
+    },
+    {
+      "id": "W4",
+      "title": "最终验证",
+      "owner": "root",
+      "status": "completed",
+      "redTests": [],
+      "greenGates": [
+        [
+          "env",
+          "PYTHONPATH=src",
+          "python3",
+          "-m",
+          "unittest",
+          "discover",
+          "-s",
+          "tests",
+          "-q"
+        ]
+      ],
+      "contractRows": [
+        "CM1",
+        "CM2",
+        "CM3",
+        "CM4",
+        "CM5",
+        "CM6",
+        "CM7",
+        "CM8"
+      ],
+      "stopCondition": "未修复失败/旧值或hash变化/金额不守恒则停止本波并修复",
+      "evidence": {
+        "python": "/tmp/pc28-realistic-staking-release/python-accepted.json",
+        "final_delta": "/tmp/pc28-realistic-staking-release/final-source.json",
+        "ui": "/tmp/pc28-realistic-staking-release/legacy-ui.json",
+        "coverage": "/tmp/pc28-realistic-staking-release/coverage.json",
+        "migration": "/tmp/pc28-realistic-staking-release/migration-final.json",
+        "economics": "/tmp/pc28-realistic-staking-release/economics-final.json",
+        "tests_run": 1466,
+        "skipped": 2,
+        "failed": 0,
+        "additional_targeted_tests": 45
+      }
+    }
+  ]
+}

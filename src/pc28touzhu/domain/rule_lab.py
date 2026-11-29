@@ -1,5 +1,6 @@
 """Small deterministic rule experiments; no I/O and no execution side effects."""
 from __future__ import annotations
+from pc28touzhu.domain.rule_lab_risk import allows_funded_exit
 
 import copy
 import hashlib
@@ -77,7 +78,7 @@ def normalize_batch_payload(payload: dict, *, now: str) -> dict:
         except (ValueError, TypeError) as exc:
             raise ValueError('回放日期须完整、按先后排列、不晚于今天，且最多90天') from exc
     result=dict(name=name.strip(), mode=mode, predictor_id=pid, metric=metric, template_pack=template_pack,
-                stake_cents=int(money*100), start_date=start, end_date=end,risk_policy=normalize_risk_policy(payload.get('risk_policy'),allow_natural_exit=isinstance(payload.get('staking_policy'),dict) and payload['staking_policy'].get('mode')=='win_streak_roll'))
+                stake_cents=int(money*100), start_date=start, end_date=end,risk_policy=normalize_risk_policy(payload.get('risk_policy'),allow_natural_exit=allows_funded_exit(payload.get('staking_policy'))))
     if 'staking_policy' in payload:
         from pc28touzhu.domain.rule_lab_staking import normalize_staking_policy
         result['staking_policy']=normalize_staking_policy(payload['staking_policy'],metric=metric,

@@ -1,5 +1,6 @@
 """Persistent continuation lifecycle; all mutations share the ledger transaction."""
 from __future__ import annotations
+from pc28touzhu.domain.rule_lab_risk import allows_funded_exit
 
 import hashlib
 import json
@@ -878,7 +879,7 @@ def create_archive_replay(store,user_id,batch_id,experiment_id,config,*,now):
         c.execute('''INSERT INTO lab_batches(id,user_id,name,mode,predictor_id,predictor_name,metric,template_pack,stake_cents,
             start_date,end_date,status,created_at,updated_at,risk_policy_json) VALUES(?,?,?,'backtest',?,?,?,?,?,?,?,'paused',?,?,?)''',
             (bid,user_id,config['name'],source['predictor_id'],source['predictor_name'],source['metric'],source['template_pack'],config['stake_cents'],
-             start_date,chunk_end,now,now,_dump(normalize_risk_policy(config['risk_policy'],allow_natural_exit=(config.get('staking_policy') or {}).get('mode')=='win_streak_roll'))))
+             start_date,chunk_end,now,now,_dump(normalize_risk_policy(config['risk_policy'],allow_natural_exit=allows_funded_exit(config.get('staking_policy'))))))
         c.execute('''INSERT INTO lab_experiments(id,batch_id,condition_key,name,condition_json,settlement_rule_id,settlement_snapshot_json,stats_json)
             VALUES(?,?,?,?,?,?,?,?)''',(allocate_id(c,'lab_experiments'),bid,original['condition_key'],original['name'],original['condition_json'],original['settlement_rule_id'],original['settlement_snapshot_json'],_dump(empty_stats())))
         from pc28touzhu.services.rule_lab_staking import write_initial_staking

@@ -241,10 +241,12 @@ class RuleLabWorker:
                 risk_date=_time(target_open_at or decided_at).astimezone(SHANGHAI).date().isoformat()
                 amount=work['batch']['stake_cents']
                 if work['batch'].get('staking_policy'):
-                    from pc28touzhu.domain.rule_lab_staking import plan_stake
-                    planned=plan_stake(work['batch']['staking_policy'],experiment['staking_runtime'],
+                    from pc28touzhu.domain.rule_lab_staking import plan_stake, prepare_staking_day
+                    prepared=prepare_staking_day(work['batch']['staking_policy'],experiment['staking_runtime'],
+                        experiment['risk_runtime'],stat_date=risk_date,issue_no=issue,at=decided_at)
+                    planned=plan_stake(work['batch']['staking_policy'],prepared['runtime'],
                         base_stake_cents=amount,issue_no=issue,feature_issue_no=features['latest_issue_no'],
-                        stat_date=risk_date,starting=not continuing)
+                        stat_date=risk_date,starting=not bool(prepared['risk_runtime'].get('active_round')))
                     amount=planned['stake_cents']
                 decisions.append(dict(experiment_id=experiment['id'], issue_no=issue, bet_value=value,
                     stake_cents=amount, decided_at=decided_at,

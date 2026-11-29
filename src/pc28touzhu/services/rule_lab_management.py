@@ -1,5 +1,6 @@
 """Owned experiment edits and resumable deletion jobs; no upstream data writes."""
 from __future__ import annotations
+from pc28touzhu.domain.rule_lab_risk import allows_funded_exit
 
 import hashlib
 import json
@@ -211,7 +212,7 @@ def _insert_batch(c,user_id,config,predictor_name,experiments,now):
     c.execute('''INSERT INTO lab_batches(id,user_id,name,mode,predictor_id,predictor_name,metric,template_pack,stake_cents,start_date,end_date,
         created_at,updated_at,risk_policy_json) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)''',
         (bid,user_id,config['name'],config['mode'],config['predictor_id'],predictor_name,config['metric'],config['template_pack'],config['stake_cents'],
-         config['start_date'],config['end_date'],now,now,_dump(normalize_risk_policy(config['risk_policy'],allow_natural_exit=(config.get('staking_policy') or {}).get('mode')=='win_streak_roll'))))
+         config['start_date'],config['end_date'],now,now,_dump(normalize_risk_policy(config['risk_policy'],allow_natural_exit=allows_funded_exit(config.get('staking_policy'))))))
     from pc28touzhu.services.rule_lab_templates import write_snapshots,check_selections
     check_selections(c,user_id,config);write_snapshots(c,bid,config)
     insert_experiments(c,bid,experiments)
@@ -235,7 +236,7 @@ def edit_batch(store,user_id,batch_id,payload,*,predictor_name,experiments,now,r
         c.execute('''UPDATE lab_batches SET name=?,mode=?,predictor_id=?,predictor_name=?,metric=?,template_pack=?,stake_cents=?,
             start_date=?,end_date=?,risk_policy_json=?,revision=revision+1,updated_at=? WHERE id=?''',
             (config['name'],config['mode'],config['predictor_id'],predictor_name,config['metric'],config['template_pack'],config['stake_cents'],
-             config['start_date'],config['end_date'],_dump(normalize_risk_policy(config['risk_policy'],allow_natural_exit=(config.get('staking_policy') or {}).get('mode')=='win_streak_roll')),now,batch_id))
+             config['start_date'],config['end_date'],_dump(normalize_risk_policy(config['risk_policy'],allow_natural_exit=allows_funded_exit(config.get('staking_policy')))),now,batch_id))
         from pc28touzhu.services.rule_lab_templates import write_snapshots,check_selections
         check_selections(c,user_id,config);write_snapshots(c,batch_id,config)
         from pc28touzhu.services.rule_lab_staking import write_initial_staking

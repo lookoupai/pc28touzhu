@@ -33,7 +33,8 @@ def write_initial_staking(connection, batch_id, config):
 def staking_options():
     from pc28touzhu.domain.rule_lab_staking import STAKE_LIMITS
     return dict(modes=[dict(id='fixed',label='均注 · 资金模拟'),dict(id='martingale',label='有限倍投'),dict(id='win_streak_roll',label='单玩法过关')],
-        max_candidates=2,initial_capital=dict(min=1,max=100000000),
+        max_candidates=2,policy_versions=[1,2],default_policy_version=2,cycle_funding_modes=['fixed','equity_percent'],
+        cycle_funding_percent=dict(min=0.01,max=100),day_transitions=['carry','restart'],initial_capital=dict(min=1,max=100000000),
         stake_limits={metric:dict(min=1,max=limit) for metric,limit in STAKE_LIMITS.items()},
         multiplier=dict(min_exclusive=1,max=10,decimals=4,default=2),max_steps=dict(min=1,max=20,default=5),
         refund_actions=['hold','reset'],cap_actions=['stop_round','reset','hold'],target_streak=dict(min=1,max=100,default=3),roll_modes=['chain','all_in'],end_actions=['wait_condition','new_cycle','close_day'])
@@ -77,47 +78,94 @@ def _origin(service,c,user_id,source):
 def _selection(service,c,user_id,payload,now):
     import copy
     from pc28touzhu.domain.rule_lab import normalize_batch_payload
+    from pc28touzhu.domain.rule_lab_staking_preview import staking_diagnostics
     from pc28touzhu.services.rule_lab_store import RuleLabError
     from pc28touzhu.services.rule_lab_templates import validate_request,fingerprint
     from pc28touzhu.services.rule_lab_bulk import capacity,blockers_for
-    validate_request(payload,('source','start_date','end_date','initial_capital','candidates'),optional=('max_stake',))
+    optional=('max_stake','stake_amount','risk_policy','policy_version')
+    validate_request(payload,('source','start_date','end_date','initial_capital','candidates'),optional=optional)
     origin,source_revision=_origin(service,c,user_id,payload['source'])
-    candidates=payload['candidates']
+    candidates=payload['candidates'];version=payload.get('policy_version',1)
+    if type(version) is not int or version not in (1,2):raise RuleLabError('invalid_input','资金策略版本无效')
     if not isinstance(candidates,list) or not 1<=len(candidates)<=2:
         raise RuleLabError('invalid_input','请选择1至2个资金策略候选')
-    base_policy=dict(version=1,mode='fixed',initial_capital=payload['initial_capital'])
+    base_policy=dict(version=version,mode='fixed',initial_capital=payload['initial_capital'])
     if 'max_stake' in payload:base_policy['max_stake']=payload['max_stake']
-    try:
-        config=normalize_batch_payload(dict(name='资金策略基准',mode='backtest',predictor_id=origin['predictor_id'],
-            metric=origin['metric'],stake_amount=origin['stake_amount'],start_date=payload['start_date'],end_date=payload['end_date'],
-            risk_policy=origin['risk_policy'],staking_policy=base_policy),now=now)
-    except ValueError as exc:raise RuleLabError('invalid_input',str(exc)) from exc
-    config.update(template_pack='custom_v1',template_snapshot=origin['template_snapshot'],risk_template_snapshot=origin['risk_template_snapshot'])
-    variants=[dict(key='baseline',label='均注基准',staking_policy=config['staking_policy'])]
-    seen=set();warnings=[]
+    common_stake=payload.get('stake_amount',origin['stake_amount'])
+    common_risk=payload.get('risk_policy',origin['risk_policy'])
+    def configuration(strategy,stake,risk):
+        try:
+            cfg=normalize_batch_payload(dict(name='资金策略基准',mode='backtest',predictor_id=origin['predictor_id'],
+                metric=origin['metric'],stake_amount=stake,start_date=payload['start_date'],end_date=payload['end_date'],
+                risk_policy=risk,staking_policy=dict(base_policy,**strategy)),now=now)
+        except ValueError as exc:raise RuleLabError('invalid_input',str(exc)) from exc
+        cfg.update(template_pack='custom_v1',template_snapshot=origin['template_snapshot'],
+            risk_template_snapshot=origin['risk_template_snapshot'] if cfg['risk_policy']==origin['risk_policy'] else {})
+        return cfg
+    config=configuration({},common_stake,common_risk)
+    def variant(key,label,cfg):
+        changes=[]
+        if cfg['stake_cents']!=config['stake_cents']:changes.append('起注金额：%s → %s 元'%(config['stake_cents']/100,cfg['stake_cents']/100))
+        if cfg['risk_policy']!=config['risk_policy']:changes.append('轮次或账户风控与均注基准不同')
+        return dict(key=key,label=label,staking_policy=cfg['staking_policy'],stake_amount=cfg['stake_cents']/100,
+            risk_policy=cfg['risk_policy'],risk_template_snapshot=cfg['risk_template_snapshot'],changes=changes,
+            diagnostics=staking_diagnostics(cfg['staking_policy'],risk_policy=cfg['risk_policy'],base_stake_cents=cfg['stake_cents'],metric=cfg['metric'],snapshot=origin['settlement_snapshot']))
+    variants=[variant('baseline','均注基准',config)]
+    def identity(v):return fingerprint({k:v[k] for k in ('staking_policy','stake_amount','risk_policy')})
+    seen={identity(variants[0])};warnings=[]
     for candidate in candidates:
-        validate_request(candidate,('label','strategy'))
+        validate_request(candidate,('label','strategy'),optional=('stake_amount','risk_policy'))
         if not isinstance(candidate['label'],str) or not 1<=len(candidate['label'].strip())<=60:
             raise RuleLabError('invalid_input','候选名称须为1至60个字符')
-        strategy=candidate['strategy']
-        if not isinstance(strategy,dict) or strategy.get('mode') not in ('martingale','win_streak_roll'):
-            raise RuleLabError('invalid_input','候选仅支持有限倍投或单玩法过关')
-        if set(strategy)-{'mode','multiplier','max_steps','refund_action','cap_action','target_streak','roll_mode','on_target','on_bust'}:
-            raise RuleLabError('invalid_input','候选不能覆盖共用资金或包含未知字段')
-        try:
-            value=normalize_staking_policy(dict(base_policy,**strategy),metric=config['metric'],
-                stake_cents=config['stake_cents'],risk_policy=config['risk_policy'])
-        except ValueError as exc:raise RuleLabError('invalid_input',str(exc)) from exc
-        identity=fingerprint(value)
-        if identity in seen:
-            warnings.append(candidate['label'].strip()+'：与已有候选相同，已合并');continue
-        seen.add(identity);variants.append(dict(key='candidate_'+str(len(variants)),label=candidate['label'].strip(),staking_policy=value))
+        strategy=candidate['strategy'];modes=('fixed','martingale','win_streak_roll') if version==2 else ('martingale','win_streak_roll')
+        if not isinstance(strategy,dict) or strategy.get('mode') not in modes:
+            raise RuleLabError('invalid_input','请选择支持的资金策略')
+        allowed={'mode','multiplier','max_steps','refund_action','cap_action','target_streak','roll_mode','on_target','on_bust'}
+        if version==2:allowed.update(('cycle_funding','day_transition'))
+        if set(strategy)-allowed:raise RuleLabError('invalid_input','候选包含不支持的资金字段')
+        cfg=configuration(strategy,candidate.get('stake_amount',common_stake),candidate.get('risk_policy',common_risk))
+        item=variant('candidate_'+str(len(variants)),candidate['label'].strip(),cfg)
+        signature=identity(item)
+        if signature in seen:
+            warnings.append(candidate['label'].strip()+'：与已有完整配置相同，已合并');continue
+        seen.add(signature);variants.append(item)
+    if len(variants)<2:raise RuleLabError('invalid_input','至少需要一个与基准不同的完整方案')
+    basis='configured_plans' if any(v['changes'] for v in variants) else 'staking_only'
     cap=capacity(service.store,c,user_id);blocked=blockers_for(cap,len(variants),len(variants))
-    revision='staking-study:'+fingerprint(dict(source_revision=source_revision,source=payload['source'],
-        config=config,variants=variants))
-    preview=dict(available=not blocked,preview_revision=revision,source_revision=source_revision,origin=copy.deepcopy(origin),
+    revision='staking-study:'+fingerprint(dict(source_revision=source_revision,source=payload['source'],config=config,
+        variants=[{k:v[k] for k in ('key','label','staking_policy','stake_amount','risk_policy')} for v in variants]))
+    origin=copy.deepcopy(origin)
+    origin['comparison_settings']=dict(stake_amount=config['stake_cents']/100,risk_policy=config['risk_policy'],policy_version=version,comparison_basis=basis)
+    preview=dict(available=not blocked,preview_revision=revision,source_revision=source_revision,origin=origin,comparison_basis=basis,
         variants=variants,new_experiments=len(variants),batch_count=len(variants),capacity=cap,blockers=blocked,warnings=warnings)
     return preview,config
+
+
+def preview_staking(service,user_id,payload,*,now):
+    from pc28touzhu.domain.rule_lab import normalize_batch_payload,ALLOWED_SETTLEMENT_RULE_IDS
+    from pc28touzhu.domain.settlement_rules import build_settlement_snapshot
+    from pc28touzhu.domain.rule_lab_staking_preview import staking_diagnostics
+    from pc28touzhu.services.rule_lab_templates import validate_request
+    from pc28touzhu.services.rule_lab_store import RuleLabError
+    validate_request(payload,('metric','stake_amount','risk_policy','staking_policy'),optional=('settlement_rule_id','source_batch_id'))
+    rid=payload.get('settlement_rule_id','pc28_netdisk_regular')
+    if rid not in ALLOWED_SETTLEMENT_RULE_IDS:raise RuleLabError('invalid_input','请选择支持的冻结赔率')
+    try:
+        cfg=normalize_batch_payload(dict(name='资金路径预览',mode='live',predictor_id=1,**{k:v for k,v in payload.items() if k not in ('settlement_rule_id','source_batch_id')}),now=now)
+        if not cfg.get('staking_policy'):raise ValueError('请先启用资金模拟')
+        if 'source_batch_id' in payload:
+            from pc28touzhu.services.rule_lab_store import _load
+            bid=payload['source_batch_id']
+            if type(bid) is not int or bid<1:raise ValueError('原批次编号无效')
+            with service.store._connect() as c:
+                batch=service.store._owned(c,user_id,bid)
+                if batch['metric']!=cfg['metric']:raise ValueError('更换玩法后不能使用原冻结赔率')
+                snapshots={r['settlement_rule_id']:_load(r['settlement_snapshot_json']) for r in c.execute('SELECT settlement_rule_id,settlement_snapshot_json FROM lab_experiments WHERE batch_id=? ORDER BY id',(bid,))}
+        else:snapshots={rid:build_settlement_snapshot(rule_source='subscription_fixed',settlement_rule_id=rid,fallback_profit_ratio=1,resolved_from='rule_lab')}
+        if not snapshots:raise ValueError('没有可用的冻结赔率')
+        results=[dict(settlement_rule_id=key,settlement_rule_name=snapshot['rule']['name'],diagnostics=staking_diagnostics(cfg['staking_policy'],risk_policy=cfg['risk_policy'],base_stake_cents=cfg['stake_cents'],metric=cfg['metric'],snapshot=snapshot)) for key,snapshot in snapshots.items()]
+    except ValueError as exc:raise RuleLabError('invalid_input',str(exc)) from exc
+    return dict(diagnostics=results[0]['diagnostics'],diagnostics_by_rule=results,staking_policy=cfg['staking_policy'],risk_policy=cfg['risk_policy'],stake_amount=cfg['stake_cents']/100,settlement_rule_id=results[0]['settlement_rule_id'])
 
 
 def preview_staking_study(service,user_id,payload,*,now):
@@ -130,7 +178,7 @@ def create_staking_study(service,user_id,payload,*,now):
     from pc28touzhu.services.rule_lab_store import RuleLabError,_dump
     from pc28touzhu.services.rule_lab_templates import validate_request,receipt,save_receipt,fingerprint
     from pc28touzhu.services.rule_lab_management import _insert_batch,allocate_id
-    validate_request(payload,('source','start_date','end_date','initial_capital','candidates','name','request_id','preview_revision','enqueue'),optional=('max_stake',))
+    validate_request(payload,('source','start_date','end_date','initial_capital','candidates','name','request_id','preview_revision','enqueue'),optional=('max_stake','stake_amount','risk_policy','policy_version'))
     if not isinstance(payload['name'],str) or not 1<=len(payload['name'].strip())<=80 or type(payload['enqueue']) is not bool or not isinstance(payload['preview_revision'],str):
         raise RuleLabError('invalid_input','名称、预览标识或入队开关无效')
     action='staking-study.create'
@@ -147,14 +195,14 @@ def create_staking_study(service,user_id,payload,*,now):
             settlement_rule_id=origin['settlement_rule_id'],settlement_snapshot=origin['settlement_snapshot'])]
         ids=[]
         for variant in preview['variants']:
-            child=dict(config,name=(name+' · '+variant['label'])[:80],staking_policy=variant['staking_policy'],creation_request_id=payload['request_id'])
+            child=dict(config,name=(name+' · '+variant['label'])[:80],stake_cents=round(variant['stake_amount']*100),risk_policy=variant['risk_policy'],risk_template_snapshot=variant['risk_template_snapshot'],staking_policy=variant['staking_policy'],creation_request_id=payload['request_id'])
             ids.append(_insert_batch(c,user_id,child,origin['predictor_name'],definitions,now))
         sid=allocate_id(c,'lab_studies')
         c.execute('''INSERT INTO lab_studies(id,user_id,request_id,name,source_batch_id,request_hash,created_at,updated_at,kind,origin_snapshot_json)
             VALUES(?,?,?,?,?,?,?,?,'staking',?)''',(sid,user_id,payload['request_id'],name,ids[0],fingerprint(payload),now,now,_dump(origin)))
         for index,(bid,variant) in enumerate(zip(ids,preview['variants'])):
             c.execute('INSERT INTO lab_study_batches(study_id,batch_id,variant_key,position,label,change_json) VALUES(?,?,?,?,?,?)',
-                (sid,bid,variant['key'],index,variant['label'],_dump(['资金策略：'+variant['label']])))
+                (sid,bid,variant['key'],index,variant['label'],_dump(['资金策略：'+variant['label']]+variant['changes'])))
         if payload['enqueue']:
             from pc28touzhu.services.rule_lab_queue import register
             register(service.store,c,user_id,'study',sid,now,origin='study')
@@ -164,7 +212,8 @@ def create_staking_study(service,user_id,payload,*,now):
 
 
 FUNDING_CSV_FIELDS=['staking_mode','staking_policy','initial_capital','max_stake','balance','available_balance',
-    'reserved_amount','funding_stop_reason','funding_stop_issue','staking_result']
+    'reserved_amount','funding_stop_reason','funding_stop_issue','staking_result','average_stake','max_actual_stake',
+    'max_stake_percent_initial','turnover_multiple','execution_assumptions']
 
 
 def funding_csv(policy,result):
@@ -174,4 +223,8 @@ def funding_csv(policy,result):
         initial_capital=policy['initial_capital'],max_stake=policy['max_stake'],
         balance=value.get('balance_cents',0)/100,available_balance=value.get('available_cents',0)/100,
         reserved_amount=value.get('reserved_cents',0)/100,funding_stop_reason=value.get('stop_reason',''),
-        funding_stop_issue=value.get('stop_issue'),staking_result=json.dumps(value,ensure_ascii=False,separators=(',',':')))
+        funding_stop_issue=value.get('stop_issue'),staking_result=json.dumps(value,ensure_ascii=False,separators=(',',':')),
+        average_stake=value['average_stake_cents']/100 if value.get('average_stake_cents') is not None else None,
+        max_actual_stake=value.get('max_stake_cents',0)/100,max_stake_percent_initial=value.get('max_stake_percent_initial'),
+        turnover_multiple=value.get('turnover_multiple'),
+        execution_assumptions='开奖前40秒已生成的信号；已接纳下注；冻结赔率结算；无隐式补款；未模拟外部拒单、网络故障及到账延迟')

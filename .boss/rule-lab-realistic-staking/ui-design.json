@@ -1,0 +1,31 @@
+{
+  "version": 1,
+  "feature": "rule-lab-realistic-staking",
+  "owner": "root",
+  "route": "/rule-lab",
+  "viewports": [
+    390,
+    768,
+    1440
+  ],
+  "components": [
+    "common_stake",
+    "common_risk",
+    "candidate_overrides",
+    "cycle_funding",
+    "day_transition",
+    "staking_diagnostics",
+    "actual_exposure"
+  ],
+  "states": [
+    "loading",
+    "empty",
+    "invalid",
+    "previewed",
+    "dirty",
+    "submitting",
+    "retry",
+    "access_denied"
+  ],
+  "usesExistingDesign": true
+}
