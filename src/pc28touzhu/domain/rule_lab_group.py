@@ -31,20 +31,10 @@ def selected_value(prediction, selection):
 
 def validate_decision_input(decision, prediction):
     """Tie the internal planned event to the actual frozen source metadata."""
-    from pc28touzhu.domain.rule_lab_entry import moment
+    from pc28touzhu.domain.rule_lab_entry import validate_decision_timing
     if not prediction or decision.get('origin_combo') != prediction.get('combo'):
         raise ValueError('杀组原始组合与冻结预测不一致')
-    event = decision.get('entry_event')
-    if not isinstance(event, dict):
-        raise ValueError('杀组决策缺少可用时刻与开轮依据')
-    if not event.get('allowed'):
-        return
-    published = prediction.get('external_fetched_at') or prediction['created_at']
-    available = max(moment(prediction['created_at']), moment(published))
-    if (prediction.get('timing_invalid') or prediction.get('timing_conflict') or
-            moment(event['published_at']) != moment(published) or moment(event['available_at']) != available or
-            event['decided_at'] != decision['decided_at'] or event['entry_date'] != decision['risk_date']):
-        raise ValueError('杀组决策时间与冻结信号或配额日期不一致')
+    validate_decision_timing(decision, prediction)
 
 
 def settle_group(snapshot, value, stake_cents, triplet):

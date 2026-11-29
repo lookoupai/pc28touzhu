@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 
 from pc28touzhu.domain.rule_lab_staking import initial_staking_runtime, normalize_staking_policy
+from pc28touzhu.domain.rule_lab_entry import uses_entry_timing
 
 
 def init_schema(connection):
@@ -37,6 +38,8 @@ def staking_options():
         max_candidates=2,policy_versions=[1,2],default_policy_version=2,cycle_funding_modes=['fixed','equity_percent'],
         cycle_funding_percent=dict(min=0.01,max=100),day_transitions=['carry','restart'],initial_capital=dict(min=1,max=100000000),
         stake_limits={metric:dict(min=1,max=limit) for metric,limit in STAKE_LIMITS.items()},
+        entry=dict(metrics=list(STAKE_LIMITS),policy_version=2,default={'enabled':False},
+                   max_windows=24,weekdays=[1,2,3,4,5,6,7]),
         group_plays={'kill_group':dict(unit_count=3,roll_minimum=3,max_per_combo=500,roll_base_maximum=1500,
             selection_modes=['follow','fixed','filter'],max_windows=24,weekdays=[1,2,3,4,5,6,7],
             default_settlement_rule_ids=list(DEFAULT_SETTLEMENT_RULE_IDS))},
@@ -99,6 +102,9 @@ def _selection(service,c,user_id,payload,now):
         if version!=2:raise RuleLabError('invalid_input','杀组资金对照须使用版本2')
         inherited=origin['staking_policy']
         base_policy.update({key:copy.deepcopy(inherited[key]) for key in ('play_type','selection','entry')})
+    elif uses_entry_timing(origin.get('staking_policy')):
+        if version!=2:raise RuleLabError('invalid_input','带开轮设置的资金对照须使用版本2')
+        base_policy['entry']=copy.deepcopy(origin['staking_policy']['entry'])
     if 'max_stake' in payload:base_policy['max_stake']=payload['max_stake']
     common_stake=payload.get('stake_amount',origin['stake_amount'])
     common_risk=payload.get('risk_policy',origin['risk_policy'])
@@ -248,5 +254,6 @@ def funding_csv(policy,result):
         amount_basis=('cycle_total' if policy['mode']=='win_streak_roll' else 'per_combo') if policy.get('play_type')=='kill_group' else 'single_stake',
         entry_policy=json.dumps(policy.get('entry',{}),ensure_ascii=False,separators=(',',':')),
         selection_policy=json.dumps(policy.get('selection',{}),ensure_ascii=False,separators=(',',':')),
-        execution_assumptions=('按来源入库/抓取可用时间、上一期开奖可用时间和开轮时段回放；最晚开奖前40秒；三笔分别结算，整组净利推进；' if policy.get('play_type')=='kill_group' else '开奖前40秒已生成的信号；')+
+        execution_assumptions=('按来源入库/抓取可用时间、上一期开奖可用时间和开轮时段回放；最晚开奖前40秒；' if uses_entry_timing(policy) else '开奖前40秒已生成的信号；')+
+            ('三笔分别结算，整组净利推进；' if policy.get('play_type')=='kill_group' else '')+
             '已接纳下注；冻结赔率结算；无隐式补款；未模拟外部拒单、网络故障及到账延迟')

@@ -161,10 +161,11 @@ def _actual(metric, triplet):
     return values['combo' if metric == 'kill_group' else metric]
 
 
-def build_features(metric: str, history: list[dict], *, decision_at: str) -> dict:
+def build_features(metric: str, history: list[dict], *, decision_at: str, include_timing=False) -> dict:
     if metric not in METRICS:
         raise ValueError('不支持的实验玩法')
     reference = _time(decision_at)
+    include_timing = include_timing or metric == 'kill_group'
     rows = sorted(history[-100:], key=lambda r:int(r['issue_no']))
     processed = []
     gap = False
@@ -179,7 +180,7 @@ def build_features(metric: str, history: list[dict], *, decision_at: str) -> dic
         try:
             opened = _time(row['open_at'])
             draw_conflict = row.get('draw_conflict', row.get('conflict', False))
-            prediction_conflict = row.get('prediction_conflict', row.get('conflict', False)) or (metric == 'kill_group' and row.get('prediction_timing_conflict', False))
+            prediction_conflict = row.get('prediction_conflict', row.get('conflict', False)) or (include_timing and row.get('prediction_timing_conflict', False))
             if not draw_conflict and opened <= reference and _time(row['draw_available_at']) <= reference:
                 actual = _actual(metric, row['triplet'])
                 latest = row['issue_no']
@@ -189,7 +190,7 @@ def build_features(metric: str, history: list[dict], *, decision_at: str) -> dic
                     predicted = source_value(row.get('prediction_values') or {})
                 if (not prediction_conflict and predicted in VALUES[metric]
                         and _time(row.get('prediction_created_at')) <= opened-timedelta(seconds=40)
-                        and (metric != 'kill_group' or not row.get('prediction_external_fetched_at') or
+                        and (not include_timing or not row.get('prediction_external_fetched_at') or
                              _time(row['prediction_external_fetched_at']) <= opened-timedelta(seconds=40))
                         and opened <= _time(row.get('prediction_settled_at')) <= reference):
                     prediction_hit = predicted != actual if metric == 'kill_group' else predicted == actual

@@ -71,6 +71,8 @@ def staking_diagnostics(policy,*,risk_policy,base_stake_cents,metric,snapshot):
         precision='每笔沿冻结赔率取两位小数；过关注额向下取整到元',mode=policy['mode'])
     warnings=result['warnings'];mode=policy['mode'];values=VALUES[metric] if metric in ('combo','kill_group') else VALUES[metric][:1]
     group=metric=='kill_group';units=stake_units(policy);maximum=maximum_total_stake(policy)
+    if 'entry' in policy:
+        policy=copy.deepcopy(policy);policy['entry']={'enabled':False}
     if group:
         # These are money paths conditional on valid entry, not a replay of a
         # fabricated calendar or a forecast that one outcome keeps repeating.

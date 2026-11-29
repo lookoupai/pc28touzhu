@@ -1,5 +1,7 @@
 """Persistent continuation lifecycle; all mutations share the ledger transaction."""
 from __future__ import annotations
+
+from pc28touzhu.domain.rule_lab_entry import uses_entry_timing, validate_decision_timing
 from pc28touzhu.domain.rule_lab_risk import allows_funded_exit
 
 import hashlib
@@ -529,7 +531,7 @@ def _warm_map(c,row):
             draw=read_input(c,stream['source_key'],'draw',0,issue,context['archive_revision'])
             prediction=read_input(c,stream['source_key'],'prediction',row['predictor_id'],issue,context['archive_revision'])
             result[key]=dict(draw=draw,prediction=prediction,coverage='present' if prediction else 'no_prediction')
-        else:result[key]=_input_from_cache(c,row['predictor_id'],issue,include_timing=row['metric']=='kill_group')
+        else:result[key]=_input_from_cache(c,row['predictor_id'],issue,include_timing=uses_entry_timing(_load(row['staking_policy_json'])))
     return result
 
 
@@ -772,11 +774,13 @@ def validate_step_inputs(c,batch,draws,predictions,decisions,outcomes):
             value=saved(kind,int(item['issue_no']))
             if value is None or value.get('input_hash')!=item.get('input_hash'):
                 raise RuleLabError('archive_conflict','输入与当前段冻结版本不一致',409)
-            if batch['metric']=='kill_group' and kind=='prediction' and any(value.get(key)!=item.get(key) for key in ('external_fetched_at','timing_invalid','timing_conflict')):
-                raise RuleLabError('archive_conflict','杀组信号时间与当前段冻结输入不一致',409)
+            if uses_entry_timing(_load(batch['staking_policy_json'])) and kind=='prediction' and any(value.get(key)!=item.get(key) for key in ('external_fetched_at','timing_invalid','timing_conflict')):
+                raise RuleLabError('archive_conflict','信号时间与当前段冻结输入不一致',409)
     for decision in decisions:
         issue=int(decision['issue_no']);prediction=saved('prediction',issue)
         value=prediction.get(batch['metric']) if prediction else None
+        if uses_entry_timing(_load(batch['staking_policy_json'])):
+            validate_decision_timing(decision,prediction)
         if batch['metric']=='kill_group' and prediction:
             from pc28touzhu.domain.rule_lab_group import selected_value,source_value,validate_decision_input
             value=selected_value(prediction,_load(batch['staking_policy_json'])['selection'])

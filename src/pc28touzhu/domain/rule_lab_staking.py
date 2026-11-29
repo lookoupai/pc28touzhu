@@ -6,6 +6,7 @@ import math
 from decimal import Decimal, InvalidOperation
 
 from pc28touzhu.domain.rule_lab_risk import normalize_risk_policy, admit_risk, close_risk_round, allows_funded_exit
+from pc28touzhu.domain.rule_lab_entry import uses_entry_timing, normalize_entry, admit_entry
 
 
 STAKING_VERSION = 1
@@ -61,10 +62,12 @@ def normalize_staking_policy(value, *, metric, stake_cents, risk_policy):
     allowed = {'version', 'mode', 'initial_capital', 'max_stake'}
     group = metric == 'kill_group'
     if group:
-        allowed.update(('play_type', 'selection', 'entry'))
+        allowed.update(('play_type', 'selection'))
     if mode == 'martingale':
         allowed.update(('multiplier', 'max_steps', 'refund_action', 'cap_action'))
     version = value.get('version', 1)
+    if type(version) is int and version == 2:
+        allowed.add('entry')
     if mode == 'win_streak_roll':
         allowed.update(('target_streak', 'roll_mode', 'on_target', 'on_bust'))
         if type(version) is int and version == 2:
@@ -94,9 +97,9 @@ def normalize_staking_policy(value, *, metric, stake_cents, risk_policy):
     result = dict(version=version, mode=mode, initial_capital=capital, max_stake=maximum)
     if group:
         from pc28touzhu.domain.rule_lab_group import normalize_selection
-        from pc28touzhu.domain.rule_lab_entry import normalize_entry
-        result.update(play_type='kill_group', selection=normalize_selection(value.get('selection')),
-                      entry=normalize_entry(value.get('entry')))
+        result.update(play_type='kill_group', selection=normalize_selection(value.get('selection')))
+    if group or 'entry' in value:
+        result['entry'] = normalize_entry(value.get('entry'))
     if mode == 'martingale':
         multiplier = _number(value.get('multiplier', 2), '倍数', minimum=1, maximum=10, decimals=4)
         if multiplier <= 1:
@@ -156,9 +159,10 @@ def initial_staking_runtime(policy):
         result.update(version=2,stop_counts={},last_stop_event=None)
         if policy['mode'] == 'win_streak_roll':
             result.update(cycle_allocated_cents=0,cycle_start_day=None)
+    if uses_entry_timing(policy):
+        result.update(entry_runtime={}, entry_block_counts={}, last_settlement_available_at=None)
     if stake_units(policy) == 3:
-        result.update(entry_runtime={}, entry_block_counts={}, last_group_settlement=None,
-                      last_settlement_available_at=None)
+        result['last_group_settlement'] = None
     return result
 
 
@@ -333,6 +337,7 @@ def settle_stake(policy, runtime, context, outcome):
     if group:
         r['last_group_settlement'] = dict(copy.deepcopy(outcome['group_settlement']), issue_no=outcome['issue_no'],
             result_type=kind, direction_hit=outcome['direction_hit'])
+    if uses_entry_timing(policy):
         r['last_settlement_available_at'] = outcome.get('available_at') or outcome.get('settled_at')
     _update_equity(r)
     close_reason = ''
@@ -433,7 +438,9 @@ def staking_view(policy, runtime, stats, risk_runtime):
                       roll_success_percent=round(r['roll_success'] / r['roll_completed'] * 100, 6) if r['roll_completed'] else None)
     if stake_units(policy)==3:
         result.update(play_type='kill_group',unit_count=3,amount_basis='cycle_total' if policy['mode']=='win_streak_roll' else 'per_combo',
-                      selection=copy.deepcopy(policy['selection']),entry=copy.deepcopy(policy['entry']))
+                      selection=copy.deepcopy(policy['selection']))
+    if uses_entry_timing(policy):
+        result['entry'] = copy.deepcopy(policy['entry'])
     return result
 
 
@@ -446,9 +453,8 @@ def admit_staking(policy, runtime, risk_policy, risk_runtime, day, decision, *, 
     group=stake_units(policy)==3
     starting=risk_runtime.get('active_round') is None
     entry=decision.get('entry_event')
-    if group and (entry is not None or policy['entry']['enabled']):
-        from pc28touzhu.domain.rule_lab_entry import admit_entry
-        if entry is None:raise ValueError('杀组开轮缺少冻结时段事件')
+    if uses_entry_timing(policy) and (entry is not None or policy['entry']['enabled']):
+        if entry is None:raise ValueError('开轮缺少冻结时段事件')
         gate=admit_entry(policy['entry'],r['entry_runtime'],entry,starting=starting)
         if not gate['allowed']:
             reason=gate['reason'];event=[reason,str(issue)]
@@ -482,12 +488,12 @@ def admit_staking(policy, runtime, risk_policy, risk_runtime, day, decision, *, 
     if decision['stake_cents']!=planned['stake_cents']:
         raise ValueError('下注金额与冻结资金策略不一致')
     reserved=reserve_stake(policy,prepared['runtime'],planned,round_no=admitted['runtime']['active_round']['round_no'])
+    if uses_entry_timing(policy) and entry is not None:
+        gate=admit_entry(policy['entry'],reserved['runtime']['entry_runtime'],entry,starting=starting,commit=True)
+        if not gate['allowed']:raise ValueError('开轮准入在资金预占期间发生变化')
+        reserved['runtime']['entry_runtime']=gate['runtime']
+        reserved['context']['entry_event']=copy.deepcopy(entry)
     if group:
-        if entry is not None:
-            gate=admit_entry(policy['entry'],reserved['runtime']['entry_runtime'],entry,starting=starting,commit=True)
-            if not gate['allowed']:raise ValueError('开轮准入在资金预占期间发生变化')
-            reserved['runtime']['entry_runtime']=gate['runtime']
-            reserved['context']['entry_event']=copy.deepcopy(entry)
         if decision.get('bet_value') is not None:
             from pc28touzhu.domain.pc28_group_play import normalize_group_selection,group_stake_legs
             from pc28touzhu.domain.rule_lab_group import selected_value

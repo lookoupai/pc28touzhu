@@ -9,6 +9,26 @@ SHANGHAI = timezone(timedelta(hours=8))
 UTC = timezone.utc
 
 
+def uses_entry_timing(policy):
+    """Explicit v2 entry opts single plays in; absent preserves old replay."""
+    return bool(policy) and (policy.get('play_type') == 'kill_group' or 'entry' in policy)
+
+
+def validate_decision_timing(decision, prediction):
+    """Tie an internal opening event to its frozen source metadata."""
+    event = decision.get('entry_event')
+    if not prediction or not isinstance(event, dict):
+        raise ValueError('决策缺少冻结预测或可用时刻与开轮依据')
+    if not event.get('allowed'):
+        return
+    published = prediction.get('external_fetched_at') or prediction['created_at']
+    available = max(moment(prediction['created_at']), moment(published))
+    if (prediction.get('timing_invalid') or prediction.get('timing_conflict') or
+            moment(event['published_at']) != moment(published) or moment(event['available_at']) != available or
+            event['decided_at'] != decision['decided_at'] or event['entry_date'] != decision['risk_date']):
+        raise ValueError('决策时间与冻结信号或配额日期不一致')
+
+
 def moment(value):
     parsed = datetime.fromisoformat(str(value).replace('Z', '+00:00'))
     if parsed.tzinfo is None:

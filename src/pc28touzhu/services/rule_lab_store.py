@@ -959,6 +959,8 @@ class RuleLabStore:
             policy=_load(batch['risk_policy_json'])
             funding=_load(batch['staking_policy_json'])
             funds={eid:_load(e['staking_runtime_json']) for eid,e in experiments.items()} if funding else {}
+            from pc28touzhu.domain.rule_lab_entry import uses_entry_timing, validate_decision_timing
+            timed_entry=uses_entry_timing(funding)
             if funding:
                 from pc28touzhu.domain.rule_lab_staking import admit_staking,settle_stake,close_staking_round
             round_mode=policy.get('mode')=='round'
@@ -977,14 +979,19 @@ class RuleLabStore:
                 conflict=False if continuous else c.execute('''SELECT COALESCE((SELECT conflict FROM lab_predictions WHERE predictor_id=? AND issue_no=?),0)
                     OR COALESCE((SELECT conflict FROM lab_draws WHERE issue_no=?),0)''',
                     (batch['predictor_id'],str(decision['issue_no']),str(decision['issue_no']))).fetchone()[0]
-                if batch['metric']=='kill_group' and not continuous:
+                if timed_entry and not continuous:
                     conflict=conflict or c.execute('SELECT COALESCE((SELECT timing_conflict FROM lab_predictions WHERE predictor_id=? AND issue_no=?),0)',
                         (batch['predictor_id'],str(decision['issue_no']))).fetchone()[0]
                     if not conflict:
                         from pc28touzhu.domain.rule_lab_group import validate_decision_input
                         source=c.execute('SELECT * FROM lab_predictions WHERE predictor_id=? AND issue_no=?',
                             (batch['predictor_id'],str(decision['issue_no']))).fetchone()
-                        validate_decision_input(decision,dict(source) if source else None)
+                        frozen=dict(source) if source else None
+                        if batch['metric']=='kill_group':validate_decision_input(decision,frozen)
+                        else:
+                            validate_decision_timing(decision,frozen)
+                            if frozen.get(batch['metric'])!=decision['bet_value']:
+                                raise ValueError('下注方向与冻结预测不一致')
                 round_no=None;risk_date=None;staking_context={}
                 if funding and conflict:
                     continue  # 冲突输入未成为有效下注，不冻结任何资金。
@@ -994,8 +1001,8 @@ class RuleLabStore:
                         raise ValueError('风险日期无效')
                     pending_count=c.execute("SELECT COUNT(*) FROM lab_decisions WHERE experiment_id=? AND status='pending'",(eid,)).fetchone()[0]
                     if funding:
-                        if batch['metric']=='kill_group' and decision.get('entry_event') is None:
-                            raise ValueError('杀组决策缺少可用时刻与开轮依据')
+                        if timed_entry and decision.get('entry_event') is None:
+                            raise ValueError('决策缺少可用时刻与开轮依据')
                         admitted=admit_staking(funding,funds[eid],policy,runtimes[eid],self._risk_day(c,eid,risk_date),
                             decision,base_stake_cents=batch['stake_cents'],pending_count=pending_count)
                         funds[eid]=admitted['runtime'];runtimes[eid]=admitted['risk_runtime'];dirty.add(eid)
