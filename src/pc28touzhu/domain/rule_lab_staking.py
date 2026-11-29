@@ -10,7 +10,7 @@ from pc28touzhu.domain.rule_lab_risk import normalize_risk_policy, admit_risk, c
 
 STAKING_VERSION = 1
 MAX_SAFE_CENTS = 9007199254740991
-STAKE_LIMITS = {'big_small': 1000, 'odd_even': 1000, 'combo': 500}
+STAKE_LIMITS = {'big_small': 1000, 'odd_even': 1000, 'combo': 500, 'kill_group': 500}
 MODES = ('fixed', 'martingale', 'win_streak_roll')
 END_ACTIONS = ('wait_condition', 'new_cycle', 'close_day')
 REFUND_ACTIONS = ('hold', 'reset')
@@ -42,6 +42,14 @@ def _safe_money(value):
     return value
 
 
+def stake_units(policy):
+    return 3 if policy.get('play_type') == 'kill_group' else 1
+
+
+def maximum_total_stake(policy):
+    return _cents(policy['max_stake']) * stake_units(policy)
+
+
 def normalize_staking_policy(value, *, metric, stake_cents, risk_policy):
     if value is None or type(value) is dict and not value:
         return {}
@@ -51,6 +59,9 @@ def normalize_staking_policy(value, *, metric, stake_cents, risk_policy):
     if not isinstance(mode, str) or mode not in MODES:
         raise ValueError('资金策略仅支持均注、有限倍投或单玩法过关')
     allowed = {'version', 'mode', 'initial_capital', 'max_stake'}
+    group = metric == 'kill_group'
+    if group:
+        allowed.update(('play_type', 'selection', 'entry'))
     if mode == 'martingale':
         allowed.update(('multiplier', 'max_steps', 'refund_action', 'cap_action'))
     version = value.get('version', 1)
@@ -62,9 +73,13 @@ def normalize_staking_policy(value, *, metric, stake_cents, risk_policy):
         raise ValueError('资金策略包含不适用的字段')
     if type(version) is not int or version not in (1, 2):
         raise ValueError('资金策略版本无效')
+    if group and (version != 2 or value.get('play_type', 'kill_group') != 'kill_group'):
+        raise ValueError('杀组须使用版本2的杀组资金策略')
     if metric not in STAKE_LIMITS:
         raise ValueError('资金模拟不支持该玩法')
-    if type(stake_cents) is not int or not 100 <= stake_cents <= STAKE_LIMITS[metric] * 100:
+    units = 3 if group else 1
+    roll = mode == 'win_streak_roll'
+    if type(stake_cents) is not int or not (units if roll else 1)*100 <= stake_cents <= STAKE_LIMITS[metric] * 100 * (units if roll else 1):
         raise ValueError('资金模拟基础注额须在玩法允许范围内')
     risk = normalize_risk_policy(risk_policy, allow_natural_exit=allows_funded_exit(value))
     if risk['mode'] != 'round':
@@ -72,9 +87,16 @@ def normalize_staking_policy(value, *, metric, stake_cents, risk_policy):
     capital = _number(value.get('initial_capital'), '初始本金', minimum=1, maximum=100000000)
     maximum = _number(value.get('max_stake', STAKE_LIMITS[metric]), '单注上限', minimum=1,
                       maximum=STAKE_LIMITS[metric])
-    if min(_cents(capital), _cents(maximum)) < stake_cents:
+    required = stake_cents if roll else stake_cents * units
+    actual = stake_cents // (units*100) * (units*100) if roll else required
+    if _cents(capital) < required or _cents(maximum)*units < (actual if group else stake_cents):
         raise ValueError('初始本金和单注上限不得低于基础注额')
     result = dict(version=version, mode=mode, initial_capital=capital, max_stake=maximum)
+    if group:
+        from pc28touzhu.domain.rule_lab_group import normalize_selection
+        from pc28touzhu.domain.rule_lab_entry import normalize_entry
+        result.update(play_type='kill_group', selection=normalize_selection(value.get('selection')),
+                      entry=normalize_entry(value.get('entry')))
     if mode == 'martingale':
         multiplier = _number(value.get('multiplier', 2), '倍数', minimum=1, maximum=10, decimals=4)
         if multiplier <= 1:
@@ -134,6 +156,9 @@ def initial_staking_runtime(policy):
         result.update(version=2,stop_counts={},last_stop_event=None)
         if policy['mode'] == 'win_streak_roll':
             result.update(cycle_allocated_cents=0,cycle_start_day=None)
+    if stake_units(policy) == 3:
+        result.update(entry_runtime={}, entry_block_counts={}, last_group_settlement=None,
+                      last_settlement_available_at=None)
     return result
 
 
@@ -182,14 +207,15 @@ def prepare_staking_day(policy, runtime, risk_runtime, *, stat_date, issue_no, a
 
 def _planned_cents(policy, base, step):
     maximum = _cents(policy['max_stake'])
+    units = stake_units(policy)
     if policy['mode'] == 'fixed':
-        return base if base <= maximum else None
+        return base * units if base <= maximum else None
     # 在合法层数下仍不先生成巨额金额。最终合法区间沿用生产float round口径。
     multiplier = policy['multiplier']
     if step > 1 and math.log(base) + (step - 1) * math.log(multiplier) > math.log(maximum + 1):
         return None
     amount = int(round(round(base / 100 * multiplier ** (step - 1), 2) * 100))
-    return amount if amount <= maximum else None
+    return amount * units if amount <= maximum else None
 
 
 def plan_stake(policy, runtime, *, base_stake_cents, issue_no, feature_issue_no, stat_date, starting):
@@ -214,6 +240,8 @@ def plan_stake(policy, runtime, *, base_stake_cents, issue_no, feature_issue_no,
     if starting:
         r['step'] = 1
     is_roll = policy['mode'] == 'win_streak_roll'
+    units = stake_units(policy)
+    minimum = units*100
     if is_roll:
         if starting:
             allocation=cycle_allocation(policy,r['balance_cents'],base_stake_cents)
@@ -221,18 +249,18 @@ def plan_stake(policy, runtime, *, base_stake_cents, issue_no, feature_issue_no,
                      win_streak=0, round_max_streak=0, roll_close_fact='')
             if policy['version']==2:r.update(cycle_allocated_cents=allocation,cycle_start_day=stat_date)
         raw = r['next_roll_stake_cents'] if policy['roll_mode'] == 'chain' else r['roll_balance_cents']
-        amount = raw // 100 * 100
-        if amount > _cents(policy['max_stake']): amount = None
+        amount = raw // minimum * minimum
+        if amount > maximum_total_stake(policy): amount = None
     else:
         amount = _planned_cents(policy, base_stake_cents, r['step'])
     reason = 'stake_limit' if amount is None else ''
     available = r['balance_cents'] - r['reserved_cents']
     if not reason:
-        if is_roll and starting and policy.get('cycle_funding',{}).get('mode')=='equity_percent' and amount<100:
+        if is_roll and starting and policy.get('cycle_funding',{}).get('mode')=='equity_percent' and amount<minimum:
             reason='insufficient_allocation'
-        elif (not is_roll or starting and policy.get('cycle_funding',{}).get('mode')!='equity_percent') and available < base_stake_cents:
+        elif (not is_roll or starting and policy.get('cycle_funding',{}).get('mode')!='equity_percent') and available < base_stake_cents*(1 if is_roll else units):
             reason = 'insufficient_base'
-        elif available < amount or is_roll and amount < 100:
+        elif available < amount or is_roll and amount < minimum:
             reason = 'insufficient_next_stake'
     if reason:
         if is_roll and starting:
@@ -246,7 +274,7 @@ def reserve_stake(policy, runtime, plan, *, round_no):
     if not plan.get('allowed') or runtime['reserved_cents']:
         raise ValueError('当前资金计划不能预占')
     amount = _safe_money(plan['stake_cents'])
-    if amount < 100 or amount > runtime['balance_cents'] or amount > _cents(policy['max_stake']):
+    if amount < stake_units(policy)*100 or amount > runtime['balance_cents'] or amount > maximum_total_stake(policy) or amount % stake_units(policy):
         raise ValueError('下注金额不能由当前余额支付')
     r = copy.deepcopy(plan['next_runtime'])
     if r['balance_cents'] != runtime['balance_cents'] or r['reserved_cents']:
@@ -289,11 +317,23 @@ def settle_stake(policy, runtime, context, outcome):
     if outcome['status'] != 'settled':
         raise ValueError('资金结算状态无效')
     kind, net = outcome.get('result_type'), outcome.get('net_cents')
+    group = stake_units(policy) == 3
     if type(net) is not int or kind not in ('hit', 'refund', 'miss') or (
-            kind == 'refund' and net != 0 or kind == 'miss' and net != -amount or kind == 'hit' and net < 0):
+            kind == 'refund' and net != 0 or kind == 'miss' and (not -amount <= net < 0 if group else net != -amount) or kind == 'hit' and net < 0):
         raise ValueError('资金结算盈亏与结果不一致')
+    if group:
+        from pc28touzhu.domain.rule_lab_group import validate_group_outcome
+        validate_group_outcome(outcome, amount)
+        frozen=context.get('group')
+        if frozen and (frozen['bet_value']!=outcome['group_settlement']['bet_value'] or
+                       frozen['selected_combos']!=outcome['group_settlement']['selected_combos']):
+            raise ValueError('杀组结算方向与预占时冻结的三笔不一致')
     r = copy.deepcopy(runtime)
     r.update(reserved_cents=0, balance_cents=r['balance_cents'] + net)
+    if group:
+        r['last_group_settlement'] = dict(copy.deepcopy(outcome['group_settlement']), issue_no=outcome['issue_no'],
+            result_type=kind, direction_hit=outcome['direction_hit'])
+        r['last_settlement_available_at'] = outcome.get('available_at') or outcome.get('settled_at')
     _update_equity(r)
     close_reason = ''
     if policy['mode'] == 'martingale':
@@ -323,7 +363,7 @@ def settle_stake(policy, runtime, context, outcome):
             r['round_max_streak'] = r['win_streak']
         r['max_win_streak'] = max(r['max_win_streak'], r['win_streak'])
         remaining = r['next_roll_stake_cents'] if policy['roll_mode'] == 'chain' else r['roll_balance_cents']
-        close_reason = 'roll_target' if r['win_streak'] >= policy['target_streak'] else 'roll_bust' if remaining < 100 else ''
+        close_reason = 'roll_target' if r['win_streak'] >= policy['target_streak'] else 'roll_bust' if remaining < stake_units(policy)*100 else ''
         r['roll_close_fact'] = close_reason
         action = policy['on_target' if close_reason == 'roll_target' else 'on_bust'] if close_reason else ''
     return dict(runtime=r, strategy_close_reason=close_reason, after_close_action=action)
@@ -391,6 +431,9 @@ def staking_view(policy, runtime, stats, risk_runtime):
     if policy['mode'] == 'win_streak_roll':
         result.update(roll_unfinished=int(bool(risk_runtime.get('active_round'))),
                       roll_success_percent=round(r['roll_success'] / r['roll_completed'] * 100, 6) if r['roll_completed'] else None)
+    if stake_units(policy)==3:
+        result.update(play_type='kill_group',unit_count=3,amount_basis='cycle_total' if policy['mode']=='win_streak_roll' else 'per_combo',
+                      selection=copy.deepcopy(policy['selection']),entry=copy.deepcopy(policy['entry']))
     return result
 
 
@@ -400,6 +443,20 @@ def admit_staking(policy, runtime, risk_policy, risk_runtime, day, decision, *, 
     issue=decision['issue_no'];at=decision['decided_at']
     prepared=prepare_staking_day(policy,r,risk_runtime,stat_date=day['stat_date'],issue_no=issue,at=at,pending_count=pending_count)
     r=prepared['runtime'];risk_runtime=prepared['risk_runtime']
+    group=stake_units(policy)==3
+    starting=risk_runtime.get('active_round') is None
+    entry=decision.get('entry_event')
+    if group and (entry is not None or policy['entry']['enabled']):
+        from pc28touzhu.domain.rule_lab_entry import admit_entry
+        if entry is None:raise ValueError('杀组开轮缺少冻结时段事件')
+        gate=admit_entry(policy['entry'],r['entry_runtime'],entry,starting=starting)
+        if not gate['allowed']:
+            reason=gate['reason'];event=[reason,str(issue)]
+            if r.get('last_entry_block')!=event:
+                r['entry_block_counts'][reason]=r['entry_block_counts'].get(reason,0)+1
+                r['last_entry_block']=event
+            return dict(allowed=False,reason=reason,runtime=r,risk_runtime=risk_runtime,day=day,
+                        context={},closed_round=prepared['closed_round'])
     continuing = policy['mode'] == 'win_streak_roll' and r['state'] == 'continuation'
     admission_policy = dict(risk_policy, cooldown_issues=0) if continuing else risk_policy
     admitted=admit_risk(admission_policy,risk_runtime,day,issue_no=issue,at=at,
@@ -412,7 +469,7 @@ def admit_staking(policy, runtime, risk_policy, risk_runtime, day, decision, *, 
         return dict(result,reason=admitted['reason'])
     planned=plan_stake(policy,r,base_stake_cents=base_stake_cents,issue_no=issue,
         feature_issue_no=decision.get('feature_issue_no'),stat_date=day['stat_date'],
-        starting=risk_runtime.get('active_round') is None)
+        starting=starting)
     r=planned['next_runtime']
     if not planned['allowed']:
         closure=dict(runtime=risk_runtime,closed_round=None)
@@ -425,5 +482,19 @@ def admit_staking(policy, runtime, risk_policy, risk_runtime, day, decision, *, 
     if decision['stake_cents']!=planned['stake_cents']:
         raise ValueError('下注金额与冻结资金策略不一致')
     reserved=reserve_stake(policy,prepared['runtime'],planned,round_no=admitted['runtime']['active_round']['round_no'])
+    if group:
+        if entry is not None:
+            gate=admit_entry(policy['entry'],reserved['runtime']['entry_runtime'],entry,starting=starting,commit=True)
+            if not gate['allowed']:raise ValueError('开轮准入在资金预占期间发生变化')
+            reserved['runtime']['entry_runtime']=gate['runtime']
+            reserved['context']['entry_event']=copy.deepcopy(entry)
+        if decision.get('bet_value') is not None:
+            from pc28touzhu.domain.pc28_group_play import normalize_group_selection,group_stake_legs
+            from pc28touzhu.domain.rule_lab_group import selected_value
+            if selected_value({'combo':decision.get('origin_combo')},policy['selection'])!=decision['bet_value']:
+                raise ValueError('杀组下注方向与冻结选择不一致')
+            selection=normalize_group_selection('kill_group',decision['bet_value'])
+            selection['legs']=group_stake_legs(selection,decision['stake_cents']/100)
+            reserved['context']['group']=selection
     return dict(allowed=True,reason='',runtime=reserved['runtime'],context=reserved['context'],
         risk_runtime=admitted['runtime'],day=admitted['day'],closed_round=prepared['closed_round'])

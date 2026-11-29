@@ -119,7 +119,9 @@ class RuleLabWorker:
         self._result.update(state='resource_paused' if resource else 'error', message=message)
 
     @staticmethod
-    def _asof_predictions(items,study):
+    def _asof_predictions(items,study,*,include_timing=False):
+        if not include_timing:
+            items=[{k:v for k,v in item.items() if k not in ('external_fetched_at','timing_invalid','timing_conflict')} for item in items]
         if not study:return items
         cutoff=_time(study['cutoff_at']);result=[]
         for item in items:
@@ -130,8 +132,9 @@ class RuleLabWorker:
         return result
 
     def _history(self, predictor_id, target, study=None, *, batch=None):
-        rows = (self._inputs(batch, 'get_history', predictor_id, before_issue=target)
-                if batch and batch.get('continuation') else self.store.get_history(predictor_id, before_issue=target))
+        timing={'include_timing':True} if batch and batch['metric']=='kill_group' else {}
+        rows = (self._inputs(batch, 'get_history', predictor_id, before_issue=target,**timing)
+                if batch and batch.get('continuation') else self.store.get_history(predictor_id, before_issue=target,**timing))
         if study:
             cutoff=_time(study['cutoff_at'])
             rows=[r for r in rows if _time(r['draw_available_at'])<=cutoff and int(r['issue_no'])<=int(study['cutoff_issue'])]
@@ -151,10 +154,18 @@ class RuleLabWorker:
             return dict(experiment_id=experiment['id'], issue_no=decision['issue_no'], status='skipped',
                         settled_at=draw['open_at'], result_type=None, net_cents=None, direction_hit=False,
                         refund_reason='', skip_reason='late_decision')
-        value = settle_bet(experiment['settlement_snapshot'], experiment['condition']['metric'],
+        snapshot=experiment['settlement_snapshot']
+        grouped=experiment['condition']['metric']=='kill_group'
+        if grouped:
+            group=(decision.get('staking_context') or {}).get('group')
+            if not group or group['bet_value']!=decision['bet_value']:
+                raise ValueError('杀组决策缺少冻结三笔或方向不一致')
+            snapshot=dict(snapshot,group=group)
+        value = settle_bet(snapshot, experiment['condition']['metric'],
                            decision['bet_value'], decision['stake_cents'], draw['triplet'])
         return dict(experiment_id=experiment['id'], issue_no=decision['issue_no'], status='settled',
-                    settled_at=draw['open_at'], skip_reason='', **value)
+                    settled_at=draw['open_at'], skip_reason='', **value,
+                    **({'available_at':_stamp(max(_time(draw['open_at']),_time(draw['source_created_at'])))} if grouped else {}))
 
     def _settle_pending(self, batch_id, *, available_at=None):
         batch=self.store.get_work_batch(batch_id)
@@ -254,6 +265,64 @@ class RuleLabWorker:
                     condition_value=matched['value'],condition_matched=matched['matched'],risk_date=risk_date))
         return decisions
 
+    def _group_decisions(self,work,prediction,*,issue,target_open_at,live_at=None):
+        """Each experiment can enter a window at a different observable time."""
+        from pc28touzhu.domain.rule_lab_group import selected_value,source_value
+        from pc28touzhu.domain.rule_lab_entry import entry_candidate
+        from pc28touzhu.domain.rule_lab_staking import prepare_staking_day,plan_stake
+        batch=work['batch'];policy=batch['staking_policy'];value=selected_value(prediction,policy['selection'])
+        filtered=value is None
+        if filtered:value=source_value(prediction)
+        if prediction.get('timing_invalid') or prediction.get('timing_conflict'):
+            return [],None,{'invalid_prediction_time':1}
+        history=self._history(batch['predictor_id'],issue,batch.get('study'),batch=batch)
+        previous=next((row for row in reversed(history) if int(row['issue_no'])==int(issue)-1),None)
+        previous_at=None
+        if previous and previous.get('open_at') and previous.get('draw_available_at'):
+            previous_at=_stamp(max(_time(previous['open_at']),_time(previous['draw_available_at'])))
+        decisions=[];feature_cache={}
+        # Input comparison evidence must be independent of each candidate's
+        # capital and open-round state. Actual feature evaluation below still
+        # uses that candidate's own observable decision time.
+        evidence={'history':history}
+        for experiment in work['experiments']:
+            funds=experiment['staking_runtime'];risk=experiment['risk_runtime']
+            starting=not bool(risk.get('active_round'))
+            earliest=live_at or funds.get('last_settlement_available_at')
+            event=(dict(allowed=False,reason='selection_filtered') if filtered else
+                   entry_candidate(policy['entry'],prediction,target_open_at=target_open_at,starting=starting,
+                                   previous_available_at=previous_at,earliest=earliest))
+            if (event['allowed'] and not starting and policy.get('day_transition')=='restart' and
+                    funds.get('cycle_start_day') and event['entry_date']>funds['cycle_start_day'] and
+                    not funds['reserved_cents']):
+                event=entry_candidate(policy['entry'],prediction,target_open_at=target_open_at,starting=True,
+                    previous_available_at=previous_at,earliest=earliest)
+            # Forward observation acts at the observed time, never at a future
+            # window that the simulator can already see in its configuration.
+            if live_at and event['allowed'] and _time(event['decided_at'])>_time(live_at):
+                return [],None,{'waiting_schedule_window':1}
+            if not event['allowed']:
+                blocked_at=live_at or _stamp(_time(target_open_at)-timedelta(seconds=40))
+                decisions.append(dict(experiment_id=experiment['id'],issue_no=issue,bet_value=value,origin_combo=prediction['combo'],
+                    stake_cents=0,decided_at=blocked_at,
+                    decision_mode=batch['mode'],feature_issue_no=None,condition_value=None,condition_matched=False,
+                    risk_date=_time(blocked_at).astimezone(SHANGHAI).date().isoformat(),entry_event=event))
+                continue
+            at=event['decided_at']
+            risk_date=event['entry_date']
+            if at not in feature_cache:feature_cache[at]=build_features('kill_group',history,decision_at=at)
+            features=feature_cache[at];matched=match_condition(experiment['condition'],features)
+            prepared=prepare_staking_day(policy,funds,risk,stat_date=risk_date,issue_no=issue,at=at)
+            continuing=bool(prepared['risk_runtime'].get('active_round'))
+            restarting=prepared['runtime'].get('state')=='continuation'
+            if not (matched['matched'] or continuing or restarting):continue
+            planned=plan_stake(policy,prepared['runtime'],base_stake_cents=batch['stake_cents'],issue_no=issue,
+                feature_issue_no=features['latest_issue_no'],stat_date=risk_date,starting=not continuing)
+            decisions.append(dict(experiment_id=experiment['id'],issue_no=issue,bet_value=value,origin_combo=prediction['combo'],
+                stake_cents=planned['stake_cents'],decided_at=at,decision_mode=batch['mode'],feature_issue_no=features['latest_issue_no'],
+                condition_value=matched['value'],condition_matched=matched['matched'],risk_date=risk_date,entry_event=event))
+        return decisions,evidence,{}
+
     def _observe_live(self, batch_id):
         work = self.store.get_work_item(batch_id)
         batch, cursor = work['batch'], dict(work['batch']['cursor'])
@@ -275,7 +344,8 @@ class RuleLabWorker:
             return
         predictions = self._source('get_predictions', batch['predictor_id'], [target], observed_at=self._now)
         prediction = next(iter(predictions['items']), None)
-        if not prediction or prediction['status'] != 'pending' or _time(prediction['created_at']) > self._reference or not prediction.get(batch['metric']):
+        source_metric='combo' if batch['metric']=='kill_group' else batch['metric']
+        if not prediction or prediction['status'] != 'pending' or _time(prediction['created_at']) > self._reference or not prediction.get(source_metric):
             return
         history_page = self._source('history_draws', before_issue=target, limit=100, observed_at=self._now)
         history_draws = history_page['items']
@@ -289,7 +359,7 @@ class RuleLabWorker:
         if not self._remaining():
             return
         work = self.store.get_work_item(batch_id)
-        history = self._history(batch['predictor_id'], target)
+        history = self._history(batch['predictor_id'], target,batch=batch)
         features_key = (batch['predictor_id'], batch['metric'], target, self._now)
         if features_key not in self._features:
             self._features[features_key] = build_features(batch['metric'], history, decision_at=self._now)
@@ -298,13 +368,20 @@ class RuleLabWorker:
         if freeze_time > _time(latest['open_at']) + timedelta(seconds=170):
             return
         decided_at = _stamp(freeze_time)
-        decisions = self._decisions(work, features, prediction, decided_at=decided_at, issue=target,
-            target_open_at=_stamp(_time(latest['open_at'])+timedelta(seconds=210)))
+        if batch['metric']=='kill_group':
+            decisions,_,entry_skips=self._group_decisions(work,prediction,issue=target,live_at=decided_at,
+                target_open_at=_stamp(_time(latest['open_at'])+timedelta(seconds=210)))
+            if entry_skips.get('waiting_schedule_window'):return
+        else:
+            entry_skips={}
+            decisions = self._decisions(work, features, prediction, decided_at=decided_at, issue=target,
+                target_open_at=_stamp(_time(latest['open_at'])+timedelta(seconds=210)))
         cursor = dict(work['batch']['cursor'])
         cursor.update(last_decided_issue=target, last_issue_no=target)
         gap = max(0, int(target) - int(batch['cursor'].get('last_decided_issue', target)) - 1)
         skipped = dict(history_page['skip_counts'])
         skipped.update(history_predictions['skip_counts'])
+        skipped.update(entry_skips)
         if gap:
             skipped['missed_observation'] = gap
         self._commit(work, cursor=cursor, decisions=decisions,
@@ -332,7 +409,7 @@ class RuleLabWorker:
         warm = self._inputs(batch,'history_draws', before_issue=first, limit=100, observed_at=self._now)
         if study:warm={**warm,'items':[d for d in warm['items'] if _time(d['source_created_at'])<=_time(study['cutoff_at'])]}
         predictions = self._inputs(batch,'get_predictions', batch['predictor_id'], [d['issue_no'] for d in warm['items']], observed_at=self._now)
-        predictions={**predictions,'items':self._asof_predictions(predictions['items'],study)}
+        predictions={**predictions,'items':self._asof_predictions(predictions['items'],study,include_timing=batch['metric']=='kill_group')}
         if strict:
             if [int(d['issue_no']) for d in warm['items']]!=list(range(int(first)-100,int(first))):
                 raise RuleLabError('replay_input_unavailable','重测所需暖机区间缺期，已停止本次重测',409)
@@ -402,7 +479,7 @@ class RuleLabWorker:
         if cursor.get('replay_require_coverage'):
             self._source('validate_replay_page',batch['predictor_id'],page['items'],predictions['items'],observed_at=self._now)
         study=batch.get('study')
-        predictions={**predictions,'items':self._asof_predictions(predictions['items'],study)}
+        predictions={**predictions,'items':self._asof_predictions(predictions['items'],study,include_timing=batch['metric']=='kill_group')}
         cache_draws=[d for d in page['items'] if not study or _time(d['source_created_at'])<=_time(study['cutoff_at'])]
         if not self._commit(work, draws=cache_draws, predictions=predictions['items'], progress={'phase': 'replaying'}):
             return
@@ -452,7 +529,8 @@ class RuleLabWorker:
             if local_date < batch['start_date']:
                 self._commit(work, cursor=cursor)
                 continue
-            if not prediction or not prediction.get(batch['metric']):
+            source_metric='combo' if batch['metric']=='kill_group' else batch['metric']
+            if not prediction or not prediction.get(source_metric):
                 skips['missing_prediction'] = 1
             elif _time(prediction['created_at']) > _time(decision_at):
                 skips['late_prediction'] = 1
@@ -460,15 +538,20 @@ class RuleLabWorker:
                 history = self._history(batch['predictor_id'], issue,study,batch=batch)
                 if history:
                     cursor['history_floor_issue'] = history[0]['issue_no']
-                features = build_features(batch['metric'], history, decision_at=decision_at)
-                decisions = self._decisions(work, features, prediction, decided_at=decision_at, issue=issue,target_open_at=draw['open_at'])
+                if batch['metric']=='kill_group':
+                    decisions,features,group_skips=self._group_decisions(work,prediction,issue=issue,target_open_at=draw['open_at'])
+                    skips.update(group_skips)
+                else:
+                    features = build_features(batch['metric'], history, decision_at=decision_at)
+                    decisions = self._decisions(work, features, prediction, decided_at=decision_at, issue=issue,target_open_at=draw['open_at'])
                 by_id = {e['id']: e for e in work['experiments']}
                 outcomes = [] if round_mode or continuous else [self._outcome(by_id[d['experiment_id']], d, draw) for d in decisions]
             if study:
-                cached=(self._inputs(batch,'input_evidence',batch['predictor_id'],issue)
-                        if continuous else self.store.input_evidence(batch['predictor_id'],issue))
+                timing={'include_timing':True} if batch['metric']=='kill_group' else {}
+                cached=(self._inputs(batch,'input_evidence',batch['predictor_id'],issue,**timing)
+                        if continuous else self.store.input_evidence(batch['predictor_id'],issue,**timing))
                 if cached.get('prediction'):
-                    cached['prediction']=self._asof_predictions([cached['prediction']],study)
+                    cached['prediction']=self._asof_predictions([cached['prediction']],study,include_timing=batch['metric']=='kill_group')
                 evidence=dict(cursor.get('evidence') or {})
                 conflict=bool(evidence.get('conflict')) or bool(cached.get('draw') and cached['draw'].get('conflict'))
                 prediction_cached=cached.get('prediction') or []

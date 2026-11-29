@@ -86,7 +86,9 @@ def page(source,payload,*,now):
         rows=query('SELECT '+_DRAW_COLUMNS+" FROM lottery_draws WHERE lottery_type='pc28' AND issue_no>? AND issue_no<=? ORDER BY issue_no LIMIT ?",(str(after).zfill(len(str(highest))),str(stop).zfill(len(str(highest))),limit+1)) if stop>=first else []
         selected=rows[:limit];has_more=len(rows)>limit
         issues=[str(row['issue_no']) for row in selected]
-        predictions=query('''SELECT issue_no,prediction_big_small,prediction_odd_even,prediction_combo,status,created_at
+        prediction_columns={row['name'] for row in query('PRAGMA table_info(predictions)')} if metric=='kill_group' else set()
+        timing='external_fetched_at' if 'external_fetched_at' in prediction_columns else 'NULL AS external_fetched_at'
+        predictions=query('''SELECT issue_no,prediction_big_small,prediction_odd_even,prediction_combo,status,created_at,'''+timing+'''
             FROM predictions WHERE predictor_id=? AND lottery_type='pc28' AND issue_no IN ('''+','.join('?' for _ in issues)+')',[pid]+issues) if issues else []
         by_issue={}
         for prediction in predictions:by_issue.setdefault(str(prediction['issue_no']),[]).append(prediction)
@@ -123,7 +125,10 @@ def page(source,payload,*,now):
                     pred=found[0]
                     try:
                         generated=datetime.fromisoformat(_utc(pred['created_at']).replace('Z','+00:00'))
-                        if pred['status'] not in ('pending','settled') or pred['prediction_'+metric] not in VALUES[metric]:raise ValueError()
+                        source_metric='combo' if metric=='kill_group' else metric
+                        if metric=='kill_group' and pred['external_fetched_at']:
+                            generated=max(generated,datetime.fromisoformat(_utc(pred['external_fetched_at']).replace('Z','+00:00')))
+                        if pred['status'] not in ('pending','settled') or pred['prediction_'+source_metric] not in VALUES[metric]:raise ValueError()
                         category='waiting' if generated>reference else 'late' if generated>opened-timedelta(seconds=40) else 'on_time'
                         if category!='waiting':counts['present']+=1;daily['present']+=1
                     except (ValueError,TypeError):category='invalid_prediction'

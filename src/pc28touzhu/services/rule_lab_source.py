@@ -50,6 +50,18 @@ def _hash(value):
                                      separators=(',', ':'), allow_nan=False).encode()).hexdigest()
 
 
+def _prediction_timing(row):
+    value = row['external_fetched_at']
+    if not value:
+        return {}
+    try:
+        return {'external_fetched_at': _utc(value)}
+    except (TypeError, ValueError):
+        # Legacy simulations did not consume this metadata. Preserve their
+        # valid direction input while new timed plays reject the timestamp.
+        return {'timing_invalid': True}
+
+
 def _page_limit(value, maximum=200):
     if type(value) is not int or not 1 <= value <= maximum:
         raise ValueError('读取批次大小无效')
@@ -205,8 +217,10 @@ class RuleLabSource:
             allowed = self._query(c, deadline, 'SELECT id FROM predictors WHERE id=? AND ' + _PUBLIC, (predictor_id,))
             if not allowed:
                 return dict(items=[], skip_counts={'source_not_shared': len(issues)})
+            columns = {row['name'] for row in self._query(c, deadline, 'PRAGMA table_info(predictions)')}
+            timing = 'external_fetched_at' if 'external_fetched_at' in columns else 'NULL AS external_fetched_at'
             rows = self._query(c, deadline, '''SELECT id,predictor_id,issue_no,prediction_big_small,
-                prediction_odd_even,prediction_combo,status,created_at,settled_at FROM predictions
+                prediction_odd_even,prediction_combo,status,created_at,settled_at,''' + timing + ''' FROM predictions
                 WHERE predictor_id=? AND lottery_type='pc28' AND issue_no IN (''' + ','.join('?' for _ in issues) +
                 ') ORDER BY issue_no', [predictor_id] + issues)
         items, skips = [], {}
@@ -221,7 +235,7 @@ class RuleLabSource:
                     raise ValueError('invalid_direction')
                 items.append(dict(predictor_id=predictor_id, issue_no=issue, source_id=row['id'], created_at=created,
                                   settled_at=settled, observed_at=_utc(observed_at), status=row['status'], **values,
-                                  input_hash=_hash([predictor_id, issue, created, values])))
+                                  input_hash=_hash([predictor_id, issue, created, values]), **_prediction_timing(row)))
             except (ValueError, TypeError, KeyError):
                 skips['invalid_prediction'] = skips.get('invalid_prediction', 0) + 1
         return dict(items=items, skip_counts=skips)
@@ -261,8 +275,10 @@ class RuleLabSource:
                 archived_through = self._query(c, deadline,
                     'SELECT MAX(summary_date) FROM pc28_prediction_daily_summary WHERE predictor_id=?', (predictor_id,))[0][0]
             issues = [str(r['issue_no']) for r in rows]
+            prediction_columns = {row['name'] for row in self._query(c, deadline, 'PRAGMA table_info(predictions)')}
+            timing = 'external_fetched_at' if 'external_fetched_at' in prediction_columns else 'NULL AS external_fetched_at'
             prediction_rows = self._query(c, deadline, '''SELECT id,predictor_id,issue_no,prediction_big_small,
-                prediction_odd_even,prediction_combo,status,created_at,settled_at FROM predictions
+                prediction_odd_even,prediction_combo,status,created_at,settled_at,''' + timing + ''' FROM predictions
                 WHERE predictor_id=? AND lottery_type='pc28' AND issue_no IN (''' + ','.join('?' for _ in issues) + ')',
                 [predictor_id] + issues) if issues else []
         by_issue = {str(r['issue_no']): r for r in prediction_rows}
@@ -306,7 +322,7 @@ class RuleLabSource:
                         raise ValueError('invalid_direction')
                     predictions.append(dict(predictor_id=predictor_id,issue_no=issue,source_id=prediction_row['id'],
                         created_at=created,settled_at=settled,observed_at=_utc(observed_at),status=prediction_row['status'],
-                        **values,input_hash=_hash([predictor_id, issue, created, values])))
+                        **values,input_hash=_hash([predictor_id, issue, created, values]), **_prediction_timing(prediction_row)))
                 except (ValueError, TypeError, KeyError):
                     if category != 'waiting':
                         category, details = 'invalid_prediction', {'reason': 'source_row_unusable'}

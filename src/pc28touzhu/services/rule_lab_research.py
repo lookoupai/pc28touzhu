@@ -69,10 +69,11 @@ def settlement_behavior(snapshot,metric):
     """Mirror settlement precedence, excluding names and catalog provenance."""
     rule=snapshot.get('rule') or {};resolved=snapshot.get('resolved_odds')
     effective=resolved if isinstance(resolved,dict) and resolved else snapshot.get('implemented_odds') or rule.get('implemented_odds') or {}
+    odds_metric='combo' if metric=='kill_group' else metric
     return dict(settlement_rule_id=snapshot.get('settlement_rule_id'),metric=metric,
         profit_rule_id=rule.get('profit_rule_id'),odds_profile=rule.get('odds_profile'),
-        straight_wraparound=_rule_straight_wraparound(rule),metric_settlement=_metric_spec_for_rule(rule,metric),
-        effective_odds=effective.get(metric),odds_overrides=None if resolved else snapshot.get('odds_overrides') or {},
+        straight_wraparound=_rule_straight_wraparound(rule),metric_settlement=_metric_spec_for_rule(rule,odds_metric),
+        effective_odds=effective.get(odds_metric),odds_overrides=None if resolved else snapshot.get('odds_overrides') or {},
         fallback_profit_ratio=snapshot.get('fallback_profit_ratio'))
 
 

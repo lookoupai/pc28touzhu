@@ -76,7 +76,7 @@ def normalize_condition(metric, value):
                 raise ValueError('条件方向与玩法不匹配')
     if any(value.get(field) is not None for field in CONDITION_FIELDS - applicable):
         raise ValueError('条件包含当前类型不适用的参数')
-    if kind == 'draw_absence' and metric != 'combo':
+    if kind == 'draw_absence' and metric not in ('combo', 'kill_group'):
         kind = 'draw_streak'
         direction = next(item for item in VALUES[metric] if item != direction)
     condition = dict(type=kind, metric=metric, operator=operator, threshold=threshold,
@@ -85,6 +85,10 @@ def normalize_condition(metric, value):
     labels = {'always': '无条件基准', 'miss_streak': '预测连错', 'hit_streak': '预测连中',
               'draw_streak': f'{direction or ""}连续开出', 'draw_absence': f'{direction or ""}连续不出',
               'hit_rate': f'近{window}期命中率'}
+    if metric == 'kill_group':
+        labels.update(miss_streak='杀组预测连续未覆盖', hit_streak='杀组预测连续覆盖',
+                      draw_streak=f'杀{direction or ""}连续覆盖', draw_absence=f'杀{direction or ""}连续未覆盖',
+                      hit_rate=f'近{window}期预测覆盖率')
     name = labels[kind]
     if threshold is not None:
         name += (' ≥ ' if operator == 'gte' else ' ≤ ') + str(threshold) + ('%' if kind == 'hit_rate' else '期')

@@ -160,7 +160,7 @@ class RuleLabStore:
             connection.execute('PRAGMA journal_mode=WAL')
         with self._connect(write=True) as c:
             version = c.execute('PRAGMA user_version').fetchone()[0]
-            if version not in (0, 1, 2, 3, 4, 5, 6, 7, 8, 9):
+            if version not in (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10):
                 raise RuleLabError('store_unavailable', '模拟账本版本不兼容', 503)
             statements = [
                 '''CREATE TABLE IF NOT EXISTS lab_batches (
@@ -218,6 +218,7 @@ class RuleLabStore:
                 'lab_batches': [('risk_policy_json',"TEXT NOT NULL DEFAULT '{\"version\":1,\"mode\":\"legacy\"}'")],
                 'lab_experiments':[('risk_runtime_json',"TEXT NOT NULL DEFAULT '{}'" )],
                 'lab_decisions':[('round_no','INTEGER'),('risk_date','TEXT')],
+                'lab_predictions':[('external_fetched_at','TEXT'),('timing_conflict','INTEGER NOT NULL DEFAULT 0')],
             }
             for table,columns in additions.items():
                 existing={r[1] for r in c.execute('PRAGMA table_info('+table+')')}
@@ -257,7 +258,7 @@ class RuleLabStore:
             favorite_schema(c)
             from pc28touzhu.services.rule_lab_staking import init_schema as staking_schema
             staking_schema(c)
-            c.execute('PRAGMA user_version=9')
+            c.execute('PRAGMA user_version=10')
 
     def storage_status(self):
         from pc28touzhu.services.rule_lab_storage import storage_status
@@ -858,32 +859,35 @@ class RuleLabStore:
                 if _load(batch['staking_policy_json']):experiments[-1]['staking_runtime']=_load(row['staking_runtime_json'])
             return dict(batch=self._work_batch(c,batch),experiments=experiments)
 
-    def input_evidence(self,predictor_id,issue_no):
+    def input_evidence(self,predictor_id,issue_no,*,include_timing=False):
         """Minimal actual cached values used by replay; no observation timestamps."""
         with self._connect() as c:
             d=c.execute('SELECT issue_no,open_at,source_created_at,triplet_json,input_hash,conflict FROM lab_draws WHERE issue_no=?',(str(issue_no),)).fetchone()
-            p=c.execute('''SELECT predictor_id,issue_no,created_at,settled_at,status,big_small,odd_even,combo,input_hash,conflict
+            fields=',external_fetched_at,timing_conflict' if include_timing else ''
+            p=c.execute('''SELECT predictor_id,issue_no,created_at,settled_at,status,big_small,odd_even,combo,input_hash,conflict'''+fields+'''
                 FROM lab_predictions WHERE predictor_id=? AND issue_no=?''',(predictor_id,str(issue_no))).fetchone()
             return dict(draw=dict(d) if d else None,prediction=dict(p) if p else None)
 
-    def get_history(self,predictor_id,*,before_issue,limit=100):
+    def get_history(self,predictor_id,*,before_issue,limit=100,include_timing=False):
         with self._connect() as c:
             rows=c.execute('''SELECT d.*,p.created_at AS prediction_created_at,p.settled_at AS prediction_settled_at,
-                p.big_small,p.odd_even,p.combo,p.conflict AS prediction_conflict FROM lab_draws d
+                p.big_small,p.odd_even,p.combo,p.external_fetched_at,p.timing_conflict,p.conflict AS prediction_conflict FROM lab_draws d
                 LEFT JOIN lab_predictions p ON p.predictor_id=? AND p.issue_no=d.issue_no
                 WHERE d.issue_key<? ORDER BY d.issue_key DESC LIMIT ?''',(predictor_id,_issue(before_issue),max(1,min(100,int(limit))))).fetchall()
             return [dict(issue_no=r['issue_no'],open_at=r['open_at'],draw_available_at=r['source_created_at'],triplet=_load(r['triplet_json']),
                          prediction_created_at=r['prediction_created_at'],prediction_settled_at=r['prediction_settled_at'],
                          prediction_values={k:r[k] for k in ('big_small','odd_even','combo')},
                          draw_conflict=bool(r['conflict']),prediction_conflict=bool(r['prediction_conflict']),
-                         conflict=bool(r['conflict'] or r['prediction_conflict']))
+                         conflict=bool(r['conflict'] or r['prediction_conflict']),
+                         **(dict(prediction_external_fetched_at=r['external_fetched_at'],prediction_timing_conflict=bool(r['timing_conflict'])) if include_timing else {}))
                     for r in reversed(rows)]
 
     def get_pending_decisions(self,batch_id,*,limit=200):
         with self._connect() as c:
             rows=c.execute('''SELECT d.* FROM lab_decisions d JOIN lab_experiments e ON e.id=d.experiment_id
                 WHERE e.batch_id=? AND d.status='pending' ORDER BY d.issue_key,d.id LIMIT ?''',(batch_id,max(1,min(200,int(limit))))).fetchall()
-            return [{**dict(r),'condition_value':_load(r['condition_value_json'])} for r in rows]
+            return [{**dict(r),'condition_value':_load(r['condition_value_json']),
+                     'staking_context':_load(r['staking_context_json'])} for r in rows]
 
     @staticmethod
     def _cache(c,draws,predictions):
@@ -895,13 +899,18 @@ class RuleLabStore:
                 row['observed_at'],_dump(row['triplet']),row['input_hash']))
         for row in predictions:
             c.execute('''INSERT INTO lab_predictions(predictor_id,issue_no,issue_key,source_id,created_at,settled_at,observed_at,status,
-                big_small,odd_even,combo,input_hash) VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(predictor_id,issue_no) DO UPDATE SET
+                big_small,odd_even,combo,input_hash,external_fetched_at,timing_conflict) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(predictor_id,issue_no) DO UPDATE SET
                 conflict=CASE WHEN lab_predictions.input_hash!=excluded.input_hash THEN 1 ELSE lab_predictions.conflict END,
                 status=CASE WHEN lab_predictions.input_hash=excluded.input_hash AND lab_predictions.status='pending'
                     THEN excluded.status ELSE lab_predictions.status END,
                 settled_at=CASE WHEN lab_predictions.input_hash=excluded.input_hash THEN COALESCE(lab_predictions.settled_at,excluded.settled_at)
-                    ELSE lab_predictions.settled_at END''',(row['predictor_id'],str(row['issue_no']),_issue(row['issue_no']),row.get('source_id'),
-                    row['created_at'],row.get('settled_at'),row['observed_at'],row['status'],row.get('big_small'),row.get('odd_even'),row.get('combo'),row['input_hash']))
+                    ELSE lab_predictions.settled_at END,
+                external_fetched_at=COALESCE(lab_predictions.external_fetched_at,excluded.external_fetched_at),
+                timing_conflict=CASE WHEN excluded.timing_conflict=1 OR (lab_predictions.external_fetched_at IS NOT NULL
+                    AND excluded.external_fetched_at IS NOT NULL AND lab_predictions.external_fetched_at!=excluded.external_fetched_at)
+                    THEN 1 ELSE lab_predictions.timing_conflict END''',(row['predictor_id'],str(row['issue_no']),_issue(row['issue_no']),row.get('source_id'),
+                    row['created_at'],row.get('settled_at'),row['observed_at'],row['status'],row.get('big_small'),row.get('odd_even'),row.get('combo'),row['input_hash'],
+                    row.get('external_fetched_at'),int(bool(row.get('timing_invalid') or row.get('timing_conflict')))))
 
     @staticmethod
     def _daily(c,experiment_id,day,**counts):
@@ -968,6 +977,14 @@ class RuleLabStore:
                 conflict=False if continuous else c.execute('''SELECT COALESCE((SELECT conflict FROM lab_predictions WHERE predictor_id=? AND issue_no=?),0)
                     OR COALESCE((SELECT conflict FROM lab_draws WHERE issue_no=?),0)''',
                     (batch['predictor_id'],str(decision['issue_no']),str(decision['issue_no']))).fetchone()[0]
+                if batch['metric']=='kill_group' and not continuous:
+                    conflict=conflict or c.execute('SELECT COALESCE((SELECT timing_conflict FROM lab_predictions WHERE predictor_id=? AND issue_no=?),0)',
+                        (batch['predictor_id'],str(decision['issue_no']))).fetchone()[0]
+                    if not conflict:
+                        from pc28touzhu.domain.rule_lab_group import validate_decision_input
+                        source=c.execute('SELECT * FROM lab_predictions WHERE predictor_id=? AND issue_no=?',
+                            (batch['predictor_id'],str(decision['issue_no']))).fetchone()
+                        validate_decision_input(decision,dict(source) if source else None)
                 round_no=None;risk_date=None;staking_context={}
                 if funding and conflict:
                     continue  # 冲突输入未成为有效下注，不冻结任何资金。
@@ -977,6 +994,8 @@ class RuleLabStore:
                         raise ValueError('风险日期无效')
                     pending_count=c.execute("SELECT COUNT(*) FROM lab_decisions WHERE experiment_id=? AND status='pending'",(eid,)).fetchone()[0]
                     if funding:
+                        if batch['metric']=='kill_group' and decision.get('entry_event') is None:
+                            raise ValueError('杀组决策缺少可用时刻与开轮依据')
                         admitted=admit_staking(funding,funds[eid],policy,runtimes[eid],self._risk_day(c,eid,risk_date),
                             decision,base_stake_cents=batch['stake_cents'],pending_count=pending_count)
                         funds[eid]=admitted['runtime'];runtimes[eid]=admitted['risk_runtime'];dirty.add(eid)

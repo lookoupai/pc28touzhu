@@ -1,0 +1,12 @@
+{
+  "artifact":"ui-design","mode":"wireframe","feature":"rule-lab-kill-group",
+  "pages":[{"id":"rule-lab","route":"/rule-lab","regions":["bulk-drawer","management-drawer","staking-comparison","experiment-detail"]}],
+  "components":[
+    {"id":"kill-play","requirements":["K1","K2"],"choices":["follow","fixed","filter"],"layout":"lab-form-grid","states":["default","hover","focus","active","disabled","loading","error","empty"]},
+    {"id":"kill-entry","requirements":["K4"],"defaultEnabled":false,"maxWindows":24,"weekdays":[1,2,3,4,5,6,7],"maxStarts":1000,"states":["default","hover","focus","active","disabled","loading","error","empty"]},
+    {"id":"kill-odds","requirements":["K4"],"minSelected":1,"maxSelected":2,"defaultIds":["pc28_fullpay_netdisk_regular","pc28_fullpay_2_8_regular"],"states":["default","hover","focus","active","disabled","loading","error","empty"]},
+    {"id":"kill-settlement","requirements":["K3","K6"],"maxLegs":3,"retainedSettlements":1,"states":["default","loading","error","empty"],"notApplicableStates":["hover","focus","active","disabled"]}
+  ],
+  "prototype":{"kind":"existing-product","links":[["bulk-drawer","experiment-detail"],["experiment-detail","staking-comparison"],["experiment-detail","management-drawer"]]},
+  "implementationHints":{"reuseTokens":true,"breakpoints":[640,1023],"viewports":[390,768,1440],"financialResult":"net-sign","directionResult":"three-combo-coverage","initialCapitalDefault":null,"createAutomation":false}
+}

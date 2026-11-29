@@ -36,6 +36,9 @@ def staking_options():
         max_candidates=2,policy_versions=[1,2],default_policy_version=2,cycle_funding_modes=['fixed','equity_percent'],
         cycle_funding_percent=dict(min=0.01,max=100),day_transitions=['carry','restart'],initial_capital=dict(min=1,max=100000000),
         stake_limits={metric:dict(min=1,max=limit) for metric,limit in STAKE_LIMITS.items()},
+        group_plays={'kill_group':dict(unit_count=3,roll_minimum=3,max_per_combo=500,roll_base_maximum=1500,
+            selection_modes=['follow','fixed','filter'],max_windows=24,weekdays=[1,2,3,4,5,6,7],
+            default_settlement_rule_ids=['pc28_fullpay_netdisk_regular','pc28_fullpay_2_8_regular'])},
         multiplier=dict(min_exclusive=1,max=10,decimals=4,default=2),max_steps=dict(min=1,max=20,default=5),
         refund_actions=['hold','reset'],cap_actions=['stop_round','reset','hold'],target_streak=dict(min=1,max=100,default=3),roll_modes=['chain','all_in'],end_actions=['wait_condition','new_cycle','close_day'])
 
@@ -72,7 +75,8 @@ def _origin(service,c,user_id,source):
         condition_name=frozen['condition_name'],settlement_rule_id=frozen['settlement_rule_id'],
         settlement_snapshot=frozen['settlement_snapshot'],risk_policy=frozen['risk_policy'],
         stake_amount=frozen['stake_cents']/100,template_snapshot=frozen.get('template_snapshot',{}),
-        risk_template_snapshot=frozen.get('risk_template_snapshot',{})),revision
+        risk_template_snapshot=frozen.get('risk_template_snapshot',{}),
+        **({'staking_policy':frozen['staking_policy']} if frozen.get('staking_policy') else {})),revision
 
 
 def _selection(service,c,user_id,payload,now):
@@ -90,6 +94,10 @@ def _selection(service,c,user_id,payload,now):
     if not isinstance(candidates,list) or not 1<=len(candidates)<=2:
         raise RuleLabError('invalid_input','请选择1至2个资金策略候选')
     base_policy=dict(version=version,mode='fixed',initial_capital=payload['initial_capital'])
+    if origin['metric']=='kill_group':
+        if version!=2:raise RuleLabError('invalid_input','杀组资金对照须使用版本2')
+        inherited=origin['staking_policy']
+        base_policy.update({key:copy.deepcopy(inherited[key]) for key in ('play_type','selection','entry')})
     if 'max_stake' in payload:base_policy['max_stake']=payload['max_stake']
     common_stake=payload.get('stake_amount',origin['stake_amount'])
     common_risk=payload.get('risk_policy',origin['risk_policy'])
@@ -107,6 +115,8 @@ def _selection(service,c,user_id,payload,now):
         changes=[]
         if cfg['stake_cents']!=config['stake_cents']:changes.append('起注金额：%s → %s 元'%(config['stake_cents']/100,cfg['stake_cents']/100))
         if cfg['risk_policy']!=config['risk_policy']:changes.append('轮次或账户风控与均注基准不同')
+        if origin['metric']=='kill_group' and cfg['staking_policy']['mode']=='win_streak_roll':
+            changes.append('金额单位：均注基准按每个组合；过关按每轮总资金，金额相同也不代表投入相同')
         return dict(key=key,label=label,staking_policy=cfg['staking_policy'],stake_amount=cfg['stake_cents']/100,
             risk_policy=cfg['risk_policy'],risk_template_snapshot=cfg['risk_template_snapshot'],changes=changes,
             diagnostics=staking_diagnostics(cfg['staking_policy'],risk_policy=cfg['risk_policy'],base_stake_cents=cfg['stake_cents'],metric=cfg['metric'],snapshot=origin['settlement_snapshot']))
@@ -213,7 +223,7 @@ def create_staking_study(service,user_id,payload,*,now):
 
 FUNDING_CSV_FIELDS=['staking_mode','staking_policy','initial_capital','max_stake','balance','available_balance',
     'reserved_amount','funding_stop_reason','funding_stop_issue','staking_result','average_stake','max_actual_stake',
-    'max_stake_percent_initial','turnover_multiple','execution_assumptions']
+    'max_stake_percent_initial','turnover_multiple','execution_assumptions','stake_unit_count','amount_basis','entry_policy','selection_policy']
 
 
 def funding_csv(policy,result):
@@ -227,4 +237,9 @@ def funding_csv(policy,result):
         average_stake=value['average_stake_cents']/100 if value.get('average_stake_cents') is not None else None,
         max_actual_stake=value.get('max_stake_cents',0)/100,max_stake_percent_initial=value.get('max_stake_percent_initial'),
         turnover_multiple=value.get('turnover_multiple'),
-        execution_assumptions='开奖前40秒已生成的信号；已接纳下注；冻结赔率结算；无隐式补款；未模拟外部拒单、网络故障及到账延迟')
+        stake_unit_count=3 if policy.get('play_type')=='kill_group' else 1,
+        amount_basis=('cycle_total' if policy['mode']=='win_streak_roll' else 'per_combo') if policy.get('play_type')=='kill_group' else 'single_stake',
+        entry_policy=json.dumps(policy.get('entry',{}),ensure_ascii=False,separators=(',',':')),
+        selection_policy=json.dumps(policy.get('selection',{}),ensure_ascii=False,separators=(',',':')),
+        execution_assumptions=('按来源入库/抓取可用时间、上一期开奖可用时间和开轮时段回放；最晚开奖前40秒；三笔分别结算，整组净利推进；' if policy.get('play_type')=='kill_group' else '开奖前40秒已生成的信号；')+
+            '已接纳下注；冻结赔率结算；无隐式补款；未模拟外部拒单、网络故障及到账延迟')

@@ -3,7 +3,7 @@
 function initialize(){
  if(initialized||!window.RuleLabUI)return;initialized=true;
  const ui=window.RuleLabUI,$=id=>document.getElementById(id),base='/api/platform/rule-lab',panel=$('labResearchPanel'),body=$('labResearchBody');
- const labels={big_small:'大小',odd_even:'单双',combo:'组合'},receipts=new Map();let options=null,tab='rankings',dirty=false,busy=false,generation=0,scan=null,controls=null;
+ const labels={big_small:'大小',odd_even:'单双',combo:'组合',kill_group:'杀组'},receipts=new Map();let options=null,tab='rankings',dirty=false,busy=false,generation=0,scan=null,controls=null;
  const node=(tag,text,cls)=>{const n=document.createElement(tag);if(text!==undefined)n.textContent=text;if(cls)n.className=cls;return n;};
  const note=text=>node('p',text,'lab-muted');
  function input(id,type='text',value=''){const n=node('input');n.id=id;n.type=type;n.value=String(value);return n;}

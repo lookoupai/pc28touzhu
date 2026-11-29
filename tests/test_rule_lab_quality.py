@@ -52,4 +52,11 @@ class QualityTests(unittest.TestCase):
         result=self.call(self.body(limit=10));self.assertEqual(result['counts']['missing_draw_issues'],1)
         self.assertFalse(result['boundary']['start_verified']);self.assertFalse(result['boundary']['end_verified'])
         self.assertIsNone(result['rates']['confirmed_missing_percent'])
+    def test_kill_group_quality_uses_combo_and_later_fetch_time(self):
+        self.fixture.execute('ALTER TABLE predictions ADD COLUMN external_fetched_at TEXT')
+        self.fixture.execute("UPDATE predictions SET external_fetched_at='2026-11-26T03:59:40Z' WHERE issue_no='2000'")
+        result=self.call(self.body(metric='kill_group',limit=10))
+        self.assertEqual(result['counts']['on_time'],2)
+        self.assertEqual(result['counts']['late'],2)
+        self.assertEqual(result['counts']['invalid_prediction'],0)
 if __name__=='__main__':unittest.main()

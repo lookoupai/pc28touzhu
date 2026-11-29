@@ -485,7 +485,7 @@ def archive_source(store,batch_id):
         source_key=stream['source_key'],baseline_revision=context['baseline_archive_revision'],baseline_through_issue=int(context['baseline_through_issue']),warm_inputs=warm_inputs)
 
 
-def _input_from_cache(c,predictor_id,issue):
+def _input_from_cache(c,predictor_id,issue,*,include_timing=False):
     d=c.execute('SELECT * FROM lab_draws WHERE issue_key=?',(issue,)).fetchone()
     p=c.execute('SELECT * FROM lab_predictions WHERE predictor_id=? AND issue_key=?',(predictor_id,issue)).fetchone()
     draw=None;prediction=None
@@ -493,6 +493,9 @@ def _input_from_cache(c,predictor_id,issue):
         draw={key:d[key] for key in ('issue_no','source_id','open_at','source_created_at','observed_at','input_hash')}
         draw['triplet']=_load(d['triplet_json'])
     if p:prediction={key:p[key] for key in ('predictor_id','issue_no','source_id','created_at','settled_at','observed_at','status','big_small','odd_even','combo','input_hash')}
+    if prediction and include_timing:
+        if p['external_fetched_at']:prediction['external_fetched_at']=p['external_fetched_at']
+        if p['timing_conflict']:prediction['timing_conflict']=True
     return dict(draw=draw,prediction=prediction,coverage='present' if prediction else 'no_prediction')
 
 
@@ -526,7 +529,7 @@ def _warm_map(c,row):
             draw=read_input(c,stream['source_key'],'draw',0,issue,context['archive_revision'])
             prediction=read_input(c,stream['source_key'],'prediction',row['predictor_id'],issue,context['archive_revision'])
             result[key]=dict(draw=draw,prediction=prediction,coverage='present' if prediction else 'no_prediction')
-        else:result[key]=_input_from_cache(c,row['predictor_id'],issue)
+        else:result[key]=_input_from_cache(c,row['predictor_id'],issue,include_timing=row['metric']=='kill_group')
     return result
 
 
@@ -769,9 +772,20 @@ def validate_step_inputs(c,batch,draws,predictions,decisions,outcomes):
             value=saved(kind,int(item['issue_no']))
             if value is None or value.get('input_hash')!=item.get('input_hash'):
                 raise RuleLabError('archive_conflict','输入与当前段冻结版本不一致',409)
+            if batch['metric']=='kill_group' and kind=='prediction' and any(value.get(key)!=item.get(key) for key in ('external_fetched_at','timing_invalid','timing_conflict')):
+                raise RuleLabError('archive_conflict','杀组信号时间与当前段冻结输入不一致',409)
     for decision in decisions:
         issue=int(decision['issue_no']);prediction=saved('prediction',issue)
-        if issue>int(context['cutoff_issue']) or not prediction or prediction.get(batch['metric'])!=decision['bet_value']:
+        value=prediction.get(batch['metric']) if prediction else None
+        if batch['metric']=='kill_group' and prediction:
+            from pc28touzhu.domain.rule_lab_group import selected_value,source_value,validate_decision_input
+            value=selected_value(prediction,_load(batch['staking_policy_json'])['selection'])
+            if value is None and decision.get('entry_event',{}).get('reason')=='selection_filtered':
+                value=source_value(prediction)
+            validate_decision_input(decision,prediction)
+            if decision.get('origin_combo')!=prediction.get('combo'):
+                raise RuleLabError('archive_conflict','杀组原组合与冻结来源不一致',409)
+        if issue>int(context['cutoff_issue']) or not prediction or value!=decision['bet_value']:
             raise RuleLabError('archive_conflict','决策不属于当前段冻结输入',409)
     for outcome in outcomes:
         if int(outcome['issue_no'])>int(context['cutoff_issue']) or not saved('draw',int(outcome['issue_no'])):

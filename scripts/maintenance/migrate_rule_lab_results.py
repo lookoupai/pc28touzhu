@@ -80,11 +80,11 @@ def migrate(database_path,*,apply=False,backup_path=None,drain=False,max_steps=1
         version=c.execute('PRAGMA user_version').fetchone()[0]
         mode=c.execute('PRAGMA auto_vacuum').fetchone()[0]
     before=directory_bytes(path.parent)
-    result=dict(applied=False,schema_before=version,schema_target=9,auto_vacuum=mode,
+    result=dict(applied=False,schema_before=version,schema_target=10,auto_vacuum=mode,
         database_bytes=path.stat().st_size,directory_bytes=before,backup_required=True,
         available_bytes=shutil.disk_usage(path.parent).free)
     if not apply:return result
-    if version not in (5,6,7,8,9):raise RuleLabError('store_unavailable','只支持schema5/6/7/8/9的实验库',409)
+    if version not in (5,6,7,8,9,10):raise RuleLabError('store_unavailable','只支持schema5/6/7/8/9/10的实验库',409)
     if mode!=2:raise RuleLabError('storage_not_ready','实验库尚未启用分批空间回收，请先完成原空间模式升级',409)
     if backup_path is None:raise RuleLabError('backup_required','迁移必须指定实验目录外的备份',409)
     backup=Path(backup_path).resolve()

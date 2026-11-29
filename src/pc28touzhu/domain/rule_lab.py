@@ -14,10 +14,12 @@ from pc28touzhu.domain.settlement_rules import (
 )
 from pc28touzhu.domain.rule_lab_risk import normalize_risk_policy
 
-ALLOWED_SETTLEMENT_RULE_IDS = ('pc28_netdisk_regular', 'pc28_high_regular')
-METRICS = ('big_small', 'odd_even', 'combo')
+DEFAULT_SETTLEMENT_RULE_IDS = ('pc28_netdisk_regular', 'pc28_high_regular')
+KILL_SETTLEMENT_RULE_IDS = ('pc28_fullpay_netdisk_regular', 'pc28_fullpay_2_8_regular')
+ALLOWED_SETTLEMENT_RULE_IDS = DEFAULT_SETTLEMENT_RULE_IDS + KILL_SETTLEMENT_RULE_IDS
+METRICS = ('big_small', 'odd_even', 'combo', 'kill_group')
 VALUES = {'big_small': ('大', '小'), 'odd_even': ('单', '双'),
-          'combo': ('大单', '大双', '小单', '小双')}
+          'combo': ('大单', '大双', '小单', '小双'), 'kill_group': ('大单', '大双', '小单', '小双')}
 SHANGHAI = timezone(timedelta(hours=8))
 COMBO_LONG_MISS_THRESHOLDS = (7, 8, 9, 10, 11, 12, 13, 14, 15, 20, 25, 30)
 
@@ -39,7 +41,7 @@ def _time(value):
 
 
 def normalize_batch_payload(payload: dict, *, now: str) -> dict:
-    allowed = {'name', 'mode', 'predictor_id', 'metric', 'template_pack', 'stake_amount', 'start_date', 'end_date','risk_policy','staking_policy'}
+    allowed = {'name', 'mode', 'predictor_id', 'metric', 'template_pack', 'stake_amount', 'start_date', 'end_date','risk_policy','staking_policy','settlement_rule_ids'}
     if not isinstance(payload, dict) or set(payload)-allowed:
         raise ValueError('实验参数包含不支持的字段')
     name = payload.get('name')
@@ -83,7 +85,21 @@ def normalize_batch_payload(payload: dict, *, now: str) -> dict:
         from pc28touzhu.domain.rule_lab_staking import normalize_staking_policy
         result['staking_policy']=normalize_staking_policy(payload['staking_policy'],metric=metric,
             stake_cents=result['stake_cents'],risk_policy=result['risk_policy'])
+    if metric == 'kill_group' and not result.get('staking_policy'):
+        raise ValueError('杀组须启用有限资金模拟并填写初始本金')
+    if 'settlement_rule_ids' in payload:
+        result['settlement_rule_ids'] = normalize_settlement_rules(payload['settlement_rule_ids'], metric)
     return result
+
+
+def normalize_settlement_rules(value, metric):
+    if value is None:
+        return list(KILL_SETTLEMENT_RULE_IDS if metric == 'kill_group' else DEFAULT_SETTLEMENT_RULE_IDS)
+    if (not isinstance(value, list) or not 1 <= len(value) <= 2 or
+            any(not isinstance(rid, str) or rid not in ALLOWED_SETTLEMENT_RULE_IDS for rid in value) or
+            len(set(value)) != len(value)):
+        raise ValueError('请选择一至两套不同的有效冻结赔率')
+    return [rid for rid in ALLOWED_SETTLEMENT_RULE_IDS if rid in value]
 
 
 def build_conditions(metric: str, *, template_pack='basic_v2') -> list[dict]:
@@ -109,25 +125,26 @@ def build_conditions(metric: str, *, template_pack='basic_v2') -> list[dict]:
         for n in (3, 4, 5): add('draw_streak', n, value)
     for value in VALUES[metric]:
         for n in (5, 8, 12): add('draw_absence', n, value)
-    low, high = (15, 35) if metric == 'combo' else (35, 60)
+    low, high = (15, 35) if metric == 'combo' else (60, 85) if metric == 'kill_group' else (35, 60)
     for window in (20, 50, 100):
         add('hit_rate', low, window=window, operator='lte')
         add('hit_rate', high, window=window)
     return list(conditions.values())
 
 
-def build_experiments(metric: str, *, template_pack='basic_v2') -> list[dict]:
-    return build_experiments_from_conditions(metric,build_conditions(metric,template_pack=template_pack))
+def build_experiments(metric: str, *, template_pack='basic_v2', settlement_rule_ids=None) -> list[dict]:
+    return build_experiments_from_conditions(metric,build_conditions(metric,template_pack=template_pack),settlement_rule_ids=settlement_rule_ids)
 
 
-def build_experiments_from_conditions(metric,conditions):
+def build_experiments_from_conditions(metric,conditions,*,settlement_rule_ids=None):
     from pc28touzhu.domain.rule_lab_templates import compile_conditions
     conditions=compile_conditions(metric,conditions,require_baseline=False)['conditions']
     result = []
+    rules = normalize_settlement_rules(settlement_rule_ids, metric)
     snapshots = {rid:build_settlement_snapshot(rule_source='subscription_fixed', settlement_rule_id=rid,
-                fallback_profit_ratio=1, resolved_from='rule_lab') for rid in ALLOWED_SETTLEMENT_RULE_IDS}
+                fallback_profit_ratio=1, resolved_from='rule_lab') for rid in rules}
     for condition in conditions:
-        for rule_id in ALLOWED_SETTLEMENT_RULE_IDS:
+        for rule_id in rules:
             snapshot = copy.deepcopy(snapshots[rule_id])
             snapshot['catalog_hash'] = hashlib.sha256(json.dumps(snapshot, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
             result.append(dict(condition_key=condition['condition_key'], name=condition['name'], condition=copy.deepcopy(condition),
@@ -141,7 +158,7 @@ def _actual(metric, triplet):
     total = sum(triplet)
     values = {'big_small':'大' if total >= 14 else '小', 'odd_even':'单' if total % 2 else '双'}
     values['combo'] = values['big_small'] + values['odd_even']
-    return values[metric]
+    return values['combo' if metric == 'kill_group' else metric]
 
 
 def build_features(metric: str, history: list[dict], *, decision_at: str) -> dict:
@@ -162,15 +179,20 @@ def build_features(metric: str, history: list[dict], *, decision_at: str) -> dic
         try:
             opened = _time(row['open_at'])
             draw_conflict = row.get('draw_conflict', row.get('conflict', False))
-            prediction_conflict = row.get('prediction_conflict', row.get('conflict', False))
+            prediction_conflict = row.get('prediction_conflict', row.get('conflict', False)) or (metric == 'kill_group' and row.get('prediction_timing_conflict', False))
             if not draw_conflict and opened <= reference and _time(row['draw_available_at']) <= reference:
                 actual = _actual(metric, row['triplet'])
                 latest = row['issue_no']
                 predicted = row.get('prediction_value') if 'prediction_value' in row else (row.get('prediction_values') or {}).get(metric)
+                if metric == 'kill_group':
+                    from pc28touzhu.domain.rule_lab_group import source_value
+                    predicted = source_value(row.get('prediction_values') or {})
                 if (not prediction_conflict and predicted in VALUES[metric]
                         and _time(row.get('prediction_created_at')) <= opened-timedelta(seconds=40)
+                        and (metric != 'kill_group' or not row.get('prediction_external_fetched_at') or
+                             _time(row['prediction_external_fetched_at']) <= opened-timedelta(seconds=40))
                         and opened <= _time(row.get('prediction_settled_at')) <= reference):
-                    prediction_hit = predicted == actual
+                    prediction_hit = predicted != actual if metric == 'kill_group' else predicted == actual
         except (ValueError, TypeError, KeyError):
             pass
         processed.append((issue, consecutive, actual, prediction_hit))
@@ -182,9 +204,10 @@ def build_features(metric: str, history: list[dict], *, decision_at: str) -> dic
         if actual is None or (next_issue is not None and issue != next_issue-1):
             break
         for value in VALUES[metric]:
-            if actual == value and draw_streaks[value] == len(hits):
+            covered = actual != value if metric == 'kill_group' else actual == value
+            if covered and draw_streaks[value] == len(hits):
                 draw_streaks[value] += 1
-            if actual != value and absences[value] == len(hits):
+            if not covered and absences[value] == len(hits):
                 absences[value] += 1
         hits.append(hit)
         next_issue = issue
@@ -234,10 +257,13 @@ def match_condition(condition: dict, features: dict) -> dict:
 def settle_bet(snapshot: dict, metric: str, bet_value: str, stake_cents: int, triplet: list[int]) -> dict:
     rule_id = snapshot.get('settlement_rule_id')
     if rule_id not in ALLOWED_SETTLEMENT_RULE_IDS or not snapshot.get('rule') or not snapshot.get('resolved_odds'):
-        raise ValueError('实验必须使用冻结的OK结算规则')
+        raise ValueError('实验必须使用支持的冻结结算规则')
     if metric not in METRICS or bet_value not in VALUES[metric] or type(stake_cents) is not int or stake_cents <= 0:
         raise ValueError('模拟投注内容无效')
     actual = _actual(metric, triplet)
+    if metric == 'kill_group':
+        from pc28touzhu.domain.rule_lab_group import settle_group
+        return settle_group(snapshot, bet_value, stake_cents, triplet)
     signal = dict(lottery_type='pc28',bet_type=metric,bet_value=bet_value)
     resolved = resolve_pc28_result_for_signal(signal=signal, settlement_rule_id=rule_id, draw_context={'triplet':triplet}, rule=snapshot['rule'])
     kind = resolved['result_type']

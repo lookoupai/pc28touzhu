@@ -60,7 +60,7 @@ class StakingMigrationTests(unittest.TestCase):
         for _ in range(2):
             self.store.initialize()
             with self.store._connect() as c:
-                self.assertEqual(c.execute('PRAGMA user_version').fetchone()[0],9)
+                self.assertEqual(c.execute('PRAGMA user_version').fetchone()[0],10)
                 for table,cols in columns.items():
                     self.assertEqual(before[table],[tuple(r) for r in c.execute('SELECT '+','.join('"'+n+'"' for n in cols)+' FROM '+table+' ORDER BY rowid')],table)
                 self.assertEqual(hashes,self.fingerprints(c))

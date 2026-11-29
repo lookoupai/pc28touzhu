@@ -1,0 +1,192 @@
+{
+  "waves": [
+    {
+      "id": "W1",
+      "title": "组注资金纯域",
+      "owner": "root",
+      "scope": "K1,K2,K3",
+      "writeSet": [
+        "src/pc28touzhu/domain/rule_lab.py",
+        "src/pc28touzhu/domain/rule_lab_group.py",
+        "src/pc28touzhu/domain/rule_lab_templates.py",
+        "src/pc28touzhu/domain/rule_lab_staking.py",
+        "src/pc28touzhu/domain/rule_lab_staking_preview.py"
+      ],
+      "redTests": [
+        [
+          "env",
+          "PYTHONPATH=src",
+          "python3",
+          "-m",
+          "unittest",
+          "tests.test_rule_lab_kill_group_domain"
+        ]
+      ],
+      "greenGates": [
+        [
+          "env",
+          "PYTHONPATH=src",
+          "python3",
+          "-m",
+          "unittest",
+          "tests.test_rule_lab_kill_group_domain",
+          "tests.test_rule_lab_staking_domain",
+          "tests.test_rule_lab_staking_roll",
+          "tests.test_rule_lab_realistic_domain",
+          "tests.test_rule_lab_domain",
+          "tests.test_rule_lab_templates_domain"
+        ]
+      ],
+      "contractRows": [
+        "CM1",
+        "CM2",
+        "CM3"
+      ],
+      "stopCondition": "资金或旧单玩法反例未解决",
+      "status": "completed"
+    },
+    {
+      "id": "W2",
+      "title": "时段与持久回放",
+      "owner": "root",
+      "dependsOn": [
+        "W1"
+      ],
+      "scope": "K4,K5",
+      "writeSet": [
+        "src/pc28touzhu/domain/rule_lab_entry.py",
+        "src/pc28touzhu/rule_lab_worker.py",
+        "src/pc28touzhu/services/rule_lab_source.py",
+        "src/pc28touzhu/services/rule_lab_store.py",
+        "src/pc28touzhu/services/rule_lab_archive.py"
+      ],
+      "redTests": [
+        [
+          "env",
+          "PYTHONPATH=src",
+          "python3",
+          "-m",
+          "unittest",
+          "tests.test_rule_lab_kill_group_entry",
+          "tests.test_rule_lab_kill_group_worker"
+        ]
+      ],
+      "greenGates": [
+        [
+          "env",
+          "PYTHONPATH=src",
+          "python3",
+          "-m",
+          "unittest",
+          "tests.test_rule_lab_kill_group_entry",
+          "tests.test_rule_lab_kill_group_worker",
+          "tests.test_rule_lab_realistic_continuation",
+          "tests.test_rule_lab_staking_worker"
+        ]
+      ],
+      "contractRows": [
+        "CM2",
+        "CM4",
+        "CM6"
+      ],
+      "stopCondition": "可用时刻/事务/续算反例未解决",
+      "status": "completed"
+    },
+    {
+      "id": "W3",
+      "title": "API和页面闭环",
+      "owner": "root",
+      "dependsOn": [
+        "W2"
+      ],
+      "scope": "K6,K7,K8",
+      "writeSet": [
+        "src/pc28touzhu/services/rule_lab_service.py",
+        "src/pc28touzhu/services/rule_lab_bulk.py",
+        "src/pc28touzhu/services/rule_lab_staking.py",
+        "src/pc28touzhu/services/rule_lab_research.py",
+        "src/pc28touzhu/services/rule_lab_quality.py",
+        "src/pc28touzhu/ui/rule_lab_staking.js",
+        "src/pc28touzhu/ui/rule_lab_self_service.js",
+        "src/pc28touzhu/ui/rule_lab.js",
+        "src/pc28touzhu/ui/rule_lab_research.js"
+      ],
+      "redTests": [
+        [
+          "env",
+          "PYTHONPATH=src",
+          "python3",
+          "-m",
+          "unittest",
+          "tests.test_rule_lab_kill_group_api"
+        ],
+        [
+          "node",
+          "tests/test_rule_lab_kill_group_browser.cjs"
+        ]
+      ],
+      "greenGates": [
+        [
+          "env",
+          "PYTHONPATH=src",
+          "python3",
+          "-m",
+          "unittest",
+          "tests.test_rule_lab_kill_group_api"
+        ],
+        [
+          "node",
+          "tests/test_rule_lab_kill_group_browser.cjs"
+        ]
+      ],
+      "contractRows": [
+        "CM1",
+        "CM3",
+        "CM5",
+        "CM6",
+        "CM7"
+      ],
+      "stopCondition": "真实创建/结果/权限/页面不一致",
+      "status": "completed"
+    },
+    {
+      "id": "W4",
+      "title": "回归与受控发布",
+      "owner": "root",
+      "dependsOn": [
+        "W3"
+      ],
+      "scope": "final verification",
+      "writeSet": [
+        ".boss/rule-lab-kill-group/qa-report.md",
+        ".boss/rule-lab-kill-group/deploy-report.md"
+      ],
+      "redTests": [],
+      "greenGates": [
+        [
+          "env",
+          "PYTHONPATH=src",
+          "python3",
+          "-m",
+          "unittest",
+          "discover",
+          "-s",
+          "tests",
+          "-p",
+          "test_*.py"
+        ]
+      ],
+      "contractRows": [
+        "CM1",
+        "CM2",
+        "CM3",
+        "CM4",
+        "CM5",
+        "CM6",
+        "CM7"
+      ],
+      "stopCondition": "完整回归、数据副本或精确发布核验不通过",
+      "status": "accepted_pending_deploy"
+    }
+  ]
+}

@@ -440,7 +440,7 @@ class ArchiveSource:
         rows=self._rows('draw',0,'open_at>=?',[boundary],1)
         return rows[0]['issue_no'] if rows and self._visible_draw(rows[0]) else None
 
-    def get_history(self,predictor_id,*,before_issue,limit=100):
+    def get_history(self,predictor_id,*,before_issue,limit=100,include_timing=False):
         draws=self.history_draws(before_issue=before_issue,limit=limit,observed_at=self.cutoff_at)['items']
         predictions={p['issue_no']:p for p in self.get_predictions(predictor_id,[d['issue_no'] for d in draws],observed_at=self.cutoff_at)['items']}
         result=[]
@@ -449,17 +449,20 @@ class ArchiveSource:
             result.append(dict(issue_no=d['issue_no'],open_at=d['open_at'],draw_available_at=d['source_created_at'],triplet=d['triplet'],
                 prediction_created_at=p.get('created_at'),prediction_settled_at=p.get('settled_at'),
                 prediction_values={k:p.get(k) for k in ('big_small','odd_even','combo')},draw_conflict=bool(d.get('conflict')),
-                prediction_conflict=bool(p.get('conflict')),conflict=bool(d.get('conflict') or p.get('conflict'))))
+                prediction_conflict=bool(p.get('conflict')),conflict=bool(d.get('conflict') or p.get('conflict')),
+                **(dict(prediction_external_fetched_at=p.get('external_fetched_at'),prediction_timing_conflict=bool(p.get('timing_invalid') or p.get('timing_conflict'))) if include_timing else {})))
         return result
 
-    def input_evidence(self,predictor_id,issue_no):
+    def input_evidence(self,predictor_id,issue_no,*,include_timing=False):
         draw=self.get_draw_by_issue(issue_no,observed_at=self.cutoff_at)
         predictions=self.get_predictions(predictor_id,[issue_no],observed_at=self.cutoff_at)['items']
         prediction=predictions[0] if predictions else None
         if draw:
             draw={k:draw.get(k) for k in ('issue_no','open_at','source_created_at','input_hash','conflict')} | {'triplet_json':_dump(draw['triplet'])}
         if prediction:
-            prediction={k:prediction.get(k) for k in ('predictor_id','issue_no','created_at','settled_at','status','big_small','odd_even','combo','input_hash','conflict')}
+            fields=('predictor_id','issue_no','created_at','settled_at','status','big_small','odd_even','combo','input_hash','conflict')
+            timing=dict(external_fetched_at=prediction.get('external_fetched_at'),timing_conflict=int(bool(prediction.get('timing_invalid') or prediction.get('timing_conflict')))) if include_timing else {}
+            prediction={**{k:prediction.get(k) for k in fields},**timing}
         return dict(draw=draw,prediction=prediction)
 
 

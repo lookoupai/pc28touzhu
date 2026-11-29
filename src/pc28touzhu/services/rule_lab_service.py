@@ -208,16 +208,17 @@ class RuleLabService:
             rules.append(dict(id=rule_id, name=snapshot['rule']['name'], big_small_odds=odds['big_small'],
                               small_odd_big_even_odds=odds['combo']['小单'],
                               big_odd_small_even_odds=odds['combo']['大单'],
-                              refund_note='命中正常赔付，无特殊退本' if rule_id == 'pc28_netdisk_regular'
+                              refund_note='命中正常赔付，无特殊退本' if rule_id in ('pc28_netdisk_regular','pc28_fullpay_netdisk_regular')
                               else '命中遇13/14、对子、顺子或豹子退本；未中全亏'))
         from pc28touzhu.services.rule_lab_staking import staking_options
         return dict(staking=staking_options(),predictors=predictors, metrics=[dict(id=k, name=v) for k, v in
-                    [('big_small', '大小'), ('odd_even', '单双'), ('combo', '组合')]],
+                    [('big_small', '大小'), ('odd_even', '单双'), ('combo', '组合'), ('kill_group','杀组（排除一组，等额投三组）')]],
                     settlement_rules=rules, template_pack='basic_v2',
-                    template_packs=[dict(id='basic_v2',name='综合条件 v2（多种触发）',metrics=['big_small','odd_even','combo'],
-                        condition_counts={metric:len(build_conditions(metric)) for metric in ('big_small','odd_even','combo')},
+                    template_packs=[dict(id='basic_v2',name='综合条件 v2（多种触发）',metrics=['big_small','odd_even','combo','kill_group'],
+                        condition_counts={metric:len(build_conditions(metric)) for metric in ('big_small','odd_even','combo','kill_group')},
                         description='无条件跟随、预测连错3～7期、连中、连续开出/不出及窗口命中率。',
-                        descriptions_by_metric={'combo':'同一批包含无条件基准、预测连错 ≥ '+'、'.join(map(str,COMBO_LONG_MISS_THRESHOLDS))+'期、预测连中、连续开出/不出及窗口命中率。已包含长连错包的全部条件，无需另跑。'}),
+                        descriptions_by_metric={'combo':'同一批包含无条件基准、预测连错 ≥ '+'、'.join(map(str,COMBO_LONG_MISS_THRESHOLDS))+'期、预测连中、连续开出/不出及窗口命中率。已包含长连错包的全部条件，无需另跑。',
+                            'kill_group':'条件按来源派生杀组的覆盖统计；覆盖不等于盈利。均注/倍投金额按每个组合，过关按每轮总资金。'}),
                         dict(id='combo_long_miss_v1',name='组合长连错 · 7～30期',metrics=['combo'],
                         condition_counts={'combo':len(COMBO_LONG_MISS_THRESHOLDS)+1},
                         description='仅无条件跟随基准＋预测连错 ≥ '+ '、'.join(map(str,COMBO_LONG_MISS_THRESHOLDS))+'期。若要同时比较其他触发条件，请选综合条件 v2。'),
@@ -512,12 +513,17 @@ class RuleLabService:
             except ValueError as exc:raise RuleLabError('invalid_input',str(exc)) from exc
             if selection is not None:
                 conditions,snapshot=resolve_conditions(c,user_id,selection,config['metric'])
-                definitions=build_experiments_from_conditions(config['metric'],conditions)
+                definitions=build_experiments_from_conditions(config['metric'],conditions,settlement_rule_ids=config.get('settlement_rule_ids'))
                 config.update(template_pack='custom_v1',template_snapshot=snapshot,_condition_selection=selection)
             elif frozen is not None:
                 definitions=frozen;config.update(template_pack=original['template_pack'],template_snapshot=_load(original['template_snapshot_json']))
+                if 'settlement_rule_ids' in config:
+                    wanted=set(config['settlement_rule_ids']);available={e['settlement_rule_id'] for e in frozen}
+                    if not wanted.issubset(available):
+                        raise RuleLabError('invalid_input','编辑原配置只能保留已有冻结赔率；增加赔率请重新选择条件新建实验')
+                    definitions=[e for e in frozen if e['settlement_rule_id'] in wanted]
                 if risk_selection is None and config['risk_policy']==_load(original['risk_policy_json']):risk_snapshot=_load(original['risk_template_snapshot_json'])
-            else:definitions=build_experiments(config['metric'],template_pack=pack)
+            else:definitions=build_experiments(config['metric'],template_pack=pack,settlement_rule_ids=config.get('settlement_rule_ids'))
             config.update(risk_template_snapshot=risk_snapshot)
             if risk_selection is not None:config['_risk_selection']=risk_selection
         predictor=self._source_predictor(config['predictor_id'])

@@ -44,10 +44,12 @@ def _bulk_rows(service,user_id,payload,now):
     if not isinstance(metrics,list) or not 1<=len(metrics)<=3:raise RuleLabError('invalid_input','请选择1至3种玩法')
     metric_values=[]
     for item in metrics:
-        validate_request(item,('metric','condition_selection','risk_selection'))
+        validate_request(item,('metric','condition_selection','risk_selection'),optional=('settlement_rule_ids',))
         if not isinstance(item['metric'],str) or item['metric'] not in METRICS or item['metric'] in metric_values:
             raise RuleLabError('invalid_input','玩法无效或重复')
         metric_values.append(item['metric'])
+    if 'kill_group' in metric_values and len(metric_values)>1:
+        raise RuleLabError('invalid_input','杀组金额按三个组合核算，请与其他玩法分开创建')
     pattern=payload.get('name_pattern','{source} · {metric} · {template}')
     if not isinstance(pattern,str) or not 1<=len(pattern)<=150 or re.sub(r'\{(?:source|metric|template)\}','',pattern).count('{') or re.sub(r'\{(?:source|metric|template)\}','',pattern).count('}'):
         raise RuleLabError('invalid_input','名称格式只支持{source}、{metric}和{template}')
@@ -68,7 +70,7 @@ def _bulk_rows(service,user_id,payload,now):
             draft.update(name='批量实验',predictor_id=pid,**metric)
             if 'staking_policy' in payload:draft['staking_policy']=payload['staking_policy']
             config,predictor,experiments=service._resolve_definition(user_id,draft,now=now)
-            label={'big_small':'大小','odd_even':'单双','combo':'组合'}[metric['metric']]
+            label={'big_small':'大小','odd_even':'单双','combo':'组合','kill_group':'杀组'}[metric['metric']]
             template=config.get('template_snapshot',{}).get('name',config['template_pack'])
             name=overrides.get((pid,metric['metric']),pattern.replace('{source}',predictor['name']).replace('{metric}',label).replace('{template}',template))
             if not isinstance(name,str) or not 1<=len(name.strip())<=80:raise RuleLabError('invalid_input','批次名称须为1至80个字符')
@@ -90,6 +92,8 @@ def _bulk_preview(service,user_id,rows,warnings,*,c=None):
             name=config['name'],condition_count=len({e['condition_key'] for e in row['experiments']}),experiment_count=len(row['experiments']),
             start_date=config['start_date'],end_date=config['end_date'],template_snapshot=config.get('template_snapshot',{}),
             risk_template_snapshot=config.get('risk_template_snapshot',{}),risk_policy=config['risk_policy']))
+        if config['metric']=='kill_group':
+            batches[-1]['settlement_rules']=list({e['settlement_rule_id']:dict(id=e['settlement_rule_id'],name=e['settlement_snapshot']['rule']['name']) for e in row['experiments']}.values())
         if config.get('staking_policy'):
             from pc28touzhu.domain.rule_lab_staking_preview import staking_diagnostics
             batches[-1]['staking_policy']=config['staking_policy']

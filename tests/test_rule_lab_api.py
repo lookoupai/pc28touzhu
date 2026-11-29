@@ -83,12 +83,12 @@ class RuleLabApiTests(unittest.TestCase):
         self.assertEqual(result['status'], '201 Created', result)
         return result['json']['batch']
 
-    def test_options_only_two_ok_presets_with_full_odds(self):
+    def test_options_keep_original_ok_odds_and_offer_actual_group_odds(self):
         result = self.request(PREFIX + '/options')
         self.assertEqual(result['status_code'], 200)
         data = result['json']
         self.assertEqual(data['predictors'], [{'id': 7, 'name': '公开预测器'}])
-        self.assertEqual([r['id'] for r in data['settlement_rules']], ['pc28_netdisk_regular', 'pc28_high_regular'])
+        self.assertEqual([r['id'] for r in data['settlement_rules']], ['pc28_netdisk_regular', 'pc28_high_regular', 'pc28_fullpay_netdisk_regular', 'pc28_fullpay_2_8_regular'])
         self.assertEqual(data['settlement_rules'][1]['big_small_odds'], 2.846)
         self.assertEqual(data['settlement_rules'][0]['big_small_odds'],1.998)
         self.assertEqual(data['settlement_rules'][0]['small_odd_big_even_odds'],3.71)
