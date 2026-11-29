@@ -179,7 +179,10 @@
         "tests_run": 1466,
         "skipped": 2,
         "failed": 0,
-        "additional_targeted_tests": 45
+        "additional_targeted_tests": 45,
+        "accepted_commit": "d8ba6417ee8ca6dc98c80035bf19b689aa8902af",
+        "deployment": "/tmp/pc28-realistic-staking-release/completion.json",
+        "coverage_percent": 95.9
       }
     }
   ]
