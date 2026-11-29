@@ -6,11 +6,12 @@ import hashlib
 import json
 from decimal import Decimal
 
+from pc28touzhu.domain.rule_lab import METRICS
 from pc28touzhu.domain.rule_lab_risk import normalize_risk_policy
 
 
 def risk_variants(policy, *, metric, allow_natural_exit=False):
-    if metric not in ('big_small','odd_even','combo'):
+    if metric not in METRICS:
         raise ValueError('不支持的实验玩法')
     original=normalize_risk_policy(policy,allow_natural_exit=allow_natural_exit)
     if original['mode']!='round':raise ValueError('只有按轮风控批次可以生成比较组')

@@ -120,5 +120,41 @@ class KillGroupApiTests(unittest.TestCase):
         with self.store._connect() as c:
             self.assertEqual(c.execute('SELECT COUNT(*) FROM lab_batches').fetchone()[0],0)
 
+    def test_risk_comparison_opens_for_natural_exit_and_creates_frozen_custom_candidate(self):
+        batch=self.create(staking_policy=funding('win_streak_roll'))
+        bid=batch['id'];source=self.call('/batches/'+str(bid))
+        preview=self.call('/batches/'+str(bid)+'/comparison-preview')
+        self.assertEqual(len(preview['conditions']),39)
+        self.assertEqual({r['id'] for r in preview['settlement_rules']},{'pc28_netdisk_regular','pc28_high_regular'})
+        self.assertEqual([v['key'] for v in preview['variants'] if v['available']],['baseline'])
+        candidate=copy.deepcopy(batch['risk_policy']);candidate['round'].update(enabled=True,max_bets=2)
+        exp=source['experiments'][0]
+        raw=dict(source_batch_id=bid,condition_keys=[exp['condition_key']],settlement_rule_ids=[exp['settlement_rule_id']],
+                 candidates=[dict(kind='policy',label='每轮最多两期',policy=candidate)])
+        selected=self.call('/studies/preview',raw)
+        self.assertEqual(selected['new_experiments'],2)
+        request=dict(raw,name='杀组风控对照',request_id='kill-risk-custom',preview_revision=selected['preview_revision'],enqueue=False)
+        result=self.call('/studies',request,code=201)
+        self.assertFalse(self.call('/studies',request)['created'])
+        for child in result['study']['children']:
+            saved=self.call('/batches/'+str(child['batch_id']))
+            self.assertEqual(saved['batch']['staking_policy'],batch['staking_policy'])
+            self.assertEqual(len(saved['experiments']),1)
+            self.assertEqual(saved['experiments'][0]['settlement_odds'],exp['settlement_odds'])
+            self.assertEqual(saved['experiments'][0]['condition'],exp['condition'])
+        self.assertEqual(self.call('/batches/'+str(bid)),source)
+
+    def test_risk_shortcut_candidates_support_group_play(self):
+        risk=natural_risk();risk['round'].update(enabled=True,loss_limit=10)
+        batch=self.create(risk_policy=risk)
+        preview=self.call('/batches/'+str(batch['id'])+'/comparison-preview')
+        variant=next(v for v in preview['variants'] if v['key']=='round_sl_half')
+        self.assertTrue(variant['available'])
+        self.assertEqual(variant['policy']['round']['loss_limit'],5)
+        exp=self.call('/batches/'+str(batch['id']))['experiments'][0]
+        raw=dict(source_batch_id=batch['id'],condition_keys=[exp['condition_key']],settlement_rule_ids=[exp['settlement_rule_id']],
+                 candidates=[dict(kind='preset',key='round_sl_half')])
+        self.assertEqual(self.call('/studies/preview',raw)['candidate_count'],2)
+
 
 if __name__=='__main__':unittest.main()
