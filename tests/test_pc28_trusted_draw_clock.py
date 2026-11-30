@@ -72,6 +72,27 @@ class VerifiedDrawClockTests(unittest.TestCase):
             clock = _fetch_verified_pc28_clock(previous=None, now=NOW)
         self.assertEqual(clock['latest_issue_no'], '101')
 
+    def test_feiji_result_pair_can_corroborate_despite_undocumented_display_zone(self):
+        official = [
+            draw(104, '2026-11-30T03:14:00Z', 20),
+            draw(103, '2026-11-30T03:10:30Z', 19),
+            draw(100, '2026-11-30T03:00:00Z', 16),
+        ]
+        feiji = [
+            {**draw(104, '2026-11-29T22:14:00Z', 20), 'open_time': None},
+            {**draw(103, '2026-11-29T22:10:30Z', 19), 'open_time': None},
+        ]
+        with (
+            patch('pc28touzhu.services.pc28_draw_service._fetch_official_recent_draws', return_value=official),
+            patch('pc28touzhu.services.pc28_draw_service._fetch_jnd_recent_draws', side_effect=RuntimeError('503')),
+            patch('pc28touzhu.services.pc28_draw_service._fetch_feiji_recent_draws', return_value=feiji),
+        ):
+            clock = _fetch_verified_pc28_clock(previous={
+                'latest_issue_no': '100', 'latest_open_time': '2026-11-30T03:00:00Z',
+                'latest_result_number': 16,
+            }, now=NOW)
+        self.assertEqual(clock['latest_issue_no'], '104')
+
     def test_anchor_conflicting_official_result_fails_closed(self):
         previous = {
             'latest_issue_no': '100', 'latest_open_time': '2026-11-30T03:00:00Z',

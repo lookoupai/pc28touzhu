@@ -178,19 +178,33 @@ def _clock_draw(row: dict):
     return int(issue), opened, number
 
 
-def _verified_independent_pairs(*, fetcher=None, now):
+def _verified_independent_pairs(primary, *, fetcher=None, now):
     pairs = set()
     for provider in (_fetch_jnd_recent_draws, _fetch_feiji_recent_draws):
         try:
             rows = provider(100, fetcher=fetcher)
         except Exception:
             continue
-        parsed = sorted(
-            (item for row in rows if (item := _clock_draw(row)) is not None and item[1] <= now),
-            key=lambda item: item[0],
-        )
+        observed = {}
+        for row in rows:
+            issue_text = str(row.get('issue_no') or '')
+            if not issue_text.isascii() or not issue_text.isdigit():
+                continue
+            issue = int(issue_text)
+            primary_draw = primary.get(issue)
+            if not primary_draw:
+                continue
+            try:
+                matches = int(row.get('result_number')) == primary_draw[2]
+            except (TypeError, ValueError):
+                matches = False
+            if matches:
+                # Secondary source confirms the issue and result. Its wall clock may
+                # use an undocumented timezone, so time/interval checks stay primary.
+                observed[issue] = primary_draw
+        ordered = sorted(observed.values(), key=lambda item: item[0])
         pairs.update(
-            (first, second) for first, second in zip(parsed, parsed[1:])
+            (first, second) for first, second in zip(ordered, ordered[1:])
             if second[0] == first[0] + 1
             and abs((second[1] - first[1]).total_seconds() - PC28_ISSUE_INTERVAL_SECONDS) <= 5
         )
@@ -214,7 +228,7 @@ def _fetch_verified_pc28_clock(*, previous=None, fetcher=None, now=None):
     )
 
     if prior_issue is None:
-        independent_pairs = _verified_independent_pairs(fetcher=fetcher, now=now)
+        independent_pairs = _verified_independent_pairs(primary, fetcher=fetcher, now=now)
         candidates = [
             (older, newer) for newer in primary.values()
             if (older := primary.get(newer[0] - 1)) is not None
@@ -236,7 +250,7 @@ def _fetch_verified_pc28_clock(*, previous=None, fetcher=None, now=None):
                     break
                 head = newer
                 continue
-            independent_pairs = _verified_independent_pairs(fetcher=fetcher, now=now)
+            independent_pairs = _verified_independent_pairs(primary, fetcher=fetcher, now=now)
             bridge = None
             for issue in sorted(key for key in primary if key > head[0] + 1):
                 older, newer = primary.get(issue), primary.get(issue + 1)
