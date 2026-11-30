@@ -64,9 +64,9 @@ class RuleLabWorker:
             self._cache[key] = getattr(self._archives[identity], method)(*args, **kwargs)
         return self._cache[key]
 
-    def _work_item(self, batch_id):
+    def _work_item(self, batch_id, *, experiment_ids=None):
         return self.store.get_work_item(batch_id, config_cache=self._experiment_config_cache,
-            runtime_cache=self._experiment_runtime_cache)
+            runtime_cache=self._experiment_runtime_cache, experiment_ids=experiment_ids)
 
     def _capture_inputs(self):
         """Reserve part of the existing tick for fair, bounded input capture."""
@@ -200,30 +200,42 @@ class RuleLabWorker:
             groups = {}
             for decision in pending:
                 groups.setdefault(decision['issue_no'], []).append(decision)
+            ready=[]
             for issue, decisions in groups.items():
                 if not self._remaining():
-                    return
+                    break
                 draw = self._inputs(batch, 'get_draw_by_issue', issue, observed_at=self._now)
                 if study and (draw is None or _time(draw['source_created_at'])>_time(study['cutoff_at']) or _time(draw['open_at'])>_time(study['cutoff_at'])):
+                    if ready and not self._settle_pending_page(batch_id,ready,continuation,reference):return
                     self._mark_error(batch_id,'比较组待结算输入已缺失或变更到共同截止之后，请核对历史数据后重新比较')
                     return
                 if draw is None or _time(draw['open_at']) > reference or _time(draw['source_created_at']) > reference:
-                    return  # An unresolved earlier result blocks later ones.
-                work = self._work_item(batch_id)
-                if (continuation and work['batch']['status']!='running'
-                        and (not work['batch']['cursor'].get('simulation_time')
-                             or reference>_time(work['batch']['cursor']['simulation_time']))):
-                    return
-                experiments = {e['id']: e for e in work['experiments']}
-                outcomes = [self._outcome(experiments[d['experiment_id']], d, draw) for d in decisions]
-                if not self._commit(work, draws=[draw], outcomes=outcomes):
-                    return
-                unresolved = self.store.get_pending_decisions(batch_id, limit=1)
-                if unresolved and int(unresolved[0]['issue_no']) <= int(issue):
-                    self._result.update(state='error', message='开奖输入存在冲突，已冻结决策等待核对')
-                    return
+                    break  # An unresolved earlier result blocks later ones.
+                ready.append((issue,decisions,draw))
+            if not ready:return
+            if not self._settle_pending_page(batch_id,ready,continuation,reference):return
             # More than one page may become visible at the same event time.
             # Drain all due pages before allowing the next decision to advance.
+
+    def _settle_pending_page(self,batch_id,ready,continuation,reference):
+        experiment_ids={decision['experiment_id'] for _,decisions,_ in ready for decision in decisions}
+        work=self._work_item(batch_id,experiment_ids=experiment_ids)
+        if (continuation and work['batch']['status']!='running'
+                and (not work['batch']['cursor'].get('simulation_time')
+                     or reference>_time(work['batch']['cursor']['simulation_time']))):
+            return False
+        experiments={experiment['id']:experiment for experiment in work['experiments']}
+        outcomes=[]
+        for _,decisions,draw in ready:
+            outcomes.extend(self._outcome(experiments[decision['experiment_id']],decision,draw)
+                for decision in decisions)
+        if not self._commit(work,draws=[draw for _,_,draw in ready],outcomes=outcomes):
+            return False
+        unresolved=self.store.get_pending_decisions(batch_id,limit=1)
+        if unresolved and int(unresolved[0]['issue_no'])<=int(ready[-1][0]):
+            self._result.update(state='error',message='开奖输入存在冲突，已冻结决策等待核对')
+            return False
+        return True
 
     def _finish_backtest(self,batch_id):
         work=self._work_item(batch_id)

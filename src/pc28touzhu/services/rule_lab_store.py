@@ -837,12 +837,44 @@ class RuleLabStore:
             if batch is None:raise RuleLabError('not_found','实验批次不存在',404)
             return self._work_batch(c,batch)
 
-    def get_work_item(self,batch_id,*,config_cache=None,runtime_cache=None):
+    def get_work_item(self,batch_id,*,config_cache=None,runtime_cache=None,experiment_ids=None):
         with self._connect() as c:
             batch=c.execute('SELECT * FROM lab_batches WHERE id=?',(batch_id,)).fetchone()
             if batch is None:
                 raise RuleLabError('not_found','实验批次不存在',404)
             experiments=[]
+            if experiment_ids is not None:
+                selected=sorted(set(experiment_ids))
+                if selected:
+                    marks=','.join('?' for _ in selected)
+                    query='''SELECT id,batch_id,name,condition_json,settlement_snapshot_json,settlement_rule_id,
+                        risk_runtime_json,staking_runtime_json FROM lab_experiments
+                        WHERE batch_id=? AND id IN ('''+marks+') ORDER BY id LIMIT 100'
+                    rows=c.execute(query,[batch_id]+selected)
+                else:
+                    rows=()
+                funded=bool(_load(batch['staking_policy_json']))
+                for row in rows:
+                    key=(batch_id,row['id'])
+                    signature=(row['name'],row['condition_json'],row['settlement_snapshot_json'],row['settlement_rule_id'])
+                    cached=config_cache.get(key) if config_cache is not None else None
+                    if cached is None or cached[0]!=signature:
+                        definition=dict(id=row['id'],batch_id=row['batch_id'],name=row['name'],
+                            condition=_load(row['condition_json']),settlement_snapshot=_load(row['settlement_snapshot_json']),
+                            settlement_rule_id=row['settlement_rule_id'])
+                        cached=(signature,definition)
+                        if config_cache is not None:config_cache[key]=cached
+                    runtime_signature=(row['risk_runtime_json'],row['staking_runtime_json'] if funded else None)
+                    cached_runtime=runtime_cache.get(key) if runtime_cache is not None else None
+                    if cached_runtime is None or cached_runtime[0]!=runtime_signature:
+                        risk_runtime={**empty_risk_runtime(),**_load(row['risk_runtime_json'])}
+                        staking_runtime=_load(row['staking_runtime_json']) if funded else None
+                        cached_runtime=(runtime_signature,risk_runtime,staking_runtime)
+                        if runtime_cache is not None:runtime_cache[key]=cached_runtime
+                    experiment=dict(cached[1],risk_runtime=cached_runtime[1])
+                    if funded:experiment['staking_runtime']=cached_runtime[2]
+                    experiments.append(experiment)
+                return dict(batch=self._work_batch(c,batch),experiments=experiments)
             if config_cache is not None:
                 rows=c.execute('''SELECT id,batch_id,name,condition_json,settlement_snapshot_json,settlement_rule_id,
                     risk_runtime_json,staking_runtime_json FROM lab_experiments WHERE batch_id=? ORDER BY id LIMIT 100''',
@@ -965,10 +997,16 @@ class RuleLabStore:
                 return {**result,'reason':'batch_not_running'}
             reserve_only = False
             if outcomes and not decisions and not predictions:
-                pending_keys = {(r['experiment_id'],r['issue_no']) for r in c.execute('''SELECT d.experiment_id,d.issue_no
-                    FROM lab_decisions d JOIN lab_experiments e ON e.id=d.experiment_id WHERE e.batch_id=? AND d.status='pending' ''',(batch_id,))}
                 outcome_keys = {(o['experiment_id'],str(o['issue_no'])) for o in outcomes}
-                reserve_only = outcome_keys.issubset(pending_keys) and all(str(d['issue_no']) in {key[1] for key in outcome_keys} for d in draws)
+                draw_issues={str(draw['issue_no']) for draw in draws}
+                if outcome_keys and draw_issues.issubset({issue for _,issue in outcome_keys}):
+                    marks=','.join('(?,?)' for _ in outcome_keys)
+                    params=[batch_id]
+                    for experiment_id,issue in sorted(outcome_keys):params.extend((experiment_id,issue))
+                    pending_count=c.execute('''SELECT COUNT(*) FROM lab_decisions d JOIN lab_experiments e
+                        ON e.id=d.experiment_id WHERE e.batch_id=? AND d.status='pending'
+                        AND (d.experiment_id,d.issue_no) IN ('''+marks+')',params).fetchone()[0]
+                    reserve_only=pending_count==len(outcome_keys)
             if (decisions or draws or predictions) and not reserve_only:
                 self._require_space()
             from pc28touzhu.services.rule_lab_series import validate_step_inputs
@@ -999,6 +1037,32 @@ class RuleLabStore:
             if funding:
                 from pc28touzhu.domain.rule_lab_staking import admit_staking,settle_stake,close_staking_round
             round_mode=policy.get('mode')=='round'
+            pending_counts={}
+            if decisions and (funding or round_mode):
+                decision_ids=sorted({decision['experiment_id'] for decision in decisions})
+                marks=','.join('?' for _ in decision_ids)
+                pending_counts={row['experiment_id']:row['n'] for row in c.execute(
+                    "SELECT experiment_id,COUNT(*) AS n FROM lab_decisions WHERE status='pending' AND experiment_id IN ("+
+                    marks+") GROUP BY experiment_id",decision_ids)}
+            risk_day_cache={}
+            if round_mode and experiment_ids:
+                risk_day_pairs=set()
+                for decision in decisions:
+                    stat_date=decision.get('risk_date') or _day(decision.get('target_open_at') or decision['decided_at'])
+                    risk_day_pairs.add((decision['experiment_id'],stat_date))
+                risk_day_pairs.update((outcome['experiment_id'],_day(outcome['settled_at'])) for outcome in outcomes
+                    if outcome.get('status')=='settled')
+                experiment_marks=','.join('?' for _ in sorted(experiment_ids))
+                experiment_params=sorted(experiment_ids)
+                for stat_date in sorted({day for _,day in risk_day_pairs}):
+                    rows=c.execute('SELECT experiment_id,state_json FROM lab_risk_days WHERE stat_date=? AND experiment_id IN ('+
+                        experiment_marks+')',[stat_date]+experiment_params)
+                    for row in rows:risk_day_cache[(row['experiment_id'],stat_date)]=_load(row['state_json'])
+
+            def risk_day(experiment_id,stat_date):
+                value=risk_day_cache.get((experiment_id,stat_date))
+                return dict(value) if value is not None else empty_risk_day(stat_date)
+
             runtimes={eid:{**empty_risk_runtime(),**_load(e['risk_runtime_json'])} for eid,e in experiments.items()}
             if round_mode and len({str(d['issue_no']) for d in decisions})>1:
                 raise ValueError('按轮模式必须逐期准入并结算，不能批量提前冻结多期')
@@ -1034,17 +1098,17 @@ class RuleLabStore:
                     risk_date=decision.get('risk_date') or _day(decision.get('target_open_at') or decision['decided_at'])
                     if not isinstance(risk_date,str) or datetime.strptime(risk_date,'%Y-%m-%d').date().isoformat()!=risk_date:
                         raise ValueError('风险日期无效')
-                    pending_count=c.execute("SELECT COUNT(*) FROM lab_decisions WHERE experiment_id=? AND status='pending'",(eid,)).fetchone()[0]
+                    pending_count=pending_counts.get(eid,0)
                     if funding:
                         if timed_entry and decision.get('entry_event') is None:
                             raise ValueError('决策缺少可用时刻与开轮依据')
-                        admitted=admit_staking(funding,funds[eid],policy,runtimes[eid],self._risk_day(c,eid,risk_date),
+                        admitted=admit_staking(funding,funds[eid],policy,runtimes[eid],risk_day(eid,risk_date),
                             decision,base_stake_cents=batch['stake_cents'],pending_count=pending_count)
                         funds[eid]=admitted['runtime'];runtimes[eid]=admitted['risk_runtime'];dirty.add(eid)
                         if admitted['closed_round']:self._save_round(c,eid,admitted['closed_round'],now)
                         staking_context=admitted['context']
                     else:
-                        admitted=admit_risk(policy,runtimes[eid],self._risk_day(c,eid,risk_date),issue_no=str(issue),
+                        admitted=admit_risk(policy,runtimes[eid],risk_day(eid,risk_date),issue_no=str(issue),
                             at=decision['decided_at'],matched=decision.get('condition_matched') is True,pending_count=pending_count)
                         if admitted['allowed']:runtimes[eid]=admitted['runtime']
                     if not admitted['allowed']:
@@ -1052,6 +1116,7 @@ class RuleLabStore:
                         continue
                     round_no=runtimes[eid]['active_round']['round_no']
                     self._save_risk_day(c,eid,admitted['day'])
+                    risk_day_cache[(eid,risk_date)]=admitted['day']
                     self._save_round(c,eid,runtimes[eid]['active_round'],now)
                 cur=c.execute('''INSERT OR IGNORE INTO lab_decisions(experiment_id,issue_no,issue_key,bet_value,stake_cents,
                     decided_at,decision_mode,feature_issue_no,condition_value_json,round_no,risk_date,staking_context_json) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)''',
@@ -1062,6 +1127,7 @@ class RuleLabStore:
                     experiments[eid]['last_decided_issue']=issue
                     c.execute('UPDATE lab_experiments SET last_decided_issue=? WHERE id=?',(issue,eid))
                     self._daily(c,eid,_day(decision['decided_at']),trigger_count=1)
+                    if funding or round_mode:pending_counts[eid]=pending_counts.get(eid,0)+1
                     if conflict:
                         input_conflict_outcomes.append(dict(experiment_id=eid,issue_no=decision['issue_no'],status='skipped',
                             settled_at=now,result_type=None,net_cents=None,direction_hit=False,refund_reason='',skip_reason='input_conflict'))
@@ -1105,8 +1171,8 @@ class RuleLabStore:
                     active=runtimes[eid]['active_round']
                     if not active or active['round_no']!=pending['round_no']:
                         raise ValueError('模拟轮次与待结算决策不一致')
-                    risk_day=self._risk_day(c,eid,_day(outcome['settled_at']))
-                    settled_risk=settle_risk(policy,runtimes[eid],risk_day,outcome)
+                    stat_date=_day(outcome['settled_at'])
+                    settled_risk=settle_risk(policy,runtimes[eid],risk_day(eid,stat_date),outcome)
                     runtimes[eid]=settled_risk['runtime']
                     closed=settled_risk['closed_round']
                     if funding and not closed and funded_outcome['strategy_close_reason']:
@@ -1117,6 +1183,7 @@ class RuleLabStore:
                         funds[eid]=close_staking_round(funding,funds[eid],round_summary=closed,reason=closed['stop_reason'],
                             issue_no=outcome['issue_no'],stat_date=_day(outcome['settled_at']),action=funded_outcome['after_close_action'])
                     self._save_risk_day(c,eid,settled_risk['day'])
+                    risk_day_cache[(eid,stat_date)]=settled_risk['day']
                     self._save_round(c,eid,closed or runtimes[eid]['active_round'],now)
                 dirty.add(eid)
                 # Persist results and remove their pending input in the same

@@ -223,6 +223,38 @@ class RuleLabWorkerTests(unittest.TestCase):
         self.assertEqual(self.store.list_experiments(1, batch['id'])[0]['settled_count'], 1)
         self.assertEqual(self.store.get_pending_decisions(batch['id']), [])
 
+    def test_due_pending_issues_settle_in_one_ordered_commit(self):
+        batch=self.batch()
+        experiments=self.store.list_experiments(1,batch['id'])
+        self.fixture.draw(1000,self.opened)
+        decisions=[]
+        for offset in (1,2):
+            issue=1000+offset
+            opened=self.opened+timedelta(seconds=210*offset)
+            self.fixture.draw(issue,opened)
+            for experiment in experiments:
+                decisions.append(dict(experiment_id=experiment['id'],issue_no=str(issue),bet_value='大',stake_cents=100,
+                    decided_at=stamp(opened-timedelta(seconds=45)),decision_mode='live',feature_issue_no='1000',
+                    condition_value=None,condition_matched=False))
+        work=self.store.get_work_item(batch['id'])
+        inserted=self.store.commit_step(batch['id'],work['batch']['revision'],cursor=work['batch']['cursor'],
+            now=stamp(self.now),decisions=decisions)
+        self.assertTrue(inserted['committed'])
+        self.assertEqual(len(self.store.get_pending_decisions(batch['id'])),len(experiments)*2)
+
+        outcome_commit_sizes=[]
+        commit=self.store.commit_step
+        def count_outcome_commits(*args,**kwargs):
+            if kwargs.get('outcomes'):outcome_commit_sizes.append(len(kwargs['outcomes']))
+            return commit(*args,**kwargs)
+        ready_at=stamp(self.opened+timedelta(seconds=2*210+60))
+        with patch.object(self.store,'commit_step',side_effect=count_outcome_commits):
+            self.worker.tick(now=ready_at)
+
+        self.assertEqual(outcome_commit_sizes,[len(experiments)*2])
+        self.assertEqual(self.store.get_pending_decisions(batch['id']),[])
+        self.assertTrue(all(item['settled_count']==2 for item in self.store.list_experiments(1,batch['id'])))
+
     def test_future_or_settled_prediction_is_never_a_live_decision(self):
         self.prepare_live()
         batch = self.batch()
