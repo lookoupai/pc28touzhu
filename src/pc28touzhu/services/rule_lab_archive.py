@@ -548,6 +548,24 @@ class ArchiveSource:
         self.baseline_revision=int(baseline_revision) if baseline_revision is not None else self.revision
         self.baseline_through_issue=int(baseline_through_issue) if baseline_through_issue is not None else 0
         self.warm_inputs=dict(warm_inputs or {})
+        self._input_cache={}
+        self._coverage_cache={}
+        self._stream_id_loaded=False
+        self._stream_id=None
+
+    @staticmethod
+    def _remember(cache,key,value):
+        cache[key]=value
+        if len(cache)>500:
+            cache.pop(next(iter(cache)))
+
+    def _cached_input(self,c,kind,predictor_id,issue,revision):
+        key=(kind,int(predictor_id),int(issue),int(revision))
+        if key not in self._input_cache:
+            self._remember(self._input_cache,key,
+                read_input(c,self.source_key,kind,predictor_id,issue,revision))
+        value=self._input_cache[key]
+        return dict(value) if value is not None else None
 
     def _revision_for(self, issue):
         return self.baseline_revision if int(issue)<=self.baseline_through_issue else self.revision
@@ -556,7 +574,7 @@ class ArchiveSource:
         value=warm.get('prediction')
         if value is None:return None
         value=dict(value)
-        observed=read_input(c,self.source_key,'prediction',self.predictor_id,issue,self.revision)
+        observed=self._cached_input(c,'prediction',self.predictor_id,issue,self.revision)
         # Settlement publication is allowed to advance for unchanged prediction
         # content. Direction or creation-time revisions never alter old warm data.
         if observed and observed.get('input_hash')==value.get('input_hash') and observed.get('settled_at'):
@@ -575,7 +593,15 @@ class ArchiveSource:
         values=[]
         for row in rows:
             key=str(row['issue_key']);override=self.warm_inputs.get(key)
-            value=override.get(kind) if override is not None else _payload(row)
+            if override is not None:
+                value=override.get(kind)
+            else:
+                issue=int(row['issue_key'])
+                revision=self._revision_for(issue)
+                key=(kind,int(predictor),issue,revision)
+                if key not in self._input_cache:
+                    self._remember(self._input_cache,key,_payload(row))
+                value=self._input_cache[key]
             if value is not None:values.append(dict(value))
         # Checkpoints retain a boundary even if the original hot rows were pruned.
         if kind=='draw':
@@ -602,7 +628,7 @@ class ArchiveSource:
         if str(issue) in self.warm_inputs:row=self.warm_inputs[str(issue)].get('draw')
         else:
             with self.store._connect() as c:
-                row=read_input(c,self.source_key,'draw',0,issue,self._revision_for(issue))
+                row=self._cached_input(c,'draw',0,issue,self._revision_for(issue))
         return row if self._visible_draw(row) else None
 
     def latest_draw(self,*,observed_at):
@@ -627,20 +653,31 @@ class ArchiveSource:
             raise ValueError('档案预测读取范围无效')
         issues=list(dict.fromkeys(_issue(i) for i in issue_nos));items=[];skips={}
         with self.store._connect() as c:
-            stream=c.execute('SELECT id FROM lab_capture_streams WHERE source_key=? AND predictor_id=?',
-                (self.source_key,self.predictor_id)).fetchone()
+            if not self._stream_id_loaded:
+                stream=c.execute('SELECT id FROM lab_capture_streams WHERE source_key=? AND predictor_id=?',
+                    (self.source_key,self.predictor_id)).fetchone()
+                self._stream_id=stream['id'] if stream else None
+                self._stream_id_loaded=True
             for issue in issues:
                 if issue>self.cutoff_issue:continue
                 revision=self._revision_for(issue)
                 warm=self.warm_inputs.get(str(issue))
-                coverage={'class':warm['coverage']} if warm is not None else c.execute('''SELECT class FROM lab_input_coverage WHERE stream_id=? AND issue_key=?
-                    AND revision<=? ORDER BY revision DESC LIMIT 1''',(stream['id'] if stream else -1,issue,revision)).fetchone()
-                if not coverage or coverage['class'] not in COMPLETE_CLASSES:
+                coverage_class=warm['coverage'] if warm is not None else None
+                coverage_key=(self._stream_id,issue,revision)
+                if warm is None:
+                    if coverage_key not in self._coverage_cache:
+                        row=c.execute('''SELECT class FROM lab_input_coverage WHERE stream_id=? AND issue_key=?
+                            AND revision<=? ORDER BY revision DESC LIMIT 1''',
+                            (self._stream_id if self._stream_id is not None else -1,issue,revision)).fetchone()
+                        self._remember(self._coverage_cache,coverage_key,row['class'] if row else None)
+                    coverage_class=self._coverage_cache[coverage_key]
+                if coverage_class not in COMPLETE_CLASSES:
                     raise RuleLabError('archive_gap','所需预测输入尚未完整保存，已保留当前模拟进度',409)
-                if coverage['class']!='present':
-                    if coverage['class']=='invalid_prediction':skips['invalid_prediction']=skips.get('invalid_prediction',0)+1
+                if coverage_class!='present':
+                    if coverage_class=='invalid_prediction':skips['invalid_prediction']=skips.get('invalid_prediction',0)+1
                     continue
-                row=self._warm_prediction(c,issue,warm) if warm is not None else read_input(c,self.source_key,'prediction',self.predictor_id,issue,revision)
+                row=self._warm_prediction(c,issue,warm) if warm is not None else self._cached_input(
+                    c,'prediction',self.predictor_id,issue,revision)
                 if row is None:
                     raise RuleLabError('archive_gap','已保存的预测覆盖缺少对应内容，不能继续模拟',409)
                 if _time(row['created_at'])>_time(self.cutoff_at):continue

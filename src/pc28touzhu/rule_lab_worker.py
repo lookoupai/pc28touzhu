@@ -42,6 +42,8 @@ class RuleLabWorker:
         self._processed_total = 0
         self._last_backtest_id = 0
         self._last_capture_poll = None
+        self._experiment_config_cache = {}
+        self._experiment_runtime_cache = {}
 
     def _source(self, method, *args, **kwargs):
         key = (method, repr(args), repr(sorted(kwargs.items())))
@@ -61,6 +63,10 @@ class RuleLabWorker:
         if key not in self._cache:
             self._cache[key] = getattr(self._archives[identity], method)(*args, **kwargs)
         return self._cache[key]
+
+    def _work_item(self, batch_id):
+        return self.store.get_work_item(batch_id, config_cache=self._experiment_config_cache,
+            runtime_cache=self._experiment_runtime_cache)
 
     def _capture_inputs(self):
         """Reserve part of the existing tick for fair, bounded input capture."""
@@ -109,7 +115,7 @@ class RuleLabWorker:
 
     def _mark_error(self, batch_id, message, *, resource=False):
         try:
-            work = self.store.get_work_item(batch_id)
+            work = self._work_item(batch_id)
         except RuleLabError as exc:
             if exc.code == 'not_found':
                 return
@@ -203,7 +209,7 @@ class RuleLabWorker:
                     return
                 if draw is None or _time(draw['open_at']) > reference or _time(draw['source_created_at']) > reference:
                     return  # An unresolved earlier result blocks later ones.
-                work = self.store.get_work_item(batch_id)
+                work = self._work_item(batch_id)
                 if (continuation and work['batch']['status']!='running'
                         and (not work['batch']['cursor'].get('simulation_time')
                              or reference>_time(work['batch']['cursor']['simulation_time']))):
@@ -220,7 +226,7 @@ class RuleLabWorker:
             # Drain all due pages before allowing the next decision to advance.
 
     def _finish_backtest(self,batch_id):
-        work=self.store.get_work_item(batch_id)
+        work=self._work_item(batch_id)
         if work['batch']['status']!='running':return
         cursor=dict(work['batch']['cursor'])
         if work['batch'].get('continuation'):
@@ -232,7 +238,7 @@ class RuleLabWorker:
             cursor['replay_complete']=True
             if not self._commit(work,cursor=cursor):return
         self._settle_pending(batch_id)
-        work=self.store.get_work_item(batch_id)
+        work=self._work_item(batch_id)
         if work['batch']['status']=='running' and not self.store.get_pending_decisions(batch_id,limit=1):
             self._commit(work,progress={'status':'completed','phase':'idle','total_issues':work['batch']['processed_issues']})
 
@@ -331,7 +337,7 @@ class RuleLabWorker:
         return decisions,evidence,{}
 
     def _observe_live(self, batch_id):
-        work = self.store.get_work_item(batch_id)
+        work = self._work_item(batch_id)
         batch, cursor = work['batch'], dict(work['batch']['cursor'])
         if batch['status'] != 'running' or self.store.get_pending_decisions(batch_id, limit=1):
             return
@@ -365,7 +371,7 @@ class RuleLabWorker:
             return
         if not self._remaining():
             return
-        work = self.store.get_work_item(batch_id)
+        work = self._work_item(batch_id)
         history = self._history(batch['predictor_id'], target,batch=batch)
         features_key = (batch['predictor_id'], batch['metric'], target, self._now, uses_entry_timing(batch.get('staking_policy')))
         if features_key not in self._features:
@@ -429,7 +435,7 @@ class RuleLabWorker:
         if not self._commit(work, cursor=cursor, draws=warm['items'], predictions=predictions['items'],
                             progress={'phase': 'replaying', 'skip_counts_delta': dict(skips)}):return False
         if study:
-            return self._warm_evidence(self.store.get_work_item(batch['id']))
+            return self._warm_evidence(self._work_item(batch['id']))
         return True
 
     def _warm_evidence(self,work):
@@ -441,7 +447,7 @@ class RuleLabWorker:
         return self._commit(work,cursor=cursor)
 
     def _replay_backtest(self, batch_id):
-        work = self.store.get_work_item(batch_id)
+        work = self._work_item(batch_id)
         batch = work['batch']
         if batch['status'] != 'running':
             return
@@ -454,11 +460,11 @@ class RuleLabWorker:
         if not batch['cursor'].get('replay_max_issue'):
             if not self._start_backtest(work) or not self._remaining():
                 return
-            work = self.store.get_work_item(batch_id)
+            work = self._work_item(batch_id)
             batch = work['batch']
         if batch.get('study') and batch['cursor'].get('evidence') is None:
             if not self._warm_evidence(work):return
-            work=self.store.get_work_item(batch_id);batch=work['batch']
+            work=self._work_item(batch_id);batch=work['batch']
         cursor = dict(batch['cursor'])
         page = self._inputs(batch, 'draws_page', after_issue=cursor.get('scan_after_issue', ''),
                             before_issue=str(int(cursor['replay_max_issue']) + 1), limit=self.page_size, observed_at=self._now)
@@ -496,7 +502,7 @@ class RuleLabWorker:
             if not self._remaining():
                 all_processed = False
                 break
-            work = self.store.get_work_item(batch_id)
+            work = self._work_item(batch_id)
             if work['batch']['status'] != 'running':
                 return
             cursor = dict(work['batch']['cursor'])
@@ -524,7 +530,7 @@ class RuleLabWorker:
                 # otherwise valid entry because the prior decision is still pending.
                 if not self._remaining():
                     return
-                work=self.store.get_work_item(batch_id)
+                work=self._work_item(batch_id)
                 if work['batch']['status']!='running':return
                 cursor=dict(work['batch']['cursor'])
                 cursor.update(scan_after_issue=issue,last_issue_no=issue,simulation_time=decision_at)
@@ -573,7 +579,7 @@ class RuleLabWorker:
             if not round_mode and not continuous and self.store.get_pending_decisions(batch_id, limit=1):
                 return
         if all_processed:
-            work = self.store.get_work_item(batch_id)
+            work = self._work_item(batch_id)
             if work['batch']['status'] != 'running':
                 return
             cursor = dict(work['batch']['cursor'])
@@ -599,6 +605,8 @@ class RuleLabWorker:
         self._fixed_clock = now is not None
         self._now = _stamp(self._reference)
         self._cache, self._features, self._archives = {}, {}, {}
+        self._experiment_config_cache = {}
+        self._experiment_runtime_cache = {}
         self._result = dict(processed_issues=0, inserted_decisions=0, settled=0, skipped=0,
                             captured_periods=0, capture_pending=False, maintenance_pending=False,
                             maintenance_rows=0, freed_bytes=0, state='idle', message='', elapsed_ms=0.0)

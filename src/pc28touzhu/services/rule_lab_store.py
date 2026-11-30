@@ -77,7 +77,7 @@ class RuleLabStore:
         if getattr(self._worker_local, 'session', None) is not None:
             yield
             return
-        session = {'connection': None, 'busy': False}
+        session = {'connection': None, 'busy': False, 'continuation_warm_inputs': {}}
         self._worker_local.session = session
         try:
             yield
@@ -837,12 +837,41 @@ class RuleLabStore:
             if batch is None:raise RuleLabError('not_found','实验批次不存在',404)
             return self._work_batch(c,batch)
 
-    def get_work_item(self,batch_id):
+    def get_work_item(self,batch_id,*,config_cache=None,runtime_cache=None):
         with self._connect() as c:
             batch=c.execute('SELECT * FROM lab_batches WHERE id=?',(batch_id,)).fetchone()
             if batch is None:
                 raise RuleLabError('not_found','实验批次不存在',404)
             experiments=[]
+            if config_cache is not None:
+                rows=c.execute('''SELECT id,batch_id,name,condition_json,settlement_snapshot_json,settlement_rule_id,
+                    risk_runtime_json,staking_runtime_json FROM lab_experiments WHERE batch_id=? ORDER BY id LIMIT 100''',
+                    (batch_id,))
+                funded=bool(_load(batch['staking_policy_json']))
+                for row in rows:
+                    key=(batch_id,row['id'])
+                    signature=(row['name'],row['condition_json'],row['settlement_snapshot_json'],row['settlement_rule_id'])
+                    cached=config_cache.get(key)
+                    if cached is None or cached[0]!=signature:
+                        definition=dict(id=row['id'],batch_id=row['batch_id'],name=row['name'],
+                            condition=_load(row['condition_json']),settlement_snapshot=_load(row['settlement_snapshot_json']),
+                            settlement_rule_id=row['settlement_rule_id'])
+                        config_cache[key]=(signature,definition)
+                    experiment=dict(config_cache[key][1])
+                    runtime_signature=(row['risk_runtime_json'],row['staking_runtime_json'] if funded else None)
+                    cached_runtime=runtime_cache.get(key) if runtime_cache is not None else None
+                    if cached_runtime is None or cached_runtime[0]!=runtime_signature:
+                        risk_runtime={**empty_risk_runtime(),**_load(row['risk_runtime_json'])}
+                        staking_runtime=_load(row['staking_runtime_json']) if funded else None
+                        if runtime_cache is not None:
+                            runtime_cache[key]=(runtime_signature,risk_runtime,staking_runtime)
+                    else:
+                        risk_runtime,staking_runtime=cached_runtime[1],cached_runtime[2]
+                    experiment['risk_runtime']=risk_runtime
+                    if funded:
+                        experiment['staking_runtime']=staking_runtime
+                    experiments.append(experiment)
+                return dict(batch=self._work_batch(c,batch),experiments=experiments)
             for row in c.execute('SELECT * FROM lab_experiments WHERE batch_id=? ORDER BY id LIMIT 100',(batch_id,)):
                 experiments.append(dict(id=row['id'],batch_id=row['batch_id'],name=row['name'],condition=_load(row['condition_json']),
                     settlement_snapshot=_load(row['settlement_snapshot_json']),settlement_rule_id=row['settlement_rule_id'],stats=_load(row['stats_json']),
@@ -943,13 +972,28 @@ class RuleLabStore:
             if (decisions or draws or predictions) and not reserve_only:
                 self._require_space()
             from pc28touzhu.services.rule_lab_series import validate_step_inputs
-            continuous=validate_step_inputs(c,batch,draws,predictions,decisions,outcomes)
+            session=getattr(self._worker_local,'session',None)
+            checkpoint_cache=session['continuation_warm_inputs'] if session is not None else None
+            continuous=validate_step_inputs(c,batch,draws,predictions,decisions,outcomes,
+                checkpoint_cache=checkpoint_cache)
             if not continuous:self._cache(c,draws,predictions)
-            experiments={r['id']:dict(r) for r in c.execute('SELECT * FROM lab_experiments WHERE batch_id=?',(batch_id,))}
-            stats={eid:_load(e['stats_json']) for eid,e in experiments.items()}
-            policy=_load(batch['risk_policy_json'])
-            funding=_load(batch['staking_policy_json'])
-            funds={eid:_load(e['staking_runtime_json']) for eid,e in experiments.items()} if funding else {}
+            experiment_ids={item['experiment_id'] for item in decisions}
+            experiment_ids.update(item['experiment_id'] for item in outcomes)
+            experiments={}
+            if experiment_ids:
+                requested_ids=sorted(experiment_ids)
+                marks=','.join('?' for _ in requested_ids)
+                experiments={r['id']:dict(r) for r in c.execute(
+                    'SELECT * FROM lab_experiments WHERE batch_id=? AND id IN ('+marks+')',
+                    [batch_id]+requested_ids)}
+                missing_decisions={item['experiment_id'] for item in decisions}-experiments.keys()
+                if missing_decisions:raise ValueError('决策与实验不一致')
+                missing_outcomes={item['experiment_id'] for item in outcomes}-experiments.keys()
+                if missing_outcomes:raise ValueError('结算与实验不一致')
+            stats={eid:_load(experiments[eid]['stats_json']) for eid in experiments}
+            policy=_load(batch['risk_policy_json']) if experiment_ids else {}
+            funding=_load(batch['staking_policy_json']) if experiment_ids else {}
+            funds={eid:_load(experiments[eid]['staking_runtime_json']) for eid in experiments} if funding else {}
             from pc28touzhu.domain.rule_lab_entry import uses_entry_timing, validate_decision_timing
             timed_entry=uses_entry_timing(funding)
             if funding:

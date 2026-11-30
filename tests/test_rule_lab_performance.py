@@ -90,6 +90,32 @@ class WorkerConnectionSessionTests(unittest.TestCase):
             connection.execute("UPDATE lab_experiments SET settlement_snapshot_json='invalid-json' WHERE batch_id=?",(self.batch['id'],))
         self.assertEqual(self.store.get_work_batch(self.batch['id']),expected)
 
+    def test_worker_item_cache_reuses_configuration_and_refreshes_runtime_state(self):
+        config_cache={};runtime_cache={}
+        first=self.store.get_work_item(self.batch['id'],config_cache=config_cache,runtime_cache=runtime_cache)
+        experiment_id=first['experiments'][0]['id']
+        self.assertNotIn('stats',first['experiments'][0])
+        with self.store._connect(write=True) as connection:
+            connection.execute("UPDATE lab_experiments SET stats_json='invalid-json',risk_runtime_json=? WHERE id=?",
+                               ('{"cache_probe":7}',experiment_id))
+        current=self.store.get_work_item(self.batch['id'],config_cache=config_cache,runtime_cache=runtime_cache)
+        self.assertEqual(current['experiments'][0]['risk_runtime']['cache_probe'],7)
+        self.assertEqual(current['experiments'][0]['condition'],first['experiments'][0]['condition'])
+        with self.store._connect(write=True) as connection:
+            connection.execute("UPDATE lab_experiments SET name='updated configuration' WHERE id=?",(experiment_id,))
+        updated=self.store.get_work_item(self.batch['id'],config_cache=config_cache,runtime_cache=runtime_cache)
+        self.assertEqual(updated['experiments'][0]['name'],'updated configuration')
+
+    def test_progress_only_commit_does_not_decode_experiment_runtime(self):
+        work=self.store.get_work_item(self.batch['id'])
+        with self.store._connect(write=True) as connection:
+            connection.execute("UPDATE lab_experiments SET stats_json='invalid-json',risk_runtime_json='invalid-json' WHERE batch_id=?",
+                               (self.batch['id'],))
+        result=self.store.commit_step(self.batch['id'],work['batch']['revision'],cursor=work['batch']['cursor'],
+            now=NOW,progress={'processed_issues_delta':1})
+        self.assertTrue(result['committed'])
+        self.assertEqual(self.store.get_batch(1,self.batch['id'])['processed_issues'],1)
+
 
 class WorkerMaintenanceIntegrationTests(unittest.TestCase):
     def setUp(self):

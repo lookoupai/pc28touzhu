@@ -755,7 +755,7 @@ def complete_segment(store,batch_id,expected_revision,*,cursor,now):
         return dict(committed=True,segment=_segment_json(c.execute('SELECT * FROM lab_segments WHERE id=?',(segment['id'],)).fetchone()))
 
 
-def validate_step_inputs(c,batch,draws,predictions,decisions,outcomes):
+def validate_step_inputs(c,batch,draws,predictions,decisions,outcomes,*,checkpoint_cache=None):
     """Continuous commits must use their frozen manifest, independent of ordinary caches."""
     from pc28touzhu.services.rule_lab_archive import read_input
     context=work_context(c,batch)
@@ -764,26 +764,40 @@ def validate_step_inputs(c,batch,draws,predictions,decisions,outcomes):
         raise RuleLabError('segment_inactive','基线快照不能继续记账，请先追加新段',409)
     stream=c.execute('SELECT * FROM lab_capture_streams WHERE id=?',(context['stream_id'],)).fetchone()
     segment=c.execute('SELECT * FROM lab_segments WHERE id=?',(context['segment_id'],)).fetchone()
-    checkpoint=c.execute('SELECT payload FROM lab_checkpoints WHERE segment_id=? AND batch_id=?',(segment['predecessor_id'],batch['id'])).fetchone()
-    warm=_unpack(checkpoint[0]).get('warm_inputs',{}) if checkpoint else {}
+    checkpoint_key=(segment['predecessor_id'],batch['id'])
+    if checkpoint_cache is not None and checkpoint_key in checkpoint_cache:
+        warm=checkpoint_cache[checkpoint_key]
+    else:
+        checkpoint=c.execute('SELECT payload FROM lab_checkpoints WHERE segment_id=? AND batch_id=?',checkpoint_key).fetchone()
+        warm=_unpack(checkpoint[0]).get('warm_inputs',{}) if checkpoint else {}
+        if checkpoint_cache is not None:checkpoint_cache[checkpoint_key]=warm
+    staking_policy=_load(batch['staking_policy_json'])
+    timed_entry=uses_entry_timing(staking_policy)
+    saved_inputs={}
     def saved(kind,issue):
-        if str(issue) in warm:return warm[str(issue)].get(kind)
-        return read_input(c,stream['source_key'],kind,0 if kind=='draw' else batch['predictor_id'],issue,context['archive_revision'])
+        key=(kind,int(issue))
+        if key not in saved_inputs:
+            if str(issue) in warm:
+                saved_inputs[key]=warm[str(issue)].get(kind)
+            else:
+                saved_inputs[key]=read_input(c,stream['source_key'],kind,
+                    0 if kind=='draw' else batch['predictor_id'],issue,context['archive_revision'])
+        return saved_inputs[key]
     for kind,items in (('draw',draws),('prediction',predictions)):
         for item in items:
             value=saved(kind,int(item['issue_no']))
             if value is None or value.get('input_hash')!=item.get('input_hash'):
                 raise RuleLabError('archive_conflict','输入与当前段冻结版本不一致',409)
-            if uses_entry_timing(_load(batch['staking_policy_json'])) and kind=='prediction' and any(value.get(key)!=item.get(key) for key in ('external_fetched_at','timing_invalid','timing_conflict')):
+            if timed_entry and kind=='prediction' and any(value.get(key)!=item.get(key) for key in ('external_fetched_at','timing_invalid','timing_conflict')):
                 raise RuleLabError('archive_conflict','信号时间与当前段冻结输入不一致',409)
     for decision in decisions:
         issue=int(decision['issue_no']);prediction=saved('prediction',issue)
         value=prediction.get(batch['metric']) if prediction else None
-        if uses_entry_timing(_load(batch['staking_policy_json'])):
+        if timed_entry:
             validate_decision_timing(decision,prediction)
         if batch['metric']=='kill_group' and prediction:
             from pc28touzhu.domain.rule_lab_group import selected_value,source_value,validate_decision_input
-            value=selected_value(prediction,_load(batch['staking_policy_json'])['selection'])
+            value=selected_value(prediction,staking_policy['selection'])
             if value is None and decision.get('entry_event',{}).get('reason')=='selection_filtered':
                 value=source_value(prediction)
             validate_decision_input(decision,prediction)
