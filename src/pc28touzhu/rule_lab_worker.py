@@ -44,6 +44,7 @@ class RuleLabWorker:
         self._last_capture_poll = None
         self._experiment_config_cache = {}
         self._experiment_runtime_cache = {}
+        self._history_windows = {}
 
     def _source(self, method, *args, **kwargs):
         key = (method, repr(args), repr(sorted(kwargs.items())))
@@ -140,21 +141,62 @@ class RuleLabWorker:
 
     def _history(self, predictor_id, target, study=None, *, batch=None):
         timing={'include_timing':True} if batch and uses_entry_timing(batch.get('staking_policy')) else {}
-        rows = (self._inputs(batch, 'get_history', predictor_id, before_issue=target,**timing)
-                if batch and batch.get('continuation') else self.store.get_history(predictor_id, before_issue=target,**timing))
-        if study:
-            cutoff=_time(study['cutoff_at'])
-            rows=[r for r in rows if _time(r['draw_available_at'])<=cutoff and int(r['issue_no'])<=int(study['cutoff_issue'])]
-            for row in rows:
-                if row.get('prediction_created_at') and _time(row['prediction_created_at'])>cutoff:
-                    row.update(prediction_created_at=None,prediction_settled_at=None,prediction_values={})
-                elif row.get('prediction_settled_at') and _time(row['prediction_settled_at'])>cutoff:row['prediction_settled_at']=None
+        context=batch.get('continuation') or {} if batch else {}
+        cache_key=(predictor_id,batch.get('id') if batch else None,context.get('segment_id'),
+            context.get('archive_revision'),context.get('baseline_archive_revision'),
+            study.get('cutoff_issue') if study else None,study.get('cutoff_at') if study else None,
+            bool(timing))
+        before_issue=int(target)
+        cache_enabled=bool(context)
+        cached=self._history_windows.get(cache_key) if cache_enabled else None
+        if cached and cached['before_issue']==before_issue:
+            rows=[dict(row) for row in cached['rows']]
+        else:
+            rows = (self._inputs(batch, 'get_history', predictor_id, before_issue=target,**timing)
+                    if batch and batch.get('continuation') else self.store.get_history(predictor_id, before_issue=target,**timing))
+            if study:
+                cutoff=_time(study['cutoff_at'])
+                rows=[r for r in rows if _time(r['draw_available_at'])<=cutoff and int(r['issue_no'])<=int(study['cutoff_issue'])]
+                for row in rows:
+                    if row.get('prediction_created_at') and _time(row['prediction_created_at'])>cutoff:
+                        row.update(prediction_created_at=None,prediction_settled_at=None,prediction_values={})
+                    elif row.get('prediction_settled_at') and _time(row['prediction_settled_at'])>cutoff:
+                        row['prediction_settled_at']=None
+            if cache_enabled:self._history_windows[cache_key]=dict(before_issue=before_issue,rows=[dict(row) for row in rows])
         if rows and int(rows[-1]['issue_no']) < int(target) - 1:
             # A missing immediate predecessor must break streaks rather than make an older run look current.
             rows.append(dict(issue_no=str(int(target) - 1), open_at=None, draw_available_at=None,
                              triplet=None, prediction_values={}, prediction_created_at=None,
                              prediction_settled_at=None, conflict=False))
         return rows[-100:]
+
+    def _advance_history(self,batch,study,draw,prediction):
+        predictor_id=batch['predictor_id'];issue=int(draw['issue_no'])
+        context=batch.get('continuation') or {}
+        if not context:return
+        include_timing=uses_entry_timing(batch.get('staking_policy'))
+        key=(predictor_id,batch['id'],context.get('segment_id'),context.get('archive_revision'),
+            context.get('baseline_archive_revision'),study.get('cutoff_issue') if study else None,
+            study.get('cutoff_at') if study else None,bool(include_timing))
+        cached=self._history_windows.get(key)
+        if not cached or cached['before_issue']!=issue:
+            return
+        if study and (issue>int(study['cutoff_issue']) or
+                _time(draw['source_created_at'])>_time(study['cutoff_at'])):
+            self._history_windows[key]=dict(before_issue=issue+1,rows=cached['rows'])
+            return
+        prediction=prediction or {}
+        row=dict(issue_no=str(issue),open_at=draw['open_at'],draw_available_at=draw['source_created_at'],
+            triplet=draw['triplet'],prediction_created_at=prediction.get('created_at'),
+            prediction_settled_at=prediction.get('settled_at'),
+            prediction_values={key:prediction.get(key) for key in ('big_small','odd_even','combo')},
+            draw_conflict=bool(draw.get('conflict')),prediction_conflict=bool(prediction.get('conflict')),
+            conflict=bool(draw.get('conflict') or prediction.get('conflict')))
+        if include_timing:
+            row.update(prediction_external_fetched_at=prediction.get('external_fetched_at'),
+                prediction_timing_conflict=bool(prediction.get('timing_invalid') or prediction.get('timing_conflict')))
+        rows=[*cached['rows'],row][-100:]
+        self._history_windows[key]=dict(before_issue=issue+1,rows=rows)
 
     def _outcome(self, experiment, decision, draw):
         if _time(decision['decided_at']) > _time(draw['open_at']) - timedelta(seconds=40):
@@ -526,9 +568,11 @@ class RuleLabWorker:
                 # Historical upper bound only includes actually available results.
                 return
             issue = draw['issue_no']
+            prediction = prediction_map.get(issue)
             cursor.update(scan_after_issue=issue, last_issue_no=issue)
             if study and _time(draw['source_created_at'])>_time(study['cutoff_at']):
-                self._commit(work,cursor=cursor,progress={'skip_counts_delta':{'after_study_cutoff':1}})
+                if not self._commit(work,cursor=cursor,progress={'skip_counts_delta':{'after_study_cutoff':1}}):return
+                self._advance_history(batch,study,draw,prediction)
                 continue
             decision_at = _stamp(_time(draw['open_at']) - timedelta(seconds=40))
             round_mode=batch.get('risk_policy',{}).get('mode')=='round'
@@ -546,13 +590,13 @@ class RuleLabWorker:
                 if work['batch']['status']!='running':return
                 cursor=dict(work['batch']['cursor'])
                 cursor.update(scan_after_issue=issue,last_issue_no=issue,simulation_time=decision_at)
-            prediction = prediction_map.get(issue)
             decisions, outcomes, skips = [], [], {};features=None
             previous_issue = work['batch']['cursor'].get('last_issue_no')
             if previous_issue and int(issue) > int(previous_issue) + 1:
                 skips['draw_gap'] = int(issue) - int(previous_issue) - 1
             if local_date < batch['start_date']:
-                self._commit(work, cursor=cursor)
+                if not self._commit(work, cursor=cursor):return
+                self._advance_history(batch,study,draw,prediction)
                 continue
             source_metric='combo' if batch['metric']=='kill_group' else batch['metric']
             if not prediction or not prediction.get(source_metric):
@@ -588,6 +632,7 @@ class RuleLabWorker:
             if not self._commit(work, cursor=cursor, decisions=decisions, outcomes=outcomes,
                                 progress={'processed_issues_delta': 1, 'skip_counts_delta': skips, 'phase': 'replaying'}):
                 return
+            self._advance_history(batch,study,draw,prediction)
             if not round_mode and not continuous and self.store.get_pending_decisions(batch_id, limit=1):
                 return
         if all_processed:
@@ -619,6 +664,7 @@ class RuleLabWorker:
         self._cache, self._features, self._archives = {}, {}, {}
         self._experiment_config_cache = {}
         self._experiment_runtime_cache = {}
+        self._history_windows = {}
         self._result = dict(processed_issues=0, inserted_decisions=0, settled=0, skipped=0,
                             captured_periods=0, capture_pending=False, maintenance_pending=False,
                             maintenance_rows=0, freed_bytes=0, state='idle', message='', elapsed_ms=0.0)

@@ -213,6 +213,26 @@ class ContinuousWorkerTests(unittest.TestCase):
         self.assertTrue(any(row['issue_no'] == '1105' for row in state['settled_trace']))
         self.assertEqual(store.get_batch(1, batch_id)['status'], 'completed')
 
+    def test_rolling_archive_history_window_matches_fresh_archive_history(self):
+        store,batch_id=self.make_baseline('history-window')
+        self.enable(store,batch_id)
+        self.capture(store,batch_id)
+        self.append(store,batch_id,'2026-12-01','append-history-window')
+        self.finish_append(store,batch_id,'1106')
+        worker=RuleLabWorker(store,self.source)
+        worker._cache={};worker._archives={};worker._history_windows={}
+        batch=store.get_work_item(batch_id)['batch']
+        earlier=worker._history(batch['predictor_id'],'1104',batch=batch)
+        archive=store.archive_source(batch_id)
+        draw=archive.get_draw_by_issue('1104',observed_at=self.clock())
+        prediction=archive.get_predictions(batch['predictor_id'],['1104'],observed_at=self.clock())['items'][0]
+        worker._advance_history(batch,None,draw,prediction)
+        cached=worker._history(batch['predictor_id'],'1105',batch=batch)
+        worker._history_windows.clear()
+        fresh=worker._history(batch['predictor_id'],'1105',batch=batch)
+        self.assertTrue(earlier)
+        self.assertEqual(cached,fresh)
+
     def test_a_revoked_source_does_not_stop_another_capture_stream(self):
         self.fixture.execute("INSERT INTO predictors VALUES(2,'第二来源','pc28',1,1,'records','fixture')")
         self.fixture.execute('''INSERT INTO predictions(predictor_id,lottery_type,issue_no,
