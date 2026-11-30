@@ -686,19 +686,35 @@ def _save_months(store,c,series,batch,now):
     internal=store._internal_batch(batch);internal['continuation']=_summary(c,series)
     internal['end_date']=internal['continuation']['effective_end_date']
     context=work_context(c,batch)
-    for experiment in c.execute('SELECT * FROM lab_experiments WHERE batch_id=?',(batch['id'],)).fetchall():
+    experiments=c.execute('SELECT * FROM lab_experiments WHERE batch_id=? ORDER BY id',(batch['id'],)).fetchall()
+    experiment_ids=[experiment['id'] for experiment in experiments]
+    marks=','.join('?' for _ in experiment_ids)
+    pending_by_experiment={}
+    pending_rows=c.execute('''SELECT experiment_id,substr(COALESCE(risk_date,date(datetime(decided_at,'+8 hours'))),1,7) AS month,
+        COUNT(*) AS n,MIN(decided_at) AS first_decided_at FROM lab_decisions
+        WHERE status='pending' AND experiment_id IN ('''+marks+') GROUP BY experiment_id,month',experiment_ids)
+    for row in pending_rows:
+        values=pending_by_experiment.setdefault(row['experiment_id'],dict(months={},first_decided_at=None))
+        values['months'][row['month']]=row['n']
+        first= row['first_decided_at']
+        if first and (values['first_decided_at'] is None or first<values['first_decided_at']):
+            values['first_decided_at']=first
+    snapshots={}
+    for row in c.execute('''SELECT * FROM lab_monthly_snapshots WHERE series_id=? AND batch_id=?
+        ORDER BY experiment_id,month,revision DESC''',(series['id'],batch['id'])):
+        snapshots.setdefault((row['experiment_id'],row['month']),row)
+    for experiment in experiments:
         days=[dict(r) for r in c.execute('SELECT * FROM lab_daily WHERE experiment_id=? ORDER BY stat_date LIMIT 3720',(experiment['id'],))]
-        pending=c.execute("SELECT MIN(decided_at) FROM lab_decisions WHERE experiment_id=? AND status='pending'",(experiment['id'],)).fetchone()[0]
-        internal['continuation']['pending_counts']={r['month']:r['n'] for r in c.execute('''SELECT
-            substr(COALESCE(risk_date,date(datetime(decided_at,'+8 hours'))),1,7) AS month,COUNT(*) AS n
-            FROM lab_decisions WHERE experiment_id=? AND status='pending' GROUP BY month''',(experiment['id'],))}
+        pending_state=pending_by_experiment.get(experiment['id'],dict(months={},first_decided_at=None))
+        pending=pending_state['first_decided_at']
+        internal['continuation']['pending_counts']=pending_state['months']
         observed=internal['cursor'].get('simulation_time')
         if observed:observed=_stamp(_time(observed)+timedelta(seconds=40))
         report=monthly_report(internal,_load(experiment['stats_json']),days,now=now,observed_at=observed,cutoff_at=context['cutoff_at'] if context else now,
             first_observed_at=internal['start_date']+'T00:00:00+08:00',pending_since=pending)
         for month in report['rows']:
             if month['month']>=_time(now).astimezone(SHANGHAI).strftime('%Y-%m') or not month.get('time_complete',month['complete_month']):continue
-            old=c.execute('SELECT * FROM lab_monthly_snapshots WHERE series_id=? AND experiment_id=? AND month=? ORDER BY revision DESC LIMIT 1',(series['id'],experiment['id'],month['month'])).fetchone()
+            old=snapshots.get((experiment['id'],month['month']))
             # These labels describe the current whole series. Later-month gaps or
             # an in-progress comparison must not rewrite a closed month's facts.
             if old:
@@ -712,8 +728,10 @@ def _save_months(store,c,series,batch,now):
             c.execute('''INSERT INTO lab_monthly_snapshots(series_id,batch_id,experiment_id,month,revision,payload_json,reason,created_at)
                 VALUES(?,?,?,?,?,?,?,?)''',(series['id'],batch['id'],experiment['id'],month['month'],revision,
                 payload,'late_settlement' if old else 'period_closed',now))
-            c.execute('DELETE FROM lab_monthly_snapshots WHERE series_id=? AND experiment_id=? AND month=? AND revision<?',
-                (series['id'],experiment['id'],month['month'],revision))
+            if old:
+                c.execute('DELETE FROM lab_monthly_snapshots WHERE series_id=? AND experiment_id=? AND month=? AND revision<?',
+                    (series['id'],experiment['id'],month['month'],revision))
+            snapshots[(experiment['id'],month['month'])]=dict(month=month['month'],revision=revision,payload_json=payload)
 
 
 def complete_segment(store,batch_id,expected_revision,*,cursor,now):
