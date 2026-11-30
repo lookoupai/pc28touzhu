@@ -132,6 +132,8 @@ def _normalize_raw_item(repository: Any, raw_item_id: int) -> Dict[str, Any]:
     raw_item = repository.get_raw_item(raw_item_id)
     if not raw_item:
         raise ValueError("raw_item 不存在")
+    if str(raw_item.get("parse_status") or "") == "quarantined":
+        return {"raw_item": raw_item, "created_count": 0, "items": [], "skipped_reason": "quarantined"}
 
     existing_items = repository.list_signals_by_raw_item(int(raw_item_id))
     if str(raw_item.get("parse_status") or "") == "parsed" and existing_items:

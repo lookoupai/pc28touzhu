@@ -28,6 +28,10 @@ from pc28touzhu.domain.subscription_strategy import (
 from pc28touzhu.executor.profit_reporting import ensure_profit_reporting
 from pc28touzhu.domain.betting_protocol import normalize_protocol, parse_acceptance
 from pc28touzhu.domain.win_streak_roll import CYCLE_DAY_STOP_REASONS
+from pc28touzhu.domain.pc28_execution_issue import (
+    execution_issue_window, guarded_source, trusted_issue_enabled,
+)
+from pc28touzhu.services.pc28_draw_service import get_pc28_draw_clock
 
 
 SHANGHAI_TZ = timezone(timedelta(hours=8))
@@ -11369,15 +11373,70 @@ class DatabaseRepository:
     # ====== Executor-facing APIs ======
 
     def validate_execution_claim(self, job_id, executor_id, token):
+        strict_pc28 = trusted_issue_enabled()
+        draw_clock = None
+        if strict_pc28:
+            try:
+                draw_clock = get_pc28_draw_clock()
+            except Exception:
+                draw_clock = None
         with self._connect() as conn:
-            row=conn.execute('SELECT * FROM execution_jobs WHERE id=?',(int(job_id),)).fetchone()
-            if not row or not token or row['claim_token']!=token or row['claim_executor']!=executor_id:
-                return {'allowed':False,'reason':'claim_mismatch'}
-            members=self._delivery_job_ids(conn,int(job_id))
+            row = conn.execute(
+                """SELECT j.*, s.source_id AS signal_source_id, s.issue_no AS signal_issue_no,
+                          s.lottery_type AS signal_lottery_type, src.source_type AS signal_source_type
+                   FROM execution_jobs j
+                   JOIN normalized_signals s ON s.id=j.signal_id
+                   JOIN signal_sources src ON src.id=s.source_id
+                   WHERE j.id=?""",
+                (int(job_id),),
+            ).fetchone()
+            if not row or not token or row['claim_token'] != token or row['claim_executor'] != executor_id:
+                return {'allowed': False, 'reason': 'claim_mismatch'}
             now = datetime.now(timezone.utc)
-            valid=(row['status']=='sending' and row['claim_until'] and _parse_iso8601(row['claim_until'])>now
-                   and _parse_iso8601(row['expire_at'])>now and self._delivery_still_allowed(conn,members,allow_unattempted_placed=True))
-            return {'allowed':bool(valid),'reason':'ok' if valid else 'job_no_longer_executable'}
+            valid = (
+                row['status'] == 'sending' and row['claim_until']
+                and _parse_iso8601(row['claim_until']) > now
+                and _parse_iso8601(row['expire_at']) > now
+                and self._delivery_still_allowed(
+                    conn, self._delivery_job_ids(conn, int(job_id)), allow_unattempted_placed=True,
+                )
+            )
+            if valid and strict_pc28 and guarded_source(
+                {'source_type': row['signal_source_type']}, str(row['signal_lottery_type'] or ''),
+            ):
+                verdict = execution_issue_window(
+                    issue_no=row['signal_issue_no'], draw_clock=draw_clock, now=now, strict=True,
+                )
+                if not verdict.get('allowed'):
+                    reason = str(verdict.get('reason') or 'issue_not_current')
+                    members = self._delivery_job_ids(conn, int(job_id))
+                    if reason == 'trusted_draw_unavailable':
+                        conn.executemany(
+                            "UPDATE execution_jobs SET status='pending', claim_token=NULL, claim_until=NULL, "
+                            "claim_executor=NULL, error_message='等待可信 PC28 开奖时钟', updated_at=? "
+                            "WHERE id=? AND status='sending'",
+                            [(_format_iso8601(now), member) for member in members],
+                        )
+                    else:
+                        conn.executemany(
+                            "UPDATE execution_jobs SET status='expired', retry_eligible=0, claim_token=NULL, "
+                            "claim_until=NULL, claim_executor=NULL, error_message='PC28 目标期已不再是当前可执行期', "
+                            "updated_at=? WHERE id=? AND status IN ('sending','pending','failed')",
+                            [(_format_iso8601(now), member) for member in members],
+                        )
+                        event_ids = conn.execute(
+                            f"SELECT DISTINCT progression_event_id FROM execution_jobs "
+                            f"WHERE id IN ({','.join('?' for _ in members)}) AND progression_event_id IS NOT NULL",
+                            members,
+                        ).fetchall() if members else []
+                        for event in event_ids:
+                            self._sync_progression_event_delivery_status(
+                                conn, progression_event_id=int(event['progression_event_id']),
+                                now=_format_iso8601(now), void_reason='pc28_issue_no_longer_current',
+                            )
+                    return {'allowed': False, 'reason': reason, 'issue_window': verdict}
+            return {'allowed': bool(valid), 'reason': 'ok' if valid else 'job_no_longer_executable'}
+
 
     def claim_ready_jobs(self, executor_id, limit=10):
         instance = self._fetch_one('SELECT capabilities FROM executor_instances WHERE executor_id=?',(executor_id,))
@@ -11419,6 +11478,13 @@ class DatabaseRepository:
         return claimed
 
     def pull_ready_jobs(self, executor_id: str, limit: int = 10) -> list[Dict[str, Any]]:
+        strict_pc28 = trusted_issue_enabled()
+        draw_clock = None
+        if strict_pc28:
+            try:
+                draw_clock = get_pc28_draw_clock()
+            except Exception:
+                draw_clock = None
         self.expire_due_jobs()
         now = _utc_now_iso()
         limit = max(1, min(int(limit or 10), 100))
@@ -11426,6 +11492,8 @@ class DatabaseRepository:
             SELECT
                 j.id AS job_id,
                 s.id AS signal_id,
+                s.source_id,
+                src.source_type,
                 s.lottery_type,
                 s.issue_no,
                 s.bet_type,
@@ -11447,6 +11515,7 @@ class DatabaseRepository:
                 a.session_path AS telegram_account_session_path
             FROM execution_jobs j
             JOIN normalized_signals s ON s.id = j.signal_id
+            JOIN signal_sources src ON src.id = s.source_id
             JOIN delivery_targets t ON t.id = j.delivery_target_id
             LEFT JOIN telegram_accounts a ON a.id = j.telegram_account_id
             LEFT JOIN execution_jobs companion ON companion.send_with_job_id = j.id
@@ -11465,6 +11534,24 @@ class DatabaseRepository:
             rows = conn.execute(query, (now, now, now, now, limit)).fetchall()
             items: list[Dict[str, Any]] = []
             for row in rows:
+                if strict_pc28 and guarded_source(
+                    {"source_type": row["source_type"]}, str(row["lottery_type"] or "")
+                ):
+                    verdict = execution_issue_window(
+                        issue_no=row["issue_no"], draw_clock=draw_clock, strict=True,
+                    )
+                    if not verdict.get("allowed"):
+                        # Never send a stale/mismatched simulator task. Keep it retryable
+                        # only when the independent clock is temporarily unavailable.
+                        if verdict.get("reason") != "trusted_draw_unavailable":
+                            members = self._delivery_job_ids(conn, int(row["job_id"]))
+                            conn.executemany(
+                                "UPDATE execution_jobs SET status='expired', "
+                                "error_message='PC28 目标期已不再是当前可执行期', updated_at=? "
+                                "WHERE id=? AND status='pending'",
+                                [(now, member) for member in members],
+                            )
+                        continue
                 stake_plan = _safe_json_loads(row["stake_plan_json"])
                 if row["companion_stake_plan_json"]:
                     companion_stake = _safe_json_loads(row["companion_stake_plan_json"])

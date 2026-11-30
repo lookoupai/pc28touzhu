@@ -137,3 +137,6 @@ sudo visudo -cf /etc/sudoers.d/pc28-rule-lab-resource
 `systemctl set-property`实时生效且默认持久化到systemd控制drop-in，不需要重启worker。基准unit继续CPUQuota20%；加速100%是1核上限。切换后核对MainPID不变、CPUQuotaPerSecUSec（200ms或1s）与`cpu.max`（quota/period为0.2或1），MemoryMax、禁swap及安全属性不变。空闲时仍保持低实际CPU使用。默认发布验证后回到省资源。
 
 卸载控制时先用helper切回economy，再删除此sudoers文件和helper。持久化CPU限额在`/etc/systemd/system.control/pc28touzhu-rule-lab.service.d/`，不要用`systemctl revert`清除其他管理员配置。
+
+
+PC28 Simulator trusted draw enforcement rollout and recovery are documented in docs/PC28_TRUSTED_DRAW_ENFORCEMENT.md. Keep PC28_TRUSTED_SIMULATOR_EXECUTION unset/false until the paired trusted draw head and the bad Simulator issue quarantine have been verified. During staged rollout, set it in the shared .env and restart all SQLite writer services together; the sender remains paused until the first current-issue end-to-end check passes.

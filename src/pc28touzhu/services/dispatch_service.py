@@ -9,7 +9,9 @@ from pc28touzhu.domain.auto_trigger_cycle import auto_roll_policy
 from pc28touzhu.domain.pc28_play_filter import PLAY_FILTER_KEYS_BY_METRIC, strategy_matches_signal
 from pc28touzhu.domain.pc28_group_play import group_selection_for_signal, group_stake_legs
 from pc28touzhu.domain.roll_play import SINGLE_PLAY
-from pc28touzhu.domain.pc28_issue_window import evaluate_pc28_issue_dispatch_window
+from pc28touzhu.domain.pc28_execution_issue import (
+    execution_issue_window, guarded_source, trusted_issue_enabled,
+)
 from pc28touzhu.domain.settlement_rules import build_settlement_snapshot
 from pc28touzhu.domain.win_streak_roll import (
     MODE_WIN_STREAK_ROLL,
@@ -1148,12 +1150,16 @@ def _dispatch_signal(
     if not signal:
         raise ValueError("signal 不存在")
 
-    # 封盘闸：目标期已开奖或余量不足时整单不派，避免被投注群顺延记账到下一期。
-    # draw_clock 由调用方注入，未注入即不启用。
-    issue_window = evaluate_pc28_issue_dispatch_window(
-        issue_no=signal.get("issue_no"),
-        draw_clock=draw_clock,
-        now=_utc_now(),
+    # Quarantine is permanent: no enqueue, recovery, or temporary blocked marker.
+    if signal.get("status") == "quarantined":
+        return {"signal_id": int(signal["id"]), "candidate_count": 0, "created_count": 0,
+                "existing_count": 0, "skipped_count": 1, "jobs": [], "blocked": True,
+                "block_reason": "signal_quarantined"}
+    strict = trusted_issue_enabled() and guarded_source(
+        repository.get_source(int(signal["source_id"])), str(signal.get("lottery_type") or "")
+    )
+    issue_window = execution_issue_window(
+        issue_no=signal.get("issue_no"), draw_clock=draw_clock, now=_utc_now(), strict=strict,
     )
     if issue_window.get('allowed') and issue_window.get('send_before'):
         if (_parse_iso_z(issue_window['send_before'])-_utc_now()).total_seconds()<10:
@@ -1161,7 +1167,8 @@ def _dispatch_signal(
     if not issue_window["allowed"] or (retry_active_routes_only and issue_window["reason"] != "ok"):
         # 拦截落标记供重试扫描补派（典型场景：开奖接口 countdown 字段在开奖后短暂未跳新值，
         # 余量被低估）；verdict 快照一并落库留作核查凭据
-        if not retry_active_routes_only and hasattr(repository, "mark_signal_dispatch_blocked"):
+        if (not retry_active_routes_only and hasattr(repository, "mark_signal_dispatch_blocked")
+                and issue_window.get("reason") != "issue_not_current"):
             repository.mark_signal_dispatch_blocked(
                 int(signal["id"]),
                 reason=str(issue_window.get("reason") or ""),

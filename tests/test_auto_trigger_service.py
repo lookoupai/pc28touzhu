@@ -5,6 +5,8 @@ import json
 import sqlite3
 import tempfile
 import unittest
+import importlib.util
+from pathlib import Path
 from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 
@@ -20,6 +22,7 @@ from pc28touzhu.services.auto_trigger_service import (
     stop_auto_trigger_rule_current_run,
     update_auto_trigger_rule,
     update_auto_trigger_rule_status,
+    _pick_signal_for_subscription_on_rule,
 )
 
 
@@ -228,6 +231,168 @@ class AutoTriggerServiceTests(unittest.TestCase):
         self.assertEqual(duplicate["rules"][0]["summary"]["triggered_count"], 0)
         duplicate_event = self.repo.list_auto_trigger_events(user_id=self.user_id, limit=1)[0]
         self.assertEqual(duplicate_event["reason"], "schedule_day_already_started")
+
+    def test_trusted_simulator_rule_picker_selects_clock_issue_not_numeric_maximum(self):
+        stale = self.repo.create_signal_record(
+            source_id=self.source["id"], lottery_type="pc28", issue_no="9000100",
+            bet_type="big_small", bet_value="小",
+            normalized_payload={"message_text": "小10"},
+            published_at="2026-09-04T10:00:00Z",
+        )
+        future = self.repo.create_signal_record(
+            source_id=self.source["id"], lottery_type="pc28", issue_no="3477885",
+            bet_type="big_small", bet_value="大",
+            normalized_payload={"message_text": "大10"},
+            published_at="2026-09-04T10:00:10Z",
+        )
+        clock = {
+            "latest_issue_no": "3477884", "latest_open_time": "2026-09-04T10:00:30Z",
+            "stale": False, "verified_pc28": True,
+        }
+        with patch.dict(os.environ, {"PC28_TRUSTED_SIMULATOR_EXECUTION": "1"}):
+            selected = _pick_signal_for_subscription_on_rule(
+                self.repo, subscription=self.subscription, rule={}, bet_types=["big_small"],
+                draw_clock=clock, now=datetime(2026, 9, 4, 10, 1, 0, tzinfo=timezone.utc),
+            )
+        self.assertEqual(stale["issue_no"], "9000100")
+        self.assertEqual(future["issue_no"], "3477885")
+        self.assertEqual(selected["issue_no"], "3477885")
+
+    def test_untrusted_simulator_signal_does_not_enter_retry_queue(self):
+        stale = self.repo.create_signal_record(
+            source_id=self.source["id"], lottery_type="pc28", issue_no="9000100",
+            bet_type="big_small", bet_value="小", normalized_payload={"message_text": "小10"},
+        )
+        clock = {
+            "latest_issue_no": "3477884", "latest_open_time": "2026-09-04T10:00:30Z",
+            "stale": False, "verified_pc28": True,
+        }
+        with (
+            patch.dict(os.environ, {"PC28_TRUSTED_SIMULATOR_EXECUTION": "1"}),
+            patch("pc28touzhu.services.dispatch_service._utc_now", return_value=datetime(2026, 9, 4, 10, 1, 0, tzinfo=timezone.utc)),
+        ):
+            result = dispatch_signal(self.repo, stale["id"], draw_clock=clock)
+        self.assertTrue(result["blocked"])
+        self.assertEqual(result["block_reason"], "issue_not_current")
+        persisted = self.repo.get_signal(stale["id"])
+        self.assertIsNone(persisted.get("dispatch_blocked_at"))
+
+    def test_executor_pull_expires_preexisting_wrong_issue_task(self):
+        from pc28touzhu.executor import db_repository
+
+        current_job = dispatch_signal(self.repo, self.signal["id"])["jobs"][0]
+        stale = self.repo.create_signal_record(
+            source_id=self.source["id"], lottery_type="pc28", issue_no="9000100",
+            bet_type="big_small", bet_value="小", normalized_payload={"message_text": "小10"},
+        )
+        with self.repo._connect() as conn:
+            conn.execute(
+                "UPDATE execution_jobs SET signal_id=? WHERE id=?",
+                (int(stale["id"]), int(current_job["id"])),
+            )
+        now = datetime.now(timezone.utc)
+        clock = {
+            "latest_issue_no": "20260418000",
+            "latest_open_time": (now - timedelta(seconds=30)).isoformat(),
+            "stale": False, "verified_pc28": True,
+        }
+        with (
+            patch.dict(os.environ, {"PC28_TRUSTED_SIMULATOR_EXECUTION": "1"}),
+            patch.object(db_repository, "get_pc28_draw_clock", return_value=clock),
+        ):
+            ready = self.repo.pull_ready_jobs("test-executor")
+        self.assertEqual(ready, [])
+        self.assertEqual(self.repo.get_execution_job(int(current_job["id"]))["status"], "expired")
+
+    def test_quarantine_requires_preview_then_preserves_and_disables_raw_signal(self):
+        script = Path(__file__).resolve().parents[1] / "scripts" / "maintenance" / "quarantine_pc28_execution_signals.py"
+        spec = importlib.util.spec_from_file_location("quarantine_pc28_execution_signals", script)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        raw = self.repo.create_raw_item_record(
+            source_id=self.source["id"], issue_no="9000100", parse_status="parsed",
+            raw_payload={"issue_no": "9000100", "bet_type": "big_small", "bet_value": "小"},
+        )
+        signal = self.repo.create_signal_record(
+            source_id=self.source["id"], source_raw_item_id=raw["id"], lottery_type="pc28",
+            issue_no="9000100", bet_type="big_small", bet_value="小",
+            normalized_payload={"message_text": "小10"},
+        )
+        preview = module.plan_quarantine(self.db_path, issue="9000100")
+        self.assertFalse(preview["apply"])
+        self.assertEqual(preview["signal_ids"], [signal["id"]])
+        applied = module.apply_quarantine(self.db_path, issue="9000100")
+        self.assertEqual(applied["quarantined_signal_ids"], [signal["id"]])
+        self.assertEqual(self.repo.get_signal(signal["id"])["status"], "quarantined")
+        self.assertEqual(self.repo.get_raw_item(raw["id"])["parse_status"], "quarantined")
+        latest = self.repo.get_latest_ready_signal_for_source(source_id=self.source["id"])
+        self.assertNotEqual(latest["id"], signal["id"])
+        self.assertNotEqual(latest["issue_no"], "9000100")
+
+        raw2 = self.repo.create_raw_item_record(
+            source_id=self.source["id"], issue_no="9000101", parse_status="parsed",
+            raw_payload={"issue_no": "9000101", "bet_type": "big_small", "bet_value": "大"},
+        )
+        signal2 = self.repo.create_signal_record(
+            source_id=self.source["id"], source_raw_item_id=raw2["id"], lottery_type="pc28",
+            issue_no="9000101", bet_type="big_small", bet_value="大",
+            normalized_payload={"message_text": "大10"},
+        )
+        target = self.repo.create_delivery_target_record(
+            user_id=self.user_id, executor_type="telegram_group", target_key="-100000002",
+            target_name="in-flight test", status="active",
+        )
+        now = datetime.now(timezone.utc)
+        job = self.repo.create_execution_job_record(
+            user_id=self.user_id, signal_id=signal2["id"], delivery_target_id=target["id"],
+            executor_type="telegram_group", idempotency_key="quarantine-in-flight-test",
+            planned_message_text="大10", stake_plan={"mode": "fixed", "amount": 10},
+            execute_after=now.isoformat(), expire_at=(now + timedelta(minutes=3)).isoformat(),
+            status="sending",
+        )["job"]
+        blocked = module.plan_quarantine(self.db_path, issue="9000101")
+        self.assertIn("sending", blocked["in_flight_states"])
+        with self.assertRaisesRegex(ValueError, "sending/unconfirmed"):
+            module.apply_quarantine(self.db_path, issue="9000101")
+        self.assertEqual(self.repo.get_signal(signal2["id"])["status"], "ready")
+        self.assertEqual(self.repo.get_execution_job(job["id"])["status"], "sending")
+
+    def test_claim_validation_expires_signal_after_trusted_clock_advances(self):
+        from pc28touzhu.executor import db_repository
+
+        now = datetime.now(timezone.utc)
+        clock = {
+            "latest_issue_no": "20260418000",
+            "latest_open_time": (now - timedelta(seconds=30)).isoformat(),
+            "stale": False, "verified_pc28": True,
+        }
+        with (
+            patch.dict(os.environ, {"PC28_TRUSTED_SIMULATOR_EXECUTION": "1"}),
+            patch("pc28touzhu.services.dispatch_service._utc_now", return_value=now),
+            patch.object(db_repository, "get_pc28_draw_clock", return_value=clock),
+        ):
+            dispatch = dispatch_signal(self.repo, self.signal["id"], draw_clock=clock)
+            self.repo.upsert_executor_heartbeat(
+                executor_id="trusted-clock-test", version="test",
+                capabilities={"betting_acceptance_v1": True}, status="online",
+                last_seen_at=now.isoformat(),
+            )
+            claim = self.repo.claim_ready_jobs("trusted-clock-test", 1)[0]
+            self.assertTrue(self.repo.validate_execution_claim(
+                claim["job_id"], "trusted-clock-test", claim["attempt_token"],
+            )["allowed"])
+            advanced = {
+                "latest_issue_no": "20260418001",
+                "latest_open_time": (now - timedelta(seconds=1)).isoformat(),
+                "stale": False, "verified_pc28": True,
+            }
+            with patch.object(db_repository, "get_pc28_draw_clock", return_value=advanced):
+                checked = self.repo.validate_execution_claim(
+                    claim["job_id"], "trusted-clock-test", claim["attempt_token"],
+                )
+        self.assertFalse(checked["allowed"])
+        self.assertEqual(checked["reason"], "issue_already_drawn")
+        self.assertEqual(self.repo.get_execution_job(int(claim["job_id"]))["status"], "expired")
 
     def test_schedule_normalizes_and_sorts_multiple_windows(self):
         payload = self._multi_window_payload()

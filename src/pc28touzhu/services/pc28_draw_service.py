@@ -12,6 +12,9 @@ from urllib.request import Request, urlopen
 
 from pc28touzhu.domain.settlement_rules import derive_pc28_draw_snapshot
 
+from pc28touzhu.domain.pc28_execution_issue import trusted_issue_enabled
+from pc28touzhu.domain.pc28_issue_window import PC28_ISSUE_INTERVAL_SECONDS, _parse_iso_z
+
 
 PC28_API_BASE_URL = os.getenv("PC28_API_BASE_URL", "https://pc28.help").rstrip("/")
 PC28_REQUEST_TIMEOUT = max(3, int(os.getenv("PC28_REQUEST_TIMEOUT", "10")))
@@ -94,6 +97,10 @@ def _normalize_draw(item: dict, *, source: str) -> Optional[dict]:
         issue_no = str(item.get("draw_number") or "").strip()
         open_code = str(item.get("number") or item.get("canada28_result") or "").strip()
         result_number = item.get("canada28_result")
+        raw_date = str(item.get("draw_date") or "").strip().replace("T", " ")
+        parts = raw_date.split(" ", 1)
+        if len(parts) == 2:
+            open_time = _parse_open_time(*parts)
     elif source == "feiji":
         issue_no = str(item.get("draw_nbr") or "").strip()
         open_code = str(item.get("number") or item.get("open_code") or item.get("final_sum") or "").strip()
@@ -161,6 +168,99 @@ def fetch_pc28_draw_clock(*, fetcher: Optional[Fetcher] = None) -> Dict[str, Any
     }
 
 
+def _clock_draw(row: dict):
+    issue = str(row.get('issue_no') or '')
+    opened = _parse_iso_z(row.get('open_time'))
+    number = row.get('result_number')
+    if (not issue.isascii() or not issue.isdigit() or len(issue) > 15
+            or not opened or type(number) is not int or not 0 <= number <= 27):
+        return None
+    return int(issue), opened, number
+
+
+def _verified_independent_pairs(*, fetcher=None, now):
+    pairs = set()
+    for provider in (_fetch_jnd_recent_draws, _fetch_feiji_recent_draws):
+        try:
+            rows = provider(100, fetcher=fetcher)
+        except Exception:
+            continue
+        parsed = sorted(
+            (item for row in rows if (item := _clock_draw(row)) is not None and item[1] <= now),
+            key=lambda item: item[0],
+        )
+        pairs.update(
+            (first, second) for first, second in zip(parsed, parsed[1:])
+            if second[0] == first[0] + 1
+            and abs((second[1] - first[1]).total_seconds() - PC28_ISSUE_INTERVAL_SECONDS) <= 5
+        )
+        if pairs:
+            return pairs
+    return pairs
+
+
+def _fetch_verified_pc28_clock(*, previous=None, fetcher=None, now=None):
+    """Seed from a cross-provider pair; then advance only a timed, unbroken chain."""
+    now = now or datetime.now(timezone.utc)
+    primary_rows = [_clock_draw(row) for row in _fetch_official_recent_draws(100, fetcher=fetcher)]
+    primary = {row[0]: row for row in primary_rows if row is not None and row[1] <= now}
+    prior_time = _parse_iso_z((previous or {}).get('latest_open_time'))
+    prior_issue_text = str((previous or {}).get('latest_issue_no') or '')
+    prior_result = (previous or {}).get('latest_result_number')
+    prior_issue = (
+        int(prior_issue_text)
+        if prior_time and prior_issue_text.isascii() and prior_issue_text.isdigit()
+        else None
+    )
+
+    if prior_issue is None:
+        independent_pairs = _verified_independent_pairs(fetcher=fetcher, now=now)
+        candidates = [
+            (older, newer) for newer in primary.values()
+            if (older := primary.get(newer[0] - 1)) is not None
+            and (older, newer) in independent_pairs
+        ]
+        if not candidates:
+            raise ValueError('unverified_pc28_draw_bootstrap')
+        head = max(candidates, key=lambda pair: pair[1][1])[1]
+    else:
+        head = (prior_issue, prior_time, prior_result)
+        observed = primary.get(prior_issue)
+        if observed is not None and observed != head:
+            raise ValueError('trusted_pc28_anchor_conflict')
+        while True:
+            newer = primary.get(head[0] + 1)
+            if newer is not None:
+                gap = (newer[1] - head[1]).total_seconds() - PC28_ISSUE_INTERVAL_SECONDS
+                if gap < -5:
+                    break
+                head = newer
+                continue
+            independent_pairs = _verified_independent_pairs(fetcher=fetcher, now=now)
+            bridge = None
+            for issue in sorted(key for key in primary if key > head[0] + 1):
+                older, newer = primary.get(issue), primary.get(issue + 1)
+                if older is None or newer is None or (older, newer) not in independent_pairs:
+                    continue
+                elapsed = (older[1] - head[1]).total_seconds()
+                required = (older[0] - head[0]) * PC28_ISSUE_INTERVAL_SECONDS
+                if elapsed >= required - 5:
+                    bridge = newer
+                    break
+            if bridge is None:
+                break
+            head = bridge
+
+    return {
+        'latest_issue_no': str(head[0]),
+        'latest_open_time': head[1].isoformat(),
+        'latest_result_number': head[2],
+        'fetched_at': now.isoformat(),
+        'stale': False,
+        'verified_pc28': True,
+    }
+
+
 def get_pc28_draw_clock(
     *,
     fetcher: Optional[Fetcher] = None,
@@ -172,17 +272,21 @@ def get_pc28_draw_clock(
     陈旧时钟按「countdown 扣除已流逝时间」仍是安全下界，比完全没有时钟可用。
     """
     ttl = PC28_DRAW_CLOCK_TTL_SECONDS if ttl_seconds is None else max(0, int(ttl_seconds))
+    strict = trusted_issue_enabled()
+    cache_key = "verified_value" if strict else "value"
+    stamp_key = "verified_cached_at" if strict else "cached_at"
     with _DRAW_CLOCK_LOCK:
-        cached = _DRAW_CLOCK_CACHE.get("value")
-        cached_at = _DRAW_CLOCK_CACHE.get("cached_at")
+        cached = _DRAW_CLOCK_CACHE.get(cache_key)
+        cached_at = _DRAW_CLOCK_CACHE.get(stamp_key)
         if cached and isinstance(cached_at, float) and (time.monotonic() - cached_at) < ttl:
             return dict(cached)
         try:
-            clock = fetch_pc28_draw_clock(fetcher=fetcher)
+            clock = (_fetch_verified_pc28_clock(previous=cached, fetcher=fetcher)
+                     if strict else fetch_pc28_draw_clock(fetcher=fetcher))
         except Exception:
             return {**cached, "stale": True} if cached else None
-        _DRAW_CLOCK_CACHE["value"] = clock
-        _DRAW_CLOCK_CACHE["cached_at"] = time.monotonic()
+        _DRAW_CLOCK_CACHE[cache_key] = clock
+        _DRAW_CLOCK_CACHE[stamp_key] = time.monotonic()
         return dict(clock)
 
 

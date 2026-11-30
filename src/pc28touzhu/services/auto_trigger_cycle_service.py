@@ -205,7 +205,8 @@ def evaluate_roll_rule(repository: Any, rule: dict, subscriptions: list[dict], *
                 action = current_rule.get('action') or {}
                 signal_type = ats._signal_bet_type_for_auto_trigger_context({'rule_action': action, 'matched_conditions': matched})
                 signal = ats._pick_signal_for_subscription_on_rule(unit, subscription=current_sub, rule=effective_rule,
-                    bet_types=[signal_type] if signal_type else ats._signal_bet_types_for_subscription_on_rule(unit, current_sub, effective_rule))
+                    bet_types=[signal_type] if signal_type else ats._signal_bet_types_for_subscription_on_rule(unit, current_sub, effective_rule),
+                    draw_clock=clock, now=reference)
                 dispatch = bool(action.get('dispatch_latest_signal', True))
                 if dispatch:
                     if not signal:

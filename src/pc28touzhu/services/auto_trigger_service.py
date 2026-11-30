@@ -25,6 +25,7 @@ from pc28touzhu.domain.subscription_strategy import (
 )
 from pc28touzhu.domain.pc28_profit_rules import drop_matching_catalog_odds, normalize_odds_overrides
 from pc28touzhu.domain.pc28_issue_window import evaluate_pc28_issue_dispatch_window
+from pc28touzhu.domain.pc28_execution_issue import guarded_source, trusted_issue_enabled, trusted_target_issue
 from pc28touzhu.domain.auto_trigger_cycle import normalize_cycle_policy, is_roll_subscription, schedule_window_start_counts
 from pc28touzhu.domain.draw_streak import DRAW_VALUES_BY_METRIC, MAX_DRAW_STREAK, build_draw_streak_snapshot
 from pc28touzhu.domain.pc28_play_filter import PLAY_FILTER_KEYS_BY_METRIC
@@ -1549,7 +1550,7 @@ def _condition_dispatch_gate(
         repository, subscription, rule,
     )
     signal = _pick_signal_for_subscription_on_rule(
-        repository, subscription=subscription, rule=rule, bet_types=bet_types,
+        repository, subscription=subscription, rule=rule, bet_types=bet_types, draw_clock=draw_clock, now=now,
     )
     if not signal:
         return {
@@ -1594,7 +1595,7 @@ def _dispatch_latest_signal_if_available(
         repository, subscription, rule if isinstance(rule, dict) else {"routes": context.get("routes") or [], "action": context.get("rule_action") or {}},
     )
     signal = _pick_signal_for_subscription_on_rule(
-        repository, subscription=subscription, rule=rule if isinstance(rule, dict) else {}, bet_types=bet_types,
+        repository, subscription=subscription, rule=rule if isinstance(rule, dict) else {}, bet_types=bet_types, draw_clock=draw_clock,
     )
     if not signal:
         return {
@@ -1717,6 +1718,8 @@ def _pick_signal_for_subscription_on_rule(
     subscription: Dict[str, Any],
     rule: Dict[str, Any],
     bet_types: Optional[list[str]] = None,
+    draw_clock: Optional[dict] = None,
+    now: Optional[datetime] = None,
 ) -> Optional[Dict[str, Any]]:
     """按玩法候选依次取最新 ready 信号，取玩法最优且期号最新的那条。
 
@@ -1726,12 +1729,19 @@ def _pick_signal_for_subscription_on_rule(
     candidates = [str(item or "").strip() for item in (bet_types if bet_types is not None else [""])]
     if not candidates:
         return None
+    source = subscription.get("source")
+    if trusted_issue_enabled() and not source:
+        source = repository.get_source(int(subscription["source_id"]))
+    issue_no = trusted_target_issue(draw_clock, now=now) if guarded_source(source) else None
+    if issue_no == "":
+        return None
     best: Optional[Dict[str, Any]] = None
     best_key: Optional[tuple[int, int]] = None
     for bet_type in candidates:
         signal = repository.get_latest_ready_signal_for_source(
             source_id=int(subscription["source_id"]),
             bet_type=bet_type or None,
+            **({"issue_no": issue_no} if issue_no is not None else {}),
         )
         if not signal:
             continue
@@ -2192,7 +2202,7 @@ def _evaluate_scheduled_auto_trigger_rule(
                 repository, subscription, rule,
             )
             signal = _pick_signal_for_subscription_on_rule(
-                repository, subscription=subscription, rule=rule, bet_types=bet_types,
+                repository, subscription=subscription, rule=rule, bet_types=bet_types, draw_clock=draw_clock, now=now,
             )
             if not signal:
                 events.append(_record_event(
