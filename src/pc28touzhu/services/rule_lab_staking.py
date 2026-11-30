@@ -148,7 +148,7 @@ def _selection(service,c,user_id,payload,now):
         seen.add(signature);variants.append(item)
     if len(variants)<2:raise RuleLabError('invalid_input','至少需要一个与基准不同的完整方案')
     basis='configured_plans' if any(v['changes'] for v in variants) else 'staking_only'
-    cap=capacity(service.store,c,user_id);blocked=blockers_for(cap,len(variants),len(variants))
+    cap=capacity(service.store,c,user_id);blocked=blockers_for(cap)
     revision='staking-study:'+fingerprint(dict(source_revision=source_revision,source=payload['source'],config=config,
         variants=[{k:v[k] for k in ('key','label','staking_policy','stake_amount','risk_policy')} for v in variants]))
     origin=copy.deepcopy(origin)

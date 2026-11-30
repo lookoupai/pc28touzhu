@@ -1,5 +1,24 @@
 # 资金策略部署验收
 
+## 2026-11-30 当前主线预检
+
+- **本次状态** 已完成仓库内发布预检与回退准备，没有执行部署。
+- **当前 checkout** `/www/wwwroot/pc28touzhu`，`main@03141f85665378035e8980ae5905d82c2af6d9bc`。检查开始时与 `origin/main` 同步且工作区干净。此次仅更新 `.boss/rule-lab-staking/` 文档。
+- **最近一次有记录的生产版本** `f39871e3bc2a53ac517cbd8184df4423b8621694`，2026-11-29 15:04 UTC，schema10，systemd/SQLite。该记录来自 `.boss/all-play-entry/deploy-report.md`，本次没有访问线上服务或数据库核验当前运行状态。
+- **主线差异** 当前 checkout 比最近一次有记录的生产版本更新，包含后续 PC28 执行校验等提交。本轮没有部署这些提交，也没有把它们并入资金策略的功能验收。
+- **本地门禁** 资金策略专项 73 项、相关 DOM/Chromium、schema10 临时副本迁移及旧收益基线通过。当前全量 Python suite 有 155 项失败和 26 项错误，完整门禁未通过，当前 checkout 不具备全仓发布签字。
+- **运行方式** 仓库部署记录使用 systemd 与 SQLite。没有读取生产 `.env`，没有检查生产服务状态，没有发送外部请求或通知。
+
+### 回退准备
+
+最近记录的代码回退目标为 `f39871e3bc2a53ac517cbd8184df4423b8621694`，该版本使用 schema10。若未来获准回退代码，应保留当前 SQLite 数据并先确认版本兼容，不能把旧数据库覆盖到已有新写入的环境。
+
+已存档的最近一次备份为 `/var/backups/pc28touzhu/releases/all-play-entry-20261129T150428Z/rule_lab-schema10.db`。该快照在 15:06 创建并启动 12 个批次、72 个实验版本之前，因此不包含这些后续实验数据，不能作为当前完整数据库恢复点。将来执行发布时应在停写快照阶段创建新的备份，并在写入恢复后只做代码回退或向前修复。
+
+本次没有停止或重启服务，没有生产迁移、数据库恢复、代码切换或外部通知。全量测试失败详情、迁移副本和功能专项结果见 [当前主线验收证据](current-mainline-evidence.md)。
+
+## 2026-11-28 历史资金策略生产部署
+
 **状态：已部署并完成线上核验。** M1 真实本金/有限倍投/均注对照与 M2 单玩法过关已同时可用。
 
 - 运行代码提交：`aef89ae75dece7bac66cbe178d56ab9b1be464bf`，原提交 `c4396d146a776eca9ced6a1b11c2ced2a6143c21`。
@@ -32,4 +51,6 @@ API及实验worker已经恢复后，保留新数据库并完成后续只读复�
 
 写入恢复前可以回退冻结实验库及原提交；当前已恢复写入，后续回退必须保留新增数据并做向前修复或专项迁移，不能直接覆盖旧库。此次未向远端推送。
 
-**STATUS**: DEPLOYED_VERIFIED_WITH_RECOVERED_RESTART
+**历史 STATUS**: DEPLOYED_VERIFIED_WITH_RECOVERED_RESTART
+
+**当前 STATUS**: PREFLIGHT_ONLY_NOT_DEPLOYED

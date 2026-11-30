@@ -16,7 +16,7 @@ from pc28touzhu.domain.settlement_rules import build_settlement_snapshot
 from pc28touzhu.domain.rule_lab_risk import normalize_risk_policy
 from pc28touzhu.domain.subscription_strategy import upgrade_subscription_strategy
 from pc28touzhu.services.rule_lab_store import (
-    MAX_RUNNING_EXPERIMENTS, MAX_TOTAL_EXPERIMENTS, RuleLabError, RuleLabStore,
+    MAX_RUNNING_EXPERIMENTS, RuleLabError, RuleLabStore,
 )
 
 
@@ -227,7 +227,7 @@ class RuleLabService:
                         description='旧批次的固定模板：预测连错3～7期，其他条件沿用创建时配置。')],
                     default_stake_amount=1,risk_presets=self._risk_presets(user_id),
                     limits=dict(max_experiments_per_batch=100, max_running_experiments=MAX_RUNNING_EXPERIMENTS,
-                                max_total_experiments=MAX_TOTAL_EXPERIMENTS, max_backtest_days=90,
+                                max_backtest_days=90,
                                 detail_retention_days=0, detail_policy='results_only',
                                 disk_budget_bytes=self.store.budget_bytes, cpu_quota_percent=20,
                                 memory_max_bytes=268435456), source_available=available, source_message=message)

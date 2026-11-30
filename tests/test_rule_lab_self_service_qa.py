@@ -7,7 +7,6 @@ import sqlite3
 import threading
 import unittest
 from concurrent.futures import ThreadPoolExecutor
-from unittest.mock import patch
 
 from tests import test_rule_lab_api as base
 from tests.test_rule_lab_risk import policy
@@ -130,24 +129,24 @@ class SelfServiceIndependentQA(unittest.TestCase):
         self.call('/batches/bulk',dict(cfg,request_id='qa-stale-bulk-submit',preview_revision=preview['preview_revision'],enqueue=True),code=409)
         self.assertEqual(self.counts(),before)
 
-    def test_concurrent_bulk_submissions_recheck_capacity_in_write_transaction(self):
+    def test_concurrent_bulk_submissions_have_no_static_saved_or_batch_cap(self):
         t,_=self.template();cfg=self.bulk_config(t)
-        with patch('pc28touzhu.services.rule_lab_store.MAX_TOTAL_EXPERIMENTS',6):
-            preview=self.call('/batches/preview',cfg)
-            self.assertEqual(preview['new_experiments'],4)
-            barrier=threading.Barrier(2)
-            def submit(index):
-                payload=dict(cfg,request_id='qa-capacity-race-'+str(index),preview_revision=preview['preview_revision'],enqueue=False)
-                barrier.wait(timeout=5)
-                return self.request(base.PREFIX+'/batches/bulk',payload)
-            with ThreadPoolExecutor(max_workers=2) as pool:responses=list(pool.map(submit,range(2)))
-            self.assertEqual(sorted(r['status_code'] for r in responses),[201,409],responses)
-            rejected=next(r for r in responses if r['status_code']==409)
-            self.assertEqual(rejected['json']['code'],'capacity_exceeded')
-            with sqlite3.connect(self.store.db_path) as c:
-                self.assertEqual(c.execute('SELECT COUNT(*) FROM lab_batches').fetchone()[0],1)
-                self.assertEqual(c.execute('SELECT COUNT(*) FROM lab_experiments').fetchone()[0],4)
-                self.assertEqual(c.execute("SELECT COUNT(*) FROM lab_command_receipts WHERE action='bulk.create'").fetchone()[0],1)
+        preview=self.call('/batches/preview',cfg)
+        self.assertEqual(preview['new_experiments'],4)
+        self.assertTrue(preview['available'])
+        self.assertIsNone(preview['capacity']['max_saved'])
+        self.assertIsNone(preview['capacity']['max_batches'])
+        barrier=threading.Barrier(2)
+        def submit(index):
+            payload=dict(cfg,request_id='qa-capacity-race-'+str(index),preview_revision=preview['preview_revision'],enqueue=False)
+            barrier.wait(timeout=5)
+            return self.request(base.PREFIX+'/batches/bulk',payload)
+        with ThreadPoolExecutor(max_workers=2) as pool:responses=list(pool.map(submit,range(2)))
+        self.assertEqual(sorted(r['status_code'] for r in responses),[201,201],responses)
+        with sqlite3.connect(self.store.db_path) as c:
+            self.assertEqual(c.execute('SELECT COUNT(*) FROM lab_batches').fetchone()[0],2)
+            self.assertEqual(c.execute('SELECT COUNT(*) FROM lab_experiments').fetchone()[0],8)
+            self.assertEqual(c.execute("SELECT COUNT(*) FROM lab_command_receipts WHERE action='bulk.create'").fetchone()[0],2)
 
     def test_concurrent_same_bulk_receipt_creates_one_batch(self):
         t,_=self.template();cfg=self.bulk_config(t);preview=self.call('/batches/preview',cfg)

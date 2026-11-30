@@ -205,3 +205,141 @@ class ArchiveTests(unittest.TestCase):
         stream['revision']=first['revision'];page['source_identity']='another-source'
         with self.assertRaises(RuleLabError) as cm:self.capture(stream,page)
         self.assertEqual(cm.exception.code,'source_changed')
+
+    def test_corrected_source_rebase_preserves_old_gap_evidence(self):
+        archive=self.archive()
+        for issue in (1001,1002,1003):
+            opened=self.opened+timedelta(seconds=210*(issue-1000))
+            self.fixture.draw(issue,opened)
+            self.fixture.prediction(issue,opened)
+        stream=self.stream(start=1000)
+        page=self.source.capture_page(1,after_issue='1000',observed_at=self.now)
+        bad_draw=dict(issue_no='9999',source_id=77,open_at=stamp(self.opened+timedelta(days=1)),
+            source_created_at=stamp(self.opened+timedelta(days=1)),observed_at=self.now,
+            triplet=[1,2,3],input_hash='withdrawn-draw')
+        gap_details=dict(reason='missing_draw',through_issue='9998')
+        missing_prediction_details=dict(reason='successful_read_in_retained_range',archived_through='2026-09-27')
+        with self.store._connect(write=True) as c:
+            revision=archive._new_revision(c,self.now)
+            archive._put_input(c,dict(stream,source_identity=page['source_identity']),'draw',bad_draw,revision,self.now)
+            archive._put_coverage(c,stream['id'],dict(issue_no='5000',**{'class':'archive_gap'},details=gap_details),revision,self.now)
+            archive._put_coverage(c,stream['id'],dict(issue_no='9999',**{'class':'no_prediction'},details=missing_prediction_details),revision,self.now)
+            c.execute('''UPDATE lab_capture_streams SET revision=1,source_identity=?,after_issue=9999,
+                highest_seen_issue=9999,state='archive_gap',error='部分所需输入缺失，无法声明连续覆盖' WHERE id=?''',
+                (page['source_identity'],stream['id']))
+            old_revision=archive.archive_revision(c)
+
+        result=archive.reconcile_corrected_streams(self.store,self.source,[stream['id']],
+            correction_id='source-correction-20261130',
+            retracted_coverage=[
+                dict(issue_no='5000',expected_class='archive_gap',expected_details=gap_details),
+                dict(issue_no='9999',expected_class='no_prediction',expected_details=missing_prediction_details),
+            ],
+            withdrawn_inputs=[dict(kind='draw',predictor_id=0,issue_no='9999',expected_input_hash='withdrawn-draw')],
+            now=self.now)
+
+        self.assertEqual(result['streams'][0]['covered_through_issue'],1003)
+        with self.store._connect() as c:
+            current=c.execute('SELECT * FROM lab_capture_streams WHERE id=?',(stream['id'],)).fetchone()
+            self.assertEqual((current['after_issue'],current['highest_seen_issue'],current['covered_through_issue']),
+                (1003,1003,1003))
+            self.assertEqual(current['state'],'idle')
+            self.assertIsNotNone(archive.read_input(c,'pc28-upstream','draw',0,9999,old_revision))
+            self.assertIsNone(archive.read_input(c,'pc28-upstream','draw',0,9999))
+            self.assertEqual(archive.coverage_rows(c,stream['id'],4999,5000,old_revision)[0]['class'],'archive_gap')
+            self.assertEqual(archive.coverage_rows(c,stream['id'],4999,5000)[0]['class'],'source_retracted')
+            self.assertEqual(archive.coverage_rows(c,stream['id'],9998,9999)[0]['class'],'source_retracted')
+
+        self.fixture.draw(1004,self.opened+timedelta(seconds=840))
+        self.fixture.prediction(1004,self.opened+timedelta(seconds=840))
+        with self.store._connect() as c:
+            current=dict(c.execute('SELECT * FROM lab_capture_streams WHERE id=?',(stream['id'],)).fetchone())
+        self.assertEqual(self.capture(current,self.page(start=1003))['covered_through_issue'],1004)
+
+        with self.store._connect(write=True) as c:
+            c.execute('DELETE FROM lab_input_coverage WHERE stream_id=? AND issue_key IN (5000,9999)',(stream['id'],))
+            c.execute('''DELETE FROM lab_input_versions WHERE source_key=? AND kind='draw' AND predictor_id=0
+                AND issue_key=9999 AND deleted=1''',(stream['source_key'],))
+        self.fixture.draw(1005,self.opened+timedelta(seconds=1050))
+        self.fixture.prediction(1005,self.opened+timedelta(seconds=1050))
+        with self.store._connect() as c:
+            current=dict(c.execute('SELECT * FROM lab_capture_streams WHERE id=?',(stream['id'],)).fetchone())
+        restored=archive.reconcile_corrected_streams(self.store,self.source,[stream['id']],
+            correction_id='source-correction-20261130',
+            retracted_coverage=[
+                dict(issue_no='5000',expected_class='archive_gap',expected_details=gap_details),
+                dict(issue_no='9999',expected_class='no_prediction',expected_details=missing_prediction_details),
+            ],
+            withdrawn_inputs=[dict(kind='draw',predictor_id=0,issue_no='9999',expected_input_hash='withdrawn-draw')],
+            now=self.now)
+        self.assertEqual(restored['streams'][0]['covered_through_issue'],1005)
+
+        later=stamp(self.opened+timedelta(days=801))
+        for _ in range(30):
+            maintenance=archive.maintenance(self.store,now=later,limit=500)
+            if not maintenance['maintenance_pending']:
+                break
+        self.assertFalse(maintenance['maintenance_pending'])
+        with self.store._connect() as c:
+            self.assertEqual(archive.coverage_rows(c,stream['id'],4999,5000)[0]['class'],'source_retracted')
+            self.assertEqual(archive.coverage_rows(c,stream['id'],9998,9999)[0]['class'],'source_retracted')
+            tombstone=c.execute('''SELECT deleted,payload_json FROM lab_input_versions WHERE source_key=?
+                AND kind='draw' AND predictor_id=0 AND issue_key=9999 ORDER BY revision DESC LIMIT 1''',
+                (stream['source_key'],)).fetchone()
+            self.assertIsNotNone(tombstone)
+            self.assertTrue(tombstone['deleted'])
+
+    def test_corrected_source_rebase_refuses_a_gap_in_the_current_source(self):
+        archive=self.archive()
+        self.fixture.draw(1001,self.opened+timedelta(seconds=210))
+        self.fixture.prediction(1001,self.opened+timedelta(seconds=210))
+        self.fixture.draw(1003,self.opened+timedelta(seconds=630))
+        self.fixture.prediction(1003,self.opened+timedelta(seconds=630))
+        stream=self.stream(start=1000)
+        page=self.source.capture_page(1,after_issue='1000',observed_at=self.now)
+        with self.store._connect(write=True) as c:
+            c.execute('''UPDATE lab_capture_streams SET revision=1,source_identity=?,after_issue=9999,
+                highest_seen_issue=9999,state='archive_gap' WHERE id=?''',(page['source_identity'],stream['id']))
+            before_revision=archive.archive_revision(c)
+
+        with self.assertRaises(RuleLabError) as cm:
+            archive.reconcile_corrected_streams(self.store,self.source,[stream['id']],
+                correction_id='source-correction-20261130',
+                retracted_coverage=[dict(issue_no='5000',expected_class='archive_gap',
+                    expected_details=dict(reason='missing_draw',through_issue='9998'))],
+                withdrawn_inputs=[dict(kind='draw',predictor_id=0,issue_no='9999',expected_input_hash='old-hash')],
+                now=self.now)
+        self.assertEqual(cm.exception.code,'archive_gap')
+        with self.store._connect() as c:
+            current=c.execute('SELECT * FROM lab_capture_streams WHERE id=?',(stream['id'],)).fetchone()
+            self.assertEqual((current['after_issue'],current['covered_through_issue'],current['state']),
+                (9999,1000,'archive_gap'))
+            self.assertEqual(archive.archive_revision(c),before_revision)
+            self.assertEqual(c.execute('SELECT COUNT(*) FROM lab_input_versions WHERE deleted=1').fetchone()[0],0)
+
+    def test_archive_schema_adds_deleted_flag_to_existing_input_versions(self):
+        archive=self.archive()
+        path=Path(self.tmp.name)/'legacy-inputs.db'
+        legacy=sqlite3.connect(path)
+        legacy.execute('''CREATE TABLE lab_input_versions (
+            id INTEGER PRIMARY KEY,source_key TEXT NOT NULL,kind TEXT NOT NULL,predictor_id INTEGER NOT NULL,
+            issue_key INTEGER NOT NULL,revision INTEGER NOT NULL,content_hash TEXT NOT NULL,payload_hash TEXT NOT NULL,
+            payload_json TEXT,payload_blob BLOB,observed_at TEXT NOT NULL,open_at TEXT,source_created_at TEXT,
+            UNIQUE(source_key,kind,predictor_id,issue_key,revision))''')
+        archive.init_schema(legacy)
+        columns={row[1] for row in legacy.execute('PRAGMA table_info(lab_input_versions)')}
+        legacy.close()
+        self.assertIn('deleted',columns)
+
+    def test_corrupt_source_retraction_tombstone_fails_closed(self):
+        archive=self.archive();stream=self.stream()
+        with self.store._connect(write=True) as c:
+            revision=archive._new_revision(c,self.now)
+            archive._put_deleted_input(c,stream['source_key'],'draw',0,9999,revision,self.now,
+                'source-correction-test','previous-hash')
+            c.execute("UPDATE lab_input_versions SET payload_hash='corrupt' WHERE source_key=? AND kind='draw' AND issue_key=9999",
+                (stream['source_key'],))
+        with self.assertRaises(RuleLabError) as cm:
+            with self.store._connect() as c:
+                archive.read_input(c,stream['source_key'],'draw',0,9999)
+        self.assertEqual(cm.exception.code,'archive_corrupt')

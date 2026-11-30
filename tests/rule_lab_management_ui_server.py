@@ -17,7 +17,6 @@ from pc28touzhu.executor.db_repository import DatabaseRepository
 from pc28touzhu.services.rule_lab_service import RuleLabService
 from pc28touzhu.services.rule_lab_source import RuleLabSource
 from pc28touzhu.services.rule_lab_store import RuleLabStore
-from pc28touzhu.services import rule_lab_store
 from pc28touzhu.rule_lab_worker import RuleLabWorker
 from tests.test_rule_lab_resources import FakeResources
 from tests.test_rule_lab_risk import policy
@@ -64,9 +63,6 @@ def main():
             if path=='/__fixture/create-study' and method=='POST':
                 result=store.create_study(admin['id'],existing['id'],'比较组管理样本','management-ui-study',now=stamp(now))
                 return reply(response,result)
-            if path in ('/__fixture/capacity/full','/__fixture/capacity/normal') and method=='POST':
-                rule_lab_store.MAX_TOTAL_EXPERIMENTS=1 if path.endswith('/full') else 650
-                return reply(response,{'ok':True})
             if method!='GET' and not path.startswith('/api/platform/rule-lab/'):
                 response('403 Forbidden',[('Content-Length','0')]);return [b'']
             return app(environ,response)

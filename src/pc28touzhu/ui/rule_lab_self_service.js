@@ -142,7 +142,7 @@
                 if(controls.childNodes.length)form.append(controls);
             }
         }
-        function capacityText(capacity={}){return '已保存 '+(capacity.saved??'—')+' / '+(capacity.max_saved??'—')+' 版本；剩余 '+(capacity.remaining_saved??'—')+'。当前运行 '+(capacity.running??'—')+' / '+(capacity.max_running??'—')+'；可再建 '+(capacity.remaining_batches??'—')+' 批次。';}
+        function capacityText(capacity={}){const storage=capacity.storage_used_bytes==null?'空间状态未知':Math.round(capacity.storage_used_bytes/1048576)+' / '+Math.round((capacity.storage_budget_bytes||0)/1048576)+' MiB';return '已保存 '+(capacity.saved??'—')+' 版本；目录已用 '+storage+'。当前运行 '+(capacity.running??'—')+' / '+(capacity.max_running??'—')+'。';}
         function buildBulk(v){
             body.replaceChildren(note('正在读取可选来源与模板…'));
             run(async()=>{

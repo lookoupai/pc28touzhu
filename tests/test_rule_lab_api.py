@@ -295,8 +295,8 @@ class RuleLabApiTests(unittest.TestCase):
         p=policy();p['round']['profit_target']=100000000
         batch,experiment,path=self.replay_parent(risk_policy=p)
         self.assertEqual(self.request(path,{'stake_amount':10,'risk_amount_mode':'scale'})['status_code'],400)
-        with patch('pc28touzhu.services.rule_lab_store.MAX_TOTAL_EXPERIMENTS',52):
-            self.assertEqual(self.request(path,{'stake_amount':10,'risk_amount_mode':'keep'})['status_code'],409)
+        with patch.object(self.store,'_require_space',side_effect=RuleLabError('storage_limit','模拟空间已满',503)):
+            self.assertEqual(self.request(path,{'stake_amount':10,'risk_amount_mode':'keep'})['status_code'],503)
 
     def test_amount_replay_rejects_forward_batch(self):
         batch=self.create();eid=self.store.list_experiments(1,batch['id'])[0]['id']

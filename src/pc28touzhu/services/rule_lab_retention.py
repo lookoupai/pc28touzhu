@@ -256,11 +256,15 @@ def _clean(c,phase,row,p,now):
         remove=bool(c.execute('SELECT 1 FROM lab_monthly_snapshots WHERE series_id=? AND experiment_id=? AND month=? AND revision>? LIMIT 1',
             (row['series_id'],row['experiment_id'],row['month'],row['revision'])).fetchone())
     elif phase in ('input_predictions','input_draws'):
+        if row['deleted']:
+            return 0
         opened=row['open_at']
         if row['kind']=='prediction' and not opened:
             draw=_draw(c,row['issue_key'],row['predictor_id']);opened=draw.get('open_at') if draw else None
             if not opened and p['dates'].get(row['predictor_id']):return 0
         remove=not input_required(p,row['kind'],row['predictor_id'],row['issue_key'],opened)
+    elif phase=='coverage' and row['class']=='source_retracted':
+        return 0
     elif phase in ('coverage','rechecks'):
         stream=p['streams'].get(row['stream_id']);pid=stream['predictor_id'] if stream else -1
         draw=_draw(c,row['issue_key'],pid)

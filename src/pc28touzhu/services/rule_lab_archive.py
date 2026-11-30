@@ -11,7 +11,7 @@ from pc28touzhu.services.rule_lab_store import RuleLabError
 UTC = timezone.utc
 SHANGHAI = timezone(timedelta(hours=8))
 COMPLETE_CLASSES = frozenset(('present', 'no_prediction', 'invalid_prediction'))
-COVERAGE_CLASSES = COMPLETE_CLASSES | frozenset(('waiting', 'archive_gap'))
+COVERAGE_CLASSES = COMPLETE_CLASSES | frozenset(('waiting', 'archive_gap', 'source_retracted'))
 
 
 def _dump(value):
@@ -53,7 +53,7 @@ def init_schema(c):
         id INTEGER PRIMARY KEY,source_key TEXT NOT NULL,kind TEXT NOT NULL,predictor_id INTEGER NOT NULL,
         issue_key INTEGER NOT NULL,revision INTEGER NOT NULL REFERENCES lab_archive_revisions(id),
         content_hash TEXT NOT NULL,payload_hash TEXT NOT NULL,payload_json TEXT,payload_blob BLOB,
-        observed_at TEXT NOT NULL,open_at TEXT,source_created_at TEXT,
+        observed_at TEXT NOT NULL,open_at TEXT,source_created_at TEXT,deleted INTEGER NOT NULL DEFAULT 0,
         UNIQUE(source_key,kind,predictor_id,issue_key,revision))''')
     c.execute('''CREATE INDEX IF NOT EXISTS lab_input_versions_lookup
         ON lab_input_versions(source_key,kind,predictor_id,issue_key,revision DESC)''')
@@ -68,6 +68,9 @@ def init_schema(c):
         c.execute('ALTER TABLE lab_capture_streams ADD COLUMN recheck_after_issue INTEGER NOT NULL DEFAULT 0')
     if 'pending_recheck_after_issue' not in columns:
         c.execute('ALTER TABLE lab_capture_streams ADD COLUMN pending_recheck_after_issue INTEGER NOT NULL DEFAULT 0')
+    input_columns={r[1] for r in c.execute('PRAGMA table_info(lab_input_versions)')}
+    if 'deleted' not in input_columns:
+        c.execute('ALTER TABLE lab_input_versions ADD COLUMN deleted INTEGER NOT NULL DEFAULT 0')
     c.execute('''CREATE TABLE IF NOT EXISTS lab_input_rechecks (
         stream_id INTEGER NOT NULL REFERENCES lab_capture_streams(id),issue_key INTEGER NOT NULL,
         PRIMARY KEY(stream_id,issue_key))''')
@@ -95,6 +98,10 @@ def _payload(row):
         value = json.loads(raw)
         if not isinstance(value, dict):
             raise ValueError('invalid_payload')
+        if 'deleted' in row.keys() and row['deleted']:
+            if value.get('deleted') is not True:
+                raise ValueError('invalid_tombstone')
+            return None
         return value
     except (ValueError, TypeError, zlib.error, UnicodeError) as exc:
         raise RuleLabError('archive_corrupt', '实验输入档案校验失败，已保留成绩并停止续算', 409) from exc
@@ -142,6 +149,19 @@ def _put_input(c, stream, kind, value, revision, now):
         payload_hash,payload_json,observed_at,open_at,source_created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)''',
         (stream['source_key'],kind,predictor,issue,revision,content_hash,hashlib.sha256(raw).hexdigest(),raw.decode(),
          value['observed_at'],value.get('open_at'),value.get('source_created_at',value.get('created_at'))))
+
+
+def _put_deleted_input(c, source_key, kind, predictor_id, issue, revision, now, correction_id, previous_hash):
+    issue = _issue(issue)
+    marker = dict(deleted=True, reason='source_correction', correction_id=correction_id,
+        previous_input_hash=previous_hash, issue_no=str(issue))
+    raw = _dump(marker).encode()
+    content_hash = hashlib.sha256(raw).hexdigest()
+    c.execute('''INSERT INTO lab_input_versions(source_key,kind,predictor_id,issue_key,revision,
+        content_hash,payload_hash,payload_json,observed_at,open_at,source_created_at,deleted)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,1)''',
+        (source_key,kind,int(predictor_id),issue,revision,content_hash,
+         hashlib.sha256(raw).hexdigest(),raw.decode(),now,None,None))
 
 
 def _put_coverage(c, stream_id, entry, revision, now):
@@ -239,6 +259,18 @@ def _advance_coverage(c, stream_id, current, through):
     return result
 
 
+def _capture_state(c, stream_id, covered):
+    gap = c.execute('''SELECT x.class FROM lab_input_coverage x WHERE stream_id=? AND issue_key>?
+        AND revision=(SELECT MAX(p.revision) FROM lab_input_coverage p WHERE p.stream_id=x.stream_id AND p.issue_key=x.issue_key)
+        AND class NOT IN ('present','no_prediction','invalid_prediction','source_retracted') ORDER BY issue_key LIMIT 1''',
+        (stream_id,covered)).fetchone()
+    if gap and gap[0]=='archive_gap':
+        return 'archive_gap','部分所需输入缺失，无法声明连续覆盖'
+    if gap:
+        return 'waiting_inputs','部分输入尚未发布，等待重试'
+    return 'idle',''
+
+
 def commit_capture(store, stream_id, expected_revision, *, draws, predictions, coverage, next_issue, now,
                    highest_seen_issue=None, source_identity=None):
     if len(draws)>200 or len(predictions)>200 or len(coverage)>400:
@@ -278,16 +310,198 @@ def commit_capture(store, stream_id, expected_revision, *, draws, predictions, c
         recheck=stream['recheck_after_issue']
         if scanned<=stream['after_issue']:
             recheck=scanned if scanned<stream['after_issue'] else max(0,after-20)
-        gap = c.execute('''SELECT x.class FROM lab_input_coverage x WHERE stream_id=? AND issue_key>?
-            AND revision=(SELECT MAX(p.revision) FROM lab_input_coverage p WHERE p.stream_id=x.stream_id AND p.issue_key=x.issue_key)
-            AND class NOT IN ('present','no_prediction','invalid_prediction') ORDER BY issue_key LIMIT 1''',
-            (stream_id,covered)).fetchone()
-        state = 'archive_gap' if gap and gap[0]=='archive_gap' else 'waiting_inputs' if gap else 'idle'
-        error = '部分所需输入缺失，无法声明连续覆盖' if state=='archive_gap' else ''
+        state,error=_capture_state(c,stream_id,covered)
         c.execute('''UPDATE lab_capture_streams SET revision=revision+1,after_issue=?,highest_seen_issue=?,
             covered_through_issue=?,source_identity=?,last_success_at=?,updated_at=?,state=?,error=?,recheck_after_issue=? WHERE id=?''',
             (after,highest,covered,identity,now,now,state,error,recheck,stream_id))
         return dict(committed=True,revision=expected_revision+1,archive_revision=revision,covered_through_issue=covered)
+
+
+def _capture_verified_range(source, predictor_id, after_issue, now):
+    cursor = _issue(after_issue,zero=True)
+    draws=[];predictions=[];coverage=[];source_identity=None
+    highest_seen=cursor
+    for _ in range(256):
+        page=source.capture_page(predictor_id,after_issue=str(cursor),limit=200,observed_at=now)
+        identity=page.get('source_identity')
+        if not identity or (source_identity and identity!=source_identity):
+            raise RuleLabError('source_changed','分页采集期间预测来源身份发生变化',409)
+        source_identity=identity
+        page_draws=page['draws'];page_coverage=page['coverage']
+        if any(row['class']=='archive_gap' for row in page_coverage):
+            raise RuleLabError('archive_gap','更正后的源数据仍存在期号或预测缺档',409)
+        page_issues=[_issue(row['issue_no']) for row in page_draws]
+        coverage_issues=[_issue(row['issue_no']) for row in page_coverage]
+        if page_issues!=coverage_issues:
+            raise RuleLabError('archive_gap','采集页没有为每期开奖提供一条覆盖证明',409)
+        expected=list(range(cursor+1,cursor+1+len(page_issues)))
+        if page_issues!=expected:
+            raise RuleLabError('archive_gap','更正后的源数据从已覆盖水位起仍不连续',409)
+        if page_draws and _issue(page['next_issue'])!=page_issues[-1]:
+            raise RuleLabError('source_changed','采集页游标与实际开奖期号不一致',409)
+        if page_draws:
+            cursor=page_issues[-1]
+        highest_seen=_issue(page['highest_seen_issue'],zero=True)
+        if highest_seen<cursor:
+            raise RuleLabError('source_changed','源期号水位低于本次采集游标',409)
+        draws.extend(page_draws)
+        predictions.extend(page['predictions'])
+        coverage.extend(page_coverage)
+        if not page['has_more']:
+            if cursor!=highest_seen:
+                raise RuleLabError('archive_gap','源库最高期号尚未完整采集',409)
+            break
+    else:
+        raise RuleLabError('resource_limit','源校正范围超过单次重基线读取预算',409)
+
+    waiting_seen=False
+    for item in coverage:
+        if item['class']=='waiting':
+            waiting_seen=True
+        elif waiting_seen:
+            raise RuleLabError('source_changed','未发布开奖之后又出现了已发布期号',409)
+        elif item['class'] not in COMPLETE_CLASSES:
+            raise RuleLabError('archive_gap','源校正范围包含未确认的覆盖状态',409)
+    return dict(draws=draws,predictions=predictions,coverage=coverage,
+        next_issue=str(cursor),highest_seen_issue=str(highest_seen),source_identity=source_identity)
+
+
+def reconcile_corrected_streams(store, source, stream_ids, *, correction_id,
+                                retracted_coverage, withdrawn_inputs, now):
+    """Rebase shared capture watermarks after an audited upstream source correction."""
+    if not isinstance(correction_id,str) or not correction_id.strip() or len(correction_id)>120:
+        raise ValueError('来源更正标识无效')
+    if not isinstance(stream_ids,(list,tuple)) or not stream_ids or len(set(stream_ids))!=len(stream_ids):
+        raise ValueError('来源流列表无效')
+    if not isinstance(retracted_coverage,(list,tuple)) or not retracted_coverage:
+        raise ValueError('缺少要撤回的覆盖证据')
+    if not isinstance(withdrawn_inputs,(list,tuple)) or not withdrawn_inputs:
+        raise ValueError('缺少要撤回的输入版本证据')
+    _time(now)
+    snapshots=[]
+    with store._connect() as c:
+        for stream_id in stream_ids:
+            stream=c.execute('SELECT * FROM lab_capture_streams WHERE id=?',(stream_id,)).fetchone()
+            if stream is None:
+                raise RuleLabError('not_found','输入采集来源不存在',404)
+            if int(stream['after_issue'])<int(stream['covered_through_issue']):
+                raise RuleLabError('invalid_transition','采集流游标落后于已验证覆盖水位',409)
+            active=c.execute('''SELECT 1 FROM lab_segments g JOIN lab_series s ON s.id=g.series_id
+                WHERE s.stream_id=? AND g.status IN ('queued','running','paused') LIMIT 1''',(stream_id,)).fetchone()
+            if active:
+                raise RuleLabError('segment_active','该输入流仍有追加段运行，暂不能重基线',409)
+            snapshots.append(dict(stream))
+    source_keys={item['source_key'] for item in snapshots}
+    if len(source_keys)!=1:
+        raise RuleLabError('invalid_input','重基线的采集流必须属于同一来源',409)
+
+    captures=[]
+    for stream in snapshots:
+        page=_capture_verified_range(source,stream['predictor_id'],stream['covered_through_issue'],now)
+        if page['source_identity']!=stream['source_identity']:
+            raise RuleLabError('source_changed','源更正后的来源身份与原归档不同',409)
+        retracted_keys={_issue(item['issue_no']) for item in retracted_coverage}
+        captured_keys={_issue(item['issue_no']) for item in page['coverage']}
+        if retracted_keys & captured_keys:
+            raise RuleLabError('invalid_input','撤回的期号仍出现在更正后的源数据中',409)
+        captures.append(dict(stream=stream,page=page))
+
+    draw_manifests=[[(row['issue_no'],row['input_hash']) for row in item['page']['draws']] for item in captures]
+    if any(manifest!=draw_manifests[0] for manifest in draw_manifests[1:]):
+        raise RuleLabError('source_changed','共享来源的开奖输入在重基线期间发生变化',409)
+
+    store._require_space(reserve=True)
+    with store._connect(write=True,reserve=True) as c:
+        current=[]
+        for snapshot in snapshots:
+            row=c.execute('SELECT * FROM lab_capture_streams WHERE id=?',(snapshot['id'],)).fetchone()
+            if row is None or row['revision']!=snapshot['revision']:
+                raise RuleLabError('stale_revision','采集流在重基线前已变化，请重新预览',409)
+            if row['source_identity']!=snapshot['source_identity'] or row['covered_through_issue']!=snapshot['covered_through_issue']:
+                raise RuleLabError('source_changed','采集流边界或来源身份已变化，请重新核对',409)
+            active=c.execute('''SELECT 1 FROM lab_segments g JOIN lab_series s ON s.id=g.series_id
+                WHERE s.stream_id=? AND g.status IN ('queued','running','paused') LIMIT 1''',(row['id'],)).fetchone()
+            if active:
+                raise RuleLabError('segment_active','该输入流已有追加段开始，重基线已取消',409)
+            current.append(dict(row))
+
+        for marker in retracted_coverage:
+            issue=_issue(marker['issue_no'])
+            expected_class=marker['expected_class']
+            expected_details=marker['expected_details']
+            if expected_class not in ('archive_gap','waiting','no_prediction','invalid_prediction','present'):
+                raise ValueError('旧覆盖类型无效')
+            for stream in current:
+                old=c.execute('''SELECT class,details_json FROM lab_input_coverage WHERE stream_id=? AND issue_key=?
+                    ORDER BY revision DESC LIMIT 1''',(stream['id'],issue)).fetchone()
+                if old is None:
+                    continue
+                if old['class']=='source_retracted':
+                    details=json.loads(old['details_json'])
+                    if details.get('correction_id')==correction_id:
+                        continue
+                if old['class']!=expected_class or json.loads(old['details_json'])!=expected_details:
+                    raise RuleLabError('source_changed','待撤回的覆盖记录与预期更正不一致',409)
+
+        for item in withdrawn_inputs:
+            kind=item['kind'];predictor_id=int(item['predictor_id']);issue=_issue(item['issue_no'])
+            if kind not in ('draw','prediction') or (kind=='draw' and predictor_id!=0):
+                raise ValueError('待撤回的输入类型无效')
+            prior=read_input(c,current[0]['source_key'],kind,predictor_id,issue)
+            if prior is not None and prior.get('input_hash')!=item['expected_input_hash']:
+                raise RuleLabError('source_changed','待撤回的输入版本与预期更正不一致',409)
+            if prior is None:
+                latest=c.execute('''SELECT deleted,payload_json FROM lab_input_versions WHERE source_key=? AND kind=?
+                    AND predictor_id=? AND issue_key=? ORDER BY revision DESC LIMIT 1''',
+                    (current[0]['source_key'],kind,predictor_id,issue)).fetchone()
+                if latest and latest['deleted']:
+                    marker=json.loads(latest['payload_json'] or '{}')
+                    if marker.get('correction_id')!=correction_id:
+                        raise RuleLabError('source_changed','该输入期号已有另一条撤回记录',409)
+            if any(issue==_issue(row['issue_no']) for capture in captures for row in capture['page']['draws']):
+                raise RuleLabError('source_changed','撤回期号仍存在于更正后的开奖数据中',409)
+
+        correction_revision=_new_revision(c,now)
+        for item in withdrawn_inputs:
+            kind=item['kind'];predictor_id=int(item['predictor_id']);issue=_issue(item['issue_no'])
+            latest=c.execute('''SELECT deleted,payload_json FROM lab_input_versions WHERE source_key=? AND kind=?
+                AND predictor_id=? AND issue_key=? ORDER BY revision DESC LIMIT 1''',
+                (current[0]['source_key'],kind,predictor_id,issue)).fetchone()
+            if not latest or not latest['deleted']:
+                _put_deleted_input(c,current[0]['source_key'],kind,predictor_id,issue,
+                    correction_revision,now,correction_id,item['expected_input_hash'])
+
+        for stream in current:
+            for marker in retracted_coverage:
+                details=dict(reason='superseded_by_source_correction',correction_id=correction_id,
+                    previous_class=marker['expected_class'],previous_details=marker['expected_details'])
+                _put_coverage(c,stream['id'],dict(issue_no=marker['issue_no'],
+                    **{'class':'source_retracted'},details=details),correction_revision,now)
+                c.execute('DELETE FROM lab_input_rechecks WHERE stream_id=? AND issue_key=?',
+                    (stream['id'],_issue(marker['issue_no'])))
+
+        results=[]
+        for capture in captures:
+            old=next(row for row in current if row['id']==capture['stream']['id'])
+            page=capture['page']
+            _save_page(c,old,page['draws'],page['predictions'],page['coverage'],now)
+            after=_issue(page['next_issue'],zero=True)
+            highest=_issue(page['highest_seen_issue'],zero=True)
+            covered=_advance_coverage(c,old['id'],old['covered_through_issue'],after)
+            state,error=_capture_state(c,old['id'],covered)
+            if state=='archive_gap':
+                raise RuleLabError('archive_gap','更正后的采集范围仍未形成连续覆盖',409)
+            recheck=max(0,after-20)
+            c.execute('''UPDATE lab_capture_streams SET revision=revision+1,after_issue=?,highest_seen_issue=?,
+                covered_through_issue=?,source_identity=?,last_success_at=?,updated_at=?,state=?,error=?,recheck_after_issue=?
+                WHERE id=?''',(after,highest,covered,old['source_identity'],now,now,state,error,recheck,old['id']))
+            c.execute('''UPDATE lab_series SET state='idle',error='',revision=revision+1,updated_at=? WHERE stream_id=?''',
+                (now,old['id']))
+            c.execute('''UPDATE lab_studies SET error='',updated_at=? WHERE id IN
+                (SELECT owner_id FROM lab_series WHERE stream_id=? AND owner_kind='study')''',(now,old['id']))
+            results.append(dict(stream_id=old['id'],predictor_id=old['predictor_id'],after_issue=after,
+                highest_seen_issue=highest,covered_through_issue=covered,state=state))
+        return dict(correction_id=correction_id,correction_revision=correction_revision,streams=results)
 
 
 def capture_work_items(store, *, now, limit=10):

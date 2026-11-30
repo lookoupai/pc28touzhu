@@ -27,7 +27,7 @@
     const studyNames={paused:'已暂停',queued:'等待运行额度',running:'比较中',completed:'全部完成',error:'比较异常',resource_paused:'资源限制暂停',deleting:'删除中'};
     const monthStatus={complete:'完整月份',no_samples:'完整月份 · 无交易',partial:'部分月份',not_replayed:'尚未回放',not_observed:'尚未观察',pending:'等待结算'};
     const continuationNames={disabled:'未启用',idle:'等待追加',catching_up:'正在保存后续数据',waiting_inputs:'等待输入齐备',running:'正在追加计算',paused:'本段计算已暂停',archive_gap:'输入档案有缺口',storage_paused:'存储预算暂停',source_unavailable:'来源暂不可用',error:'续算异常'};
-    const coverageNames={present:'已有预测',no_prediction:'已确认无可用预测',invalid_prediction:'预测格式无效',waiting:'等待核对',archive_gap:'输入已缺失',complete:'覆盖完整',known_skips:'包含已知跳过',conflict:'输入存在冲突'};
+    const coverageNames={present:'已有预测',no_prediction:'已确认无可用预测',invalid_prediction:'预测格式无效',waiting:'等待核对',archive_gap:'输入已缺失',source_retracted:'上游更正已撤回',complete:'覆盖完整',known_skips:'包含已知跳过',conflict:'输入存在冲突'};
     const segmentNames={queued:'等待计算',running:'计算中',paused:'计算已暂停',completed:'本段计算完成',error:'处理异常',resource_paused:'存储预算暂停'};
 
     function element(tag, text, className) {
@@ -593,7 +593,7 @@
             $(id).disabled=locked()||!state.performance?.available||state.performance.mode===mode;
             $(id).setAttribute('aria-pressed',String(state.performance?.mode===mode));
         });
-        if(state.preview)$("labCreateStudyButton").disabled=locked()||state.preview.new_experiments>state.preview.capacity.remaining_saved||state.preview.candidate_count<2;
+        if(state.preview)$("labCreateStudyButton").disabled=locked()||state.preview.candidate_count<2;
         const management=state.management,managementBlocked=locked()||!management?.preview||Boolean(management?.pending);
         ['labManageBatchButton','labManageStudyButton','labStorageRefresh'].forEach(id=>$(id).disabled=locked());
         ['labRenameSave','labManagementEdit','labManagementFork','labManagementDelete','labDefinitionSave'].forEach(id=>$(id).disabled=managementBlocked);
@@ -637,7 +637,7 @@
             $("labSettlementSummary").append(row);
         });
         const limits = options.limits;
-        $("labBudgetDescription").textContent = "默认省资源CPU上限0.2核，加速上限1核；内存上限 " + bytes(limits.memory_max_bytes) + "；全服务最多同时运行 " + limits.max_running_experiments + " 个实验、保存 " + limits.max_total_experiments + " 个实验。长期保留模拟成绩和日/月结果，已结算逐笔及已结束轮次不保留。当前生效档位见上方运行速度。";
+        $("labBudgetDescription").textContent = "默认省资源CPU上限0.2核，加速上限1核；内存上限 " + bytes(limits.memory_max_bytes) + "；全服务最多同时运行 " + limits.max_running_experiments + " 个实验版本，保存增长受实验目录实际空间预算控制。长期保留模拟成绩和日/月结果，已结算逐笔及已结束轮次不保留。当前生效档位见上方运行速度。";
         $("labDateHelp").textContent = "日期按北京时间计算，最多回测 " + limits.max_backtest_days + " 天；仅使用实际留存的数据。";
         $("labStartDate").max = today(); $("labEndDate").max = today();
         updatePreview();
@@ -1127,7 +1127,7 @@
         if(locked()||!state.batch)return;state.loading=true;updateControls();
         try{state.preview=await request(base+'/batches/'+state.batch.id+'/comparison-preview');state.studyRequest=null;
             $("labStudyName").value=(state.batch.name+' · 风控比较').slice(0,80);$("labComparisonPreview").hidden=false;
-            const p=state.preview,c=p.capacity;$("labComparisonCapacity").textContent='将新建 '+p.new_experiments+' 个版本；当前已保存 '+c.saved+'，创建后 '+(c.saved+p.new_experiments)+' / '+c.max_saved+'；剩余容量 '+c.remaining_saved+'。最多同时运行 '+c.max_running+' 个，其他方案排队。';
+            const p=state.preview,c=p.capacity;$("labComparisonCapacity").textContent='将新建 '+p.new_experiments+' 个版本；当前已保存 '+c.saved+'。保存增长受实验目录空间预算控制；最多同时运行 '+c.max_running+' 个版本，其他方案排队。';
             $("labComparisonVariants").replaceChildren();p.variants.forEach(v=>$("labComparisonVariants").append(element('p',v.label+'：'+(v.available?v.changes.join('；'):'不可用 — '+v.reason))));feedback('labComparisonFeedback','',false);
         }catch(error){feedback('statusMessage',error.message,true);}finally{state.loading=false;updateControls();}
     }

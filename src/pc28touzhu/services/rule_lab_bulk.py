@@ -8,7 +8,7 @@ import re
 from pc28touzhu.domain.rule_lab import METRICS
 from pc28touzhu.domain.rule_lab_risk import normalize_risk_policy
 from pc28touzhu.domain.rule_lab_comparison import risk_variants
-from pc28touzhu.services.rule_lab_store import RuleLabError, _dump, _load, MAX_BATCHES_PER_USER
+from pc28touzhu.services.rule_lab_store import RuleLabError, _dump, _load
 from pc28touzhu.services.rule_lab_templates import (
     validate_request, fingerprint, receipt, save_receipt, resolve_risk,
 )
@@ -22,15 +22,18 @@ STUDY_FIELDS=('source_batch_id','condition_keys','settlement_rule_ids','candidat
 def capacity(store,c,user_id):
     result=store._capacity(c)
     count=c.execute('SELECT COUNT(*) FROM lab_batches WHERE user_id=?',(user_id,)).fetchone()[0]
-    return dict(result,saved_batches=count,max_batches=MAX_BATCHES_PER_USER,remaining_batches=max(0,MAX_BATCHES_PER_USER-count))
+    from pc28touzhu.services.rule_lab_storage import directory_bytes
+    used=directory_bytes(store.db_path.parent)
+    return dict(result,saved_batches=count,max_batches=None,remaining_batches=None,
+        storage_used_bytes=used,storage_budget_bytes=store.budget_bytes,
+        storage_threshold_bytes=int(store.budget_bytes*.8),
+        storage_available=used<int(store.budget_bytes*.8))
 
 
-def blockers_for(cap,batches,experiments):
+def blockers_for(cap):
     blockers=[]
-    if cap['remaining_saved']<experiments:
-        blockers.append(dict(code='capacity_exceeded',message='保存版本额度不足，还需释放%s个版本'%(experiments-cap['remaining_saved'])))
-    if cap['remaining_batches']<batches:
-        blockers.append(dict(code='capacity_exceeded',message='当前账号批次额度不足，还需释放%s个批次'%(batches-cap['remaining_batches'])))
+    if not cap.get('storage_available',True):
+        blockers.append(dict(code='storage_limit',message='实验目录已达到新增工作的空间门槛，请先释放已完成数据或提高实际目录预算'))
     return blockers
 
 
@@ -84,7 +87,7 @@ def _bulk_preview(service,user_id,rows,warnings,*,c=None):
         with service.store._connect() as connection:cap=capacity(service.store,connection,user_id)
     else:cap=capacity(service.store,c,user_id)
     count=sum(len(row['experiments']) for row in rows)
-    blockers=blockers_for(cap,len(rows),count)
+    blockers=blockers_for(cap)
     batches=[]
     for row in rows:
         config=row['config']
@@ -229,7 +232,7 @@ def _study_selection(service,c,user_id,payload):
             risk_template_snapshot=snapshot,changes=_changes(original,policy)))
     if not 2<=len(variants)<=12:raise RuleLabError('invalid_input','去重后需要2至12个有效风控方案（包含基准）')
     source_revision=_configuration(c,[batch]);cap=capacity(service.store,c,user_id)
-    blocked=blockers_for(cap,len(variants),len(experiments)*len(variants))
+    blocked=blockers_for(cap)
     conditions=list({e['condition_key']:_load(e['condition_json']) for e in experiments}.values())
     selected_rules=list({e['settlement_rule_id']:dict(id=e['settlement_rule_id'],name=_load(e['settlement_snapshot_json'])['rule']['name']) for e in experiments}.values())
     # Runtime stats and cursor changes are deliberately absent from preview identity.

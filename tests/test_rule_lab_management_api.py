@@ -130,9 +130,9 @@ class ManagementApiTests(unittest.TestCase):
         self.assertEqual(mismatch['json']['code'],'confirmation_mismatch')
         oversized=self.request(self.path+'/rename',self.payload('oversized',preview,name='x'*17000))
         self.assertEqual(oversized['status_code'],400)
-        with patch('pc28touzhu.services.rule_lab_store.MAX_TOTAL_EXPERIMENTS',2):
+        with patch.object(self.store,'_require_space',side_effect=fixture.api_fixture.RuleLabError('storage_limit','模拟空间已满',503)):
             failed=self.request(self.path+'/fork',self.payload('full-fork',preview,config=self.config()))
-        self.assertEqual(failed['status_code'],409,failed)
+        self.assertEqual(failed['status_code'],503,failed)
         self.assertEqual(self.contents(),before)
 
     def test_study_rename_and_explicit_dependency_delete(self):

@@ -64,8 +64,7 @@ class StakingApiTests(unittest.TestCase):
         self.call('/staking-studies',req,code=409)
         with self.store._connect() as c:self.assertEqual(c.execute('SELECT COUNT(*) FROM lab_batches').fetchone()[0],before)
         raw=self.study_input(b,e)
-        with patch('pc28touzhu.services.rule_lab_bulk.capacity',return_value=dict(remaining_saved=1,remaining_batches=80)):
-            preview=self.call('/staking-studies/preview',raw);self.assertFalse(preview['available'])
+        preview=self.call('/staking-studies/preview',raw);self.assertTrue(preview['available'])
 
     def test_origin_can_be_deleted_and_whole_study_delete_has_no_self_dependency(self):
         b,e=self.selected_source();raw=self.study_input(b,e);preview=self.call('/staking-studies/preview',raw)

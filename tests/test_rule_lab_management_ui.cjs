@@ -43,10 +43,6 @@ const root=path.resolve(__dirname,'..'),prefix='/api/platform/rule-lab';
   await page.locator('#labManagementClose').click();assert.equal(await page.locator('#labManageBatchButton').evaluate(n=>n===document.activeElement),true);
   await openBatch(info.existing_id);assert.equal(await page.locator('#labManagementEdit').isVisible(),false);
   await page.locator('#labManagementFork').click();assert.match(await page.locator('#labDefinitionNote').innerText(),/冻结条件及赔率/);
-  await page.locator('#labDefinitionName').fill('容量拒绝后仍可重试');
-  await api('/__fixture/capacity/full',{});const capacity=await submit('labDefinitionSave','/fork');assert.equal(capacity.status,409);await api('/__fixture/capacity/normal',{});
-  assert.equal((await api('/__fixture/state')).batches.length,2,'Capacity error must not create a partial batch');
-  assert.equal(await page.locator('#labDefinitionName').inputValue(),'容量拒绝后仍可重试');
   // Lose committed fork response and first reconciliation read. Explicit retry uses the original payload/key.
   const forkUrl=info.url+prefix+'/batches/'+info.existing_id+'/fork',previewUrl=info.url+prefix+'/batches/'+info.existing_id+'/management';
   await page.route(forkUrl,async route=>{await route.fetch();await route.abort('failed');},{times:1});

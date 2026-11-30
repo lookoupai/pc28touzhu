@@ -10,6 +10,7 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 from pathlib import Path
+from unittest.mock import patch
 
 from pc28touzhu.api.app import PlatformApiApplication, build_testing_environ
 from pc28touzhu.auth import SESSION_COOKIE_NAME, build_session_cookie_value
@@ -17,7 +18,7 @@ from pc28touzhu.domain.rule_lab import build_experiments, normalize_batch_payloa
 from pc28touzhu.rule_lab_worker import RuleLabWorker
 from pc28touzhu.services.rule_lab_service import RuleLabService
 from pc28touzhu.services.rule_lab_source import RuleLabSource
-from pc28touzhu.services.rule_lab_store import MAX_TOTAL_EXPERIMENTS, RuleLabError, RuleLabStore
+from pc28touzhu.services.rule_lab_store import RuleLabError, RuleLabStore
 from tests.test_api import FakeRepository
 from tests.test_rule_lab_source import SourceFixture, UTC, stamp
 
@@ -167,23 +168,14 @@ class RuleLabIndependentQaTests(unittest.TestCase):
         self.assertEqual(sorted(results), ['capacity_exceeded', 'running', 'running'])
         self.assertEqual(len([b for b in store.list_work_batches() if b['status'] == 'running']), 2)
 
-    def test_total_limit_is_atomic_for_last_two_creations(self):
+    def test_storage_limit_is_atomic_for_batch_creation(self):
         store = self.ledger()
-        for _ in range(MAX_TOTAL_EXPERIMENTS//50-1):
-            self.batch(store, mode='live', start=False)
-        barrier = threading.Barrier(2)
-        def create(uid):
-            barrier.wait(timeout=5)
-            try:
-                self.batch(store, user_id=uid, mode='live', start=False)
-                return 'created'
-            except RuleLabError as error:
-                return error.code
-        with ThreadPoolExecutor(max_workers=2) as executor:
-            results = list(executor.map(create, (2, 3)))
-        self.assertEqual(sorted(results), ['capacity_exceeded', 'created'])
+        with patch.object(store,'_require_space',side_effect=RuleLabError('storage_limit','模拟空间已满',503)):
+            with self.assertRaises(RuleLabError) as error:
+                self.batch(store, mode='live', start=False)
+        self.assertEqual(error.exception.code,'storage_limit')
         with sqlite3.connect(store.db_path) as connection:
-            self.assertEqual(connection.execute('SELECT count(*) FROM lab_experiments').fetchone()[0], MAX_TOTAL_EXPERIMENTS)
+            self.assertEqual(connection.execute('SELECT count(*) FROM lab_batches').fetchone()[0],0)
 
     def test_malformed_json_value_types_are_client_errors_without_partial_batches(self):
         fixture = SourceFixture(self.root / 'source.db')

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import copy
 from pc28touzhu.domain.rule_lab import normalize_batch_payload
-from pc28touzhu.services.rule_lab_store import RuleLabError,_dump,_load,MAX_BATCHES_PER_USER
+from pc28touzhu.services.rule_lab_store import RuleLabError,_dump,_load
 from pc28touzhu.services.rule_lab_templates import validate_request,receipt,save_receipt,fingerprint
 from pc28touzhu.services.rule_lab_management import _insert_batch
 
@@ -144,8 +144,6 @@ def create_from_favorite(service,uid,fid,payload,*,now):
         if previous:return previous
         current=_owned(c,uid,fid)
         if type(payload['expected_revision']) is not int or payload['expected_revision']!=current['revision']:raise RuleLabError('stale_revision','候选已修改，请刷新',409)
-        if service.store._capacity(c)['remaining_saved']<1 or c.execute('SELECT COUNT(*) FROM lab_batches WHERE user_id=?',(uid,)).fetchone()[0]>=MAX_BATCHES_PER_USER:
-            raise RuleLabError('capacity_exceeded','实验保存容量不足',409)
         service.store._require_space();bid=_insert_batch(c,uid,config,predictor['name'],definitions,now)
         result=dict(created=True,batch=service.store._batch(c,service.store._owned(c,uid,bid)),generated_count=1,favorite_id=fid)
         save_receipt(c,uid,action,payload,result,now);return result
