@@ -193,9 +193,9 @@
                                 <p id="cyclePolicyHint" class="meta-line wide"></p>
                                 <label class="field cycle-rule-field">
                                     <span>每个方案每天最多启动（轮）</span>
-                                    <input id="cycleMaxStartsInput" name="cycle_max_starts" class="text-input" type="number" min="1" max="1000" step="1" value="1" required aria-describedby="cycleQuotaHint cyclePolicyError">
+                                    <input id="cycleMaxStartsInput" name="cycle_max_starts" class="text-input" type="number" min="0" max="1000" step="1" value="1" required aria-describedby="cycleQuotaHint cyclePolicyError">
                                 </label>
-                                <p id="cycleQuotaHint" class="meta-line cycle-rule-field">按北京时间启动日计数，首次启动也计 1 轮；跨日继续运行的旧轮不占今天新开额度。同一轮投递到多个群只计一次。</p>
+                                <p id="cycleQuotaHint" class="meta-line cycle-rule-field">填 0 表示不限，日风控仍生效。按北京时间启动日计数，首次启动也计 1 轮；跨日继续运行的旧轮不占今天新开额度。同一轮投递到多个群只计一次。</p>
                                 <label id="cycleWindowQuotaField" class="field cycle-rule-field" hidden>
                                     <span>每个方案每个时段最多启动（轮）</span>
                                     <input id="cycleWindowMaxStartsInput" name="cycle_window_max_starts" class="text-input" type="number" min="0" max="1000" step="1" value="1" aria-label="每个方案每个时段最多启动（轮）" aria-describedby="cycleWindowQuotaHint cyclePolicyError">

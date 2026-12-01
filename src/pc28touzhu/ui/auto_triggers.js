@@ -621,7 +621,7 @@
             return '<section class="cycle-runtime-card" tabindex="-1" data-cycle-subscription="' + escapeHtml(runtime.subscription_id) + '">' +
                 '<div class="cycle-runtime-head"><strong>' + escapeHtml(name) + '</strong><span class="cycle-state">' + escapeHtml(cycleStatusLabels[runtime.status] || "状态未知") + '</span></div>' +
                 (runtime.outside_scope ? '<p class="meta-line">已移出规则范围，仅保留运行记录</p>' : '') +
-                '<p class="meta-line">' + escapeHtml(runtime.stat_date || state.statDate) + ' · 所选日已启动 ' + escapeHtml(cycleNumber(runtime.starts_today)) + ' / ' + escapeHtml(cycleNumber(runtime.max_starts_per_day)) + ' 轮</p>' +
+                '<p class="meta-line">' + escapeHtml(runtime.stat_date || state.statDate) + ' · 所选日已启动 ' + escapeHtml(cycleNumber(runtime.starts_today)) + ' / ' + escapeHtml(runtime.max_starts_per_day === 0 ? '不限' : cycleNumber(runtime.max_starts_per_day)) + ' 轮</p>' +
                 ((runtime.window_starts || []).length ? '<p class="meta-line">各时段已启动：' + escapeHtml(runtime.window_starts.map(window => window.start + ' ' + window.starts_count + ' / ' + (runtime.max_starts_per_window === 0 ? '不限' : runtime.max_starts_per_window)).join('；')) + '</p>' : '') +
                 (startDate ? '<p class="meta-line">当前或最近一轮启动日：' + escapeHtml(startDate) + (runtime.status === "running" && startDate < todayDateString() ? ' · 上一日启动，当前仍在运行' : '') + '</p>' : '') +
                 (reason ? '<p class="meta-line">' + escapeHtml(reason) + '</p>' : '') +
@@ -668,7 +668,7 @@
         const windows = rule.trigger_mode === 'condition' ? '' : (rule.schedule?.windows || []).map(w => w.start + '–' + w.end).join(' / ');
         const timing = windows ? ('北京时间 ' + windows) : '满足配置条件时';
         const hasRoll = state.subscriptions.some(sub => (rule.scope_mode === 'all_subscriptions' || (rule.subscription_ids || []).includes(Number(sub.id))) && sub.strategy_v2?.staking_policy?.mode === 'win_streak_roll');
-        const quota = hasRoll && rule.cycle_policy?.mode === 'rule' ? ' · 过关每个方案每日最多 ' + rule.cycle_policy.max_starts_per_day + ' 轮。' : ' · 按配置的条件、时段和冷却启动。';
+        const quota = hasRoll && rule.cycle_policy?.mode === 'rule' ? (rule.cycle_policy.max_starts_per_day === 0 ? ' · 过关每日开轮不限，仍受风控约束。' : ' · 过关每个方案每日最多 ' + rule.cycle_policy.max_starts_per_day + ' 轮。') : ' · 按配置的条件、时段和冷却启动。';
         const windowQuota = hasRoll && windows && rule.cycle_policy?.mode === 'rule' ? ((rule.cycle_policy.max_starts_per_window ?? 1) === 0 ? ' 每个时段不限轮数。' : ' 每个时段最多 ' + (rule.cycle_policy.max_starts_per_window ?? 1) + ' 轮。') : '';
         const carryHint = windows ? (rule.schedule?.allow_pre_window_signal ? ' 允许时段前仍有效信号。' : ' 仅时段内新信号。') : '';
         box.textContent = ruleLaunchSummary(rule) + '\n' + timing + quota + windowQuota + carryHint +
@@ -962,6 +962,10 @@
         return overrides;
     }
 
+    function routeStakeAmountKey(policy) {
+        return policy.mode === 'martingale' ? 'base_stake' : policy.mode === 'win_streak_roll' ? 'base_amount' : 'fixed_amount';
+    }
+
     function routeRowHtml(route, index) {
         const item = route || {};
         const routeRiskMode = item.route_risk_mode || (item.risk_mode === "override" ? "override" : (item.risk_mode === "disabled" ? "disabled" : "inherit_rule"));
@@ -975,6 +979,8 @@
         const settlementPolicy = item.settlement_policy || {};
         const oddsValues = routeOddsValues(settlementPolicy.settlement_rule_id || "pc28_netdisk_regular", settlementPolicy.odds_overrides);
         const stakingPolicy = item.staking_policy || {};
+        const amountLabel = stakingPolicy.mode === 'martingale' ? '起注金额（倍投）' : stakingPolicy.mode === 'win_streak_roll' ? '每轮起始金额（过关）' : '固定金额（双组/杀组按每组合）';
+        const overrideLabel = {martingale:'独立金额（倍投）',win_streak_roll:'独立金额（过关）',follow_source:'跟随来源金额（独立设置）'}[stakingPolicy.mode] || '固定金额';
         const playFilter = item.play_filter || {};
         return '' +
             '<article class="route-card" data-route-index="' + escapeHtml(index) + '">' +
@@ -997,6 +1003,7 @@
                     '</div>' +
                     '<label class="field"><span>方案风控</span><select class="text-input route-subscription-risk-mode">' + options([["inherit_rule", "继承规则默认"], ["inherit_subscription", "继承跟单方案"], ["override", "单独设置"], ["disabled", "关闭"]], subscriptionRiskMode) + '</select></label>' +
                     '<div class="route-subscription-risk-fields">' +
+                        '<label class="check-row"><input class="route-subscription-risk-enabled" type="checkbox"' + (subscriptionRiskControl.enabled !== false ? ' checked' : '') + '><span>启用方案风控</span></label>' +
                         '<label class="field"><span>方案止盈</span><input class="text-input route-subscription-profit-target" type="number" min="0" step="0.01" value="' + escapeHtml(subscriptionRiskControl.profit_target || 0) + '"></label>' +
                         '<label class="field"><span>方案止损</span><input class="text-input route-subscription-loss-limit" type="number" min="0" step="0.01" value="' + escapeHtml(subscriptionRiskControl.loss_limit || 0) + '"></label>' +
                     '</div>' +
@@ -1009,8 +1016,8 @@
                         '<p class="field-hint route-settlement-hint">' + escapeHtml(oddsValues.refundHint) + '</p>' +
                         '<button class="ghost-btn reset-route-odds-btn" type="button">恢复预设</button>' +
                     '</div>' +
-                    '<label class="field"><span>投注</span><select class="text-input route-staking-mode">' + options([["inherit", "继承跟单方案"], ["override", "固定金额"]], stakingMode) + '</select></label>' +
-                    '<label class="field route-staking-field"><span>固定金额（双组/杀组按每组合）</span><input class="text-input route-fixed-amount" type="number" min="0.01" step="0.01" value="' + escapeHtml(stakingPolicy.fixed_amount || 10) + '"></label>' +
+                    '<label class="field"><span>投注</span><select class="text-input route-staking-mode">' + options([["inherit", "继承跟单方案"], ["override", overrideLabel]], stakingMode) + '</select></label>' +
+                    '<label class="field route-staking-field"><span>' + amountLabel + '</span><input class="text-input route-fixed-amount" type="number" min="0.01" step="0.01" value="' + escapeHtml(stakingPolicy[routeStakeAmountKey(stakingPolicy)] ?? 10) + '"></label>' +
                     '<label class="field"><span>玩法</span><select class="text-input route-play-filter-mode">' + options([["inherit", "继承规则动作"], ["keep", "保持跟单方案"], ["matched_metric", "命中玩法"], ["fixed_metric", "固定玩法"]], playFilterMode) + '</select></label>' +
                     '<label class="field route-fixed-metric-field"><span>固定玩法</span><select class="text-input route-fixed-metric">' + options(metricOptions, playFilter.fixed_metric || "big_small") + '</select></label>' +
                     '<label class="field"><span>模板</span><select class="text-input route-template-mode">' + options([["target_default", "群组默认"], ["override", "单独模板"]], templateMode) + '</select></label>' +
@@ -1031,7 +1038,7 @@
         card.querySelectorAll(".route-settlement-field").forEach(function (field) {
             field.hidden = settlementMode !== "override";
         });
-        card.querySelector(".route-staking-field").hidden = stakingMode !== "override";
+        card.querySelector(".route-staking-field").hidden = stakingMode !== "override" || card._savedRoute?.staking_policy?.mode === 'follow_source';
         card.querySelector(".route-fixed-metric-field").hidden = playFilterMode !== "fixed_metric";
         card.querySelector(".route-template-field").hidden = templateMode !== "override";
     }
@@ -1039,7 +1046,10 @@
     function renderRoutes(routes) {
         const items = routes || [];
         $("routeRows").innerHTML = items.map(routeRowHtml).join("");
-        $("routeRows").querySelectorAll(".route-card").forEach(updateRouteRowVisibility);
+        $("routeRows").querySelectorAll(".route-card").forEach(function (card, index) {
+            card._savedRoute = JSON.parse(JSON.stringify(items[index] || {}));
+            updateRouteRowVisibility(card);
+        });
     }
 
     function updateConditionRowVisibility(row, preferDefaultOperator) {
@@ -1159,11 +1169,11 @@
             const result=await request('/api/platform/auto-trigger-rules/'+rule.id+'/lab-origin');
             if(revision!==labOriginRevision||String(rule.id)!==state.editingRuleId)return;
             const item=result.origin;if(!item){target.hidden=true;return;}
-            target.replaceChildren(originNode('h3','来源实验'),originNode('p',item.source_name+' · '+item.experiment_name),originNode('p','创建于 '+item.created_at+' · '+(item.adoption_mode==='condition_only'?'仅采用实验条件':'由实验配置创建')));
+            target.replaceChildren(originNode('h3','来源实验'),originNode('p',item.source_name+' · '+item.experiment_name),originNode('p','创建于 '+item.created_at+' · '+(item.adoption_mode==='condition_only'?'仅采用实验条件':item.adoption_mode==='reuse_experiment_settings'?'复用方案，按实验配置':'由实验配置创建')));
             target.append(originNode('p',(item.condition_changed?'条件已调整':'条件与创建时一致')+'；'+(item.execution_changed?'执行配置已调整或无法核对':'执行配置与创建时一致')));
             if(item.source_available===true&&/^\/(?!\/)/.test(item.experiment_url||'')){const a=originNode('a','查看来源实验');a.href=item.experiment_url;target.append(a);}else target.append(originNode('p',item.source_available===false?'原实验已不可用，保留创建时快照。':'暂时无法核对原实验，创建时快照仍可查看。'));
-            const snapshot=item.snapshot||{},source=snapshot.source||{},experiment=snapshot.experiment||{},sub=snapshot.subscription||{},savedRule=snapshot.rule||{},odds=experiment.settlement_snapshot?.resolved_odds||experiment.settlement_snapshot?.implemented_odds||source.settlement_odds||{};
-            const frozen=originNode('details');frozen.append(originNode('summary','查看创建时配置'),originSummary([['预测来源',source.predictor_name||'未记录'],['实验条件',conditionText(source.condition||item.original_condition||{})],['实验赔率',(source.settlement_rule_name||'')+' · '+originValue(odds[source.metric]??odds)],['实验注额',originMoney(source.stake_amount)],['实验单轮风控',originRisk(source.risk_policy?.round)],['实验日风控',originRisk(source.risk_policy?.day)],['实验资金设置',source.staking_policy?.mode?originValue(source.staking_policy):'固定金额，无有限本金约束'],['采用跟单方案',snapshot.subscription_name||item.subscription_name],['采用资金策略',originStaking(sub.staking_policy)],['采用结算设置',originSettlement(snapshot.creation_settlement_snapshot,source.metric,sub.settlement_policy)],['采用单轮风控',originRisk(sub.risk_control)],['采用日风控',originRisk(savedRule.daily_risk_control)],['冷却与启动次数',(savedRule.cooldown_issues??0)+' 期；每日最多 '+(savedRule.cycle_policy?.max_starts_per_day??'未记录')+' 次']]));
+            const snapshot=item.snapshot||{},source=snapshot.source||{},experiment=snapshot.experiment||{},sub=snapshot.execution_subscription||snapshot.subscription||{},savedRule=snapshot.rule||{},odds=experiment.settlement_snapshot?.resolved_odds||experiment.settlement_snapshot?.implemented_odds||source.settlement_odds||{};
+            const frozen=originNode('details');frozen.append(originNode('summary','查看创建时配置'),originSummary([['预测来源',source.predictor_name||'未记录'],['实验条件',conditionText(source.condition||item.original_condition||{})],['实验赔率',(source.settlement_rule_name||'')+' · '+originValue(odds[source.metric]??odds)],['实验注额',originMoney(source.stake_amount)],['实验单轮风控',originRisk(source.risk_policy?.round)],['实验日风控',originRisk(source.risk_policy?.day)],['实验资金设置',source.staking_policy?.mode?originValue(source.staking_policy):'固定金额，无有限本金约束'],['采用跟单方案',snapshot.subscription_name||item.subscription_name],['采用资金策略',originStaking(sub.staking_policy)],['采用结算设置',originSettlement(snapshot.creation_settlement_snapshot,source.metric,sub.settlement_policy)],['采用单轮风控',originRisk(sub.risk_control)],['采用日风控',originRisk(savedRule.daily_risk_control)],['冷却与启动次数',(savedRule.cooldown_issues??0)+' 期；'+(savedRule.cycle_policy?.max_starts_per_day===0?'每日开轮不限':'每日最多 '+(savedRule.cycle_policy?.max_starts_per_day??'未记录')+' 次')]]));
             if(snapshot.differences?.length){const list=originNode('ul');snapshot.differences.forEach(d=>list.append(originNode('li',d.message)));frozen.append(originNode('h4','创建时已确认的差异'),list);}target.append(frozen);
             if(item.differences?.length){const changed=originNode('details');changed.append(originNode('summary','查看配置变化'));const names={conditions:'入场条件',guard_groups:'附加条件',trigger_mode:'触发方式',schedule:'触发时段',action:'启动动作',daily_risk_control:'规则日风控',cooldown_issues:'冷却期数',cycle_policy:'轮次设置',routes:'投递路由',staking_policy:'资金策略',settlement_policy:'结算赔率',risk_control:'单轮风控',play_filter:'玩法筛选',source_id:'预测来源',subscription:'跟单方案',scope_mode:'作用范围',subscription_ids:'关联方案',dispatch:'投递目标'};item.differences.forEach(d=>{const key=String(d.field||'').split('.').pop();changed.append(originNode('h4',names[key]||'执行配置'),originNode('p','创建时：'+originValue(d.before,d.field)),originNode('p','当前：'+originValue(d.after,d.field)));});target.append(changed);}
         } catch(error) { if(revision===labOriginRevision){target.replaceChildren(originNode('h3','来源实验'),originNode('p','出处暂时读取失败：'+error.message));const retry=originNode('button','重试读取');retry.type='button';retry.className='button secondary';retry.addEventListener('click',()=>renderLabOrigin(rule));target.append(retry);} }
@@ -1300,12 +1310,12 @@
         const input = form.elements.cycle_max_starts;
         const value = String(input.value).trim();
         const limit = Number(value);
-        if (!/^\d+$/.test(value) || !Number.isSafeInteger(limit) || limit < 1 || limit > 1000) {
+        if (!/^\d+$/.test(value) || !Number.isSafeInteger(limit) || limit < 0 || limit > 1000) {
             input.setAttribute("aria-invalid", "true");
-            $("cyclePolicyError").textContent = "每日启动轮数请输入 1–1000 的整数。";
+            $("cyclePolicyError").textContent = "每日启动轮数请输入 0–1000 的整数，0 表示不限。";
             $("cyclePolicyError").hidden = false;
             input.focus();
-            throw new Error("每日启动轮数请输入 1–1000 的整数。");
+            throw new Error("每日启动轮数请输入 0–1000 的整数，0 表示不限。");
         }
         const windowInput = form.elements.cycle_window_max_starts;
         const windowValue = String(windowInput.value).trim();
@@ -1361,6 +1371,7 @@
 
     function collectRoutes() {
         return Array.from(document.querySelectorAll(".route-card")).map(function (card, index) {
+            const savedRoute = card._savedRoute || {};
             const riskMode = card.querySelector(".route-risk-mode").value;
             const subscriptionRiskMode = card.querySelector(".route-subscription-risk-mode").value;
             const settlementMode = card.querySelector(".route-settlement-mode").value;
@@ -1396,11 +1407,12 @@
             }
             if (subscriptionRiskMode === "override") {
                 route.subscription_risk_control = {
-                    enabled: true,
+                    ...(savedRoute.subscription_risk_control || {}),
+                    enabled: card.querySelector('.route-subscription-risk-enabled').checked,
                     profit_target: Number(card.querySelector(".route-subscription-profit-target").value || 0),
                     loss_limit: Number(card.querySelector(".route-subscription-loss-limit").value || 0),
                     timezone: "Asia/Shanghai",
-                    cancel_pending_jobs: false,
+                    cancel_pending_jobs: savedRoute.subscription_risk_control?.cancel_pending_jobs ?? false,
                 };
             }
             if (settlementMode === "override") {
@@ -1412,10 +1424,9 @@
                 };
             }
             if (stakingMode === "override") {
-                route.staking_policy = {
-                    mode: "fixed",
-                    fixed_amount: Number(card.querySelector(".route-fixed-amount").value || 0),
-                };
+                const policy = savedRoute.staking_policy?.mode ? {...savedRoute.staking_policy} : {mode:'fixed'};
+                if (policy.mode !== 'follow_source') policy[routeStakeAmountKey(policy)] = Number(card.querySelector('.route-fixed-amount').value || 0);
+                route.staking_policy = policy;
             }
             if (playFilterMode === "fixed_metric") {
                 route.play_filter = {fixed_metric: card.querySelector(".route-fixed-metric").value};

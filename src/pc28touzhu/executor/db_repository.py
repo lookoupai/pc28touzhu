@@ -2190,8 +2190,8 @@ class DatabaseRepository:
                                        stat_date: str, started_issue_no: str, max_starts_per_day: int,
                                        policy: dict, route_ids: list[int], window_id: str = '') -> dict:
         """启动额度与独立run一起认领；派单失败由调用者回滚外层事务。"""
-        if isinstance(max_starts_per_day, bool) or not isinstance(max_starts_per_day, int) or not 1 <= max_starts_per_day <= 1000:
-            raise ValueError('每天最多启动次数必须是 1 到 1000 的整数')
+        if isinstance(max_starts_per_day, bool) or not isinstance(max_starts_per_day, int) or not 0 <= max_starts_per_day <= 1000:
+            raise ValueError('每天最多启动次数必须是 0 到 1000 的整数，0 表示不限')
         with self.transaction() as unit:
             rule, sub = unit._validate_auto_cycle_owner(rule_id=rule_id, subscription_id=subscription_id, user_id=user_id)
             route_ids = list(dict.fromkeys(int(value) for value in route_ids))
@@ -2216,7 +2216,7 @@ class DatabaseRepository:
                 reason = str(session.get('stop_reason') or 'cycle_blocked')
             elif session.get('status') == 'day_closed' and session.get('start_stat_date') == str(stat_date):
                 reason = str(session.get('stop_reason') or 'cycle_day_closed')
-            elif int(daily['starts_count']) >= max_starts_per_day:
+            elif max_starts_per_day and int(daily['starts_count']) >= max_starts_per_day:
                 reason = 'cycle_daily_limit'
             elif session.get('last_start_issue') and self._cycle_issue_not_newer(started_issue_no, session['last_start_issue']):
                 reason = 'cycle_issue_already_started'

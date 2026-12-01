@@ -229,7 +229,7 @@ def evaluate_roll_rule(repository: Any, rule: dict, subscriptions: list[dict], *
                 legacy_policy = session.get('legacy_policy') or normalize_stop_policy(strategy.get('staking_policy', {}).get('stop_policy'))
                 if cycle_policy.get('mode') == 'legacy' and not session.get('legacy_policy'):
                     unit.upsert_auto_trigger_cycle_session(**owner, values={'legacy_policy': legacy_policy})
-                limit = int(cycle_policy.get('max_starts_per_day') or 1000)
+                limit = int(cycle_policy.get('max_starts_per_day', 1)) if cycle_policy.get('mode') == 'rule' else 1000
                 claim = unit.claim_auto_trigger_cycle_start(**owner, stat_date=day, started_issue_no=latest,
                     max_starts_per_day=limit, policy=cycle_policy, route_ids=[int(r['id']) for r in active_routes],
                     window_id=window_id)
@@ -315,7 +315,8 @@ def finish_roll_session(repository: Any, row: dict, *, completed_issue_no: str) 
     status = 'day_closed' if close_requested else ('continuation' if statuses and all(s == 'new_cycle' for s in statuses) else 'waiting')
     reason = str(row.get('last_cycle_stop_reason') or row.get('stop_reason') or '')
     daily = repository.get_auto_trigger_cycle_daily_starts(**owner, stat_date=str(session.get('start_stat_date') or row['stat_date']))
-    if policy.get('mode') == 'rule' and int(daily['starts_count']) >= int(policy.get('max_starts_per_day') or 1):
+    limit = int(policy.get('max_starts_per_day', 1))
+    if policy.get('mode') == 'rule' and limit and int(daily['starts_count']) >= limit:
         status, reason = 'day_closed', 'cycle_daily_limit'
     run = repository.get_auto_trigger_rule_run(run_id) or {}
     if session.get('status') == 'blocked' or run.get('status') == 'stopped':
@@ -363,9 +364,10 @@ def resume_rule_cycle(repository: Any, *, rule_id: int, user_id: int, subscripti
             if row.get('scope') == 'auto' and int(row.get('rule_id') or 0) == rule_id and int(row['subscription_id']) == subscription_id:
                 raise ValueError('本规则方案仍有待结算任务')
         cycle_policy = rule.get('cycle_policy') or {'mode': 'legacy'}
-        limit = int(cycle_policy.get('max_starts_per_day') or (session.get('legacy_policy') or {}).get('max_cycles_per_day') or 1)
+        limit = (int(cycle_policy.get('max_starts_per_day', 1)) if cycle_policy.get('mode') == 'rule'
+                 else int((session.get('legacy_policy') or {}).get('max_cycles_per_day') or 1))
         daily = unit.get_auto_trigger_cycle_daily_starts(**owner, stat_date=day)
-        if int(daily['starts_count']) >= limit:
+        if limit and int(daily['starts_count']) >= limit:
             raise ValueError('今日启动次数已用完，请先明确提高每日上限')
         for route_id in session.get('participating_route_ids') or []:
             route_day = unit.get_auto_trigger_route_daily_stat(route_id=int(route_id), user_id=user_id, stat_date=day)

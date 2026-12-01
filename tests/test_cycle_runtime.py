@@ -64,6 +64,45 @@ class CycleFixture(unittest.TestCase):
 
 
 class CycleRuntimeTests(CycleFixture):
+    def test_unlimited_daily_starts_keep_counting_and_wait_for_condition(self):
+        rule = self.rule(targets=[self.targets[1]], limit=0)
+        for count in range(3):
+            self.signal()
+            self.assertEqual(self.cycle(rule)['summary']['triggered_count'], 1)
+            self.deliver_and_settle(self.latest + 1)
+            self.assertEqual(self.session(rule)['status'], 'waiting')
+            self.advance(2)
+        daily = self.repo.get_auto_trigger_cycle_daily_starts(rule_id=rule['id'], subscription_id=self.sub['id'], user_id=self.user_id, stat_date=self.day)
+        self.assertEqual(daily['starts_count'], 3)
+        self.signal()
+        self.assertEqual(self.cycle(rule, matches=False)['summary']['triggered_count'], 0)
+
+    def test_unlimited_starts_still_obey_daily_risk(self):
+        rule = self.rule(targets=[self.targets[1]], limit=0)
+        update_auto_trigger_rule(self.repo, user_id=self.user_id, rule_id=rule['id'],
+            payload={'daily_risk_control': {'enabled': True, 'profit_target': 1, 'loss_limit': 1}})
+        self.signal()
+        self.assertEqual(self.cycle(rule)['summary']['triggered_count'], 1)
+        self.deliver_and_settle(self.latest + 1)
+        self.advance(2)
+        self.signal()
+        self.assertEqual(self.cycle(rule)['summary']['triggered_count'], 0)
+        stat = self.repo.get_auto_trigger_rule_daily_stat(rule_id=rule['id'], user_id=self.user_id, stat_date=self.day)
+        self.assertEqual(stat['status'], 'stopped')
+
+    def test_explicit_resume_accepts_changed_unlimited_quota(self):
+        from pc28touzhu.services.auto_trigger_cycle_service import resume_rule_cycle
+        rule = self.rule(targets=[self.targets[1]], limit=1)
+        self.signal()
+        self.cycle(rule)
+        self.deliver_and_settle(self.latest + 1)
+        self.assertEqual(self.session(rule)['status'], 'day_closed')
+        update_auto_trigger_rule(self.repo, user_id=self.user_id, rule_id=rule['id'],
+            payload={'cycle_policy': {'mode': 'rule', 'max_starts_per_day': 0}})
+        result = resume_rule_cycle(self.repo, rule_id=rule['id'], user_id=self.user_id, subscription_id=self.sub['id'], now=self.now)
+        self.assertTrue(result['resumed'])
+        self.assertEqual(self.session(rule)['status'], 'waiting')
+
     def test_manual_and_two_rule_states_are_independent(self):
         self.repo.update_subscription_status(subscription_id=self.sub['id'], user_id=self.user_id, status='active')
         signal = self.signal()

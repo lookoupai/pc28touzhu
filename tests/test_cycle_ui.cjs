@@ -140,7 +140,7 @@ async function domChecks() {
         change(w, form.elements.trigger_mode, 'condition');
         assert.equal(d.getElementById('cycleWindowQuotaField').hidden, true);
 
-        for (const invalid of ['', '0', '1.5', '1001']) {
+        for (const invalid of ['', '-1', '1.5', '1001']) {
             change(w, form.elements.cycle_max_starts, invalid);
             const before = writes.length;
             submit(w);
@@ -372,6 +372,40 @@ async function realApiChecks() {
         const jobs = await (await http('/api/platform/execution-jobs')).json();
         assert.equal(jobs.items.length, 0, 'configuration and resume must not dispatch');
         assert.ok(requestLog.every(entry => !entry.path.endsWith('/run-once')));
+        const targets = await (await http('/api/platform/delivery-targets')).json();
+        const policies = [
+            {mode:'fixed', fixed_amount:2},
+            {mode:'martingale', base_stake:2, multiplier:3, max_steps:5, refund_action:'reset', cap_action:'hold'},
+            {mode:'win_streak_roll', structure:'single_play', play_type:'combo', selection_mode:'filter', fixed_value:'小单', base_amount:2, target_streak:4, roll_mode:'all_in'},
+        ];
+        let editingRouteId;
+        for (const staking of policies) {
+            const raw = {routes:[{id:editingRouteId, delivery_target_id:targets.items[0].id, staking_mode:'override', staking_policy:staking,
+                subscription_risk_mode:'override', subscription_risk_control:{enabled:false, profit_target:0, loss_limit:0}}],
+                cycle_policy:{mode:'rule', max_starts_per_day:0}};
+            const prepared = await (await http('/api/platform/auto-trigger-rules/'+created.id, {method:'POST',body:JSON.stringify(raw)})).json();
+            assert.ok(prepared.item, JSON.stringify(prepared));
+            const originalRoute = prepared.item.routes[0];
+            editingRouteId = originalRoute.id;
+            const editor = mountRulePage(http, info.url+'/auto-triggers?rule_id='+created.id);
+            try {
+                await until(()=>editor.window.document.querySelector('.route-fixed-amount'), 'amount editor loads '+staking.mode);
+                const field = editor.window.document.querySelector('.route-fixed-amount');
+                assert.equal(field.value, '2', 'show actual amount for '+staking.mode);
+                change(editor.window, field, '7.5');
+                const count = requestLog.length;
+                submit(editor.window);
+                await until(()=>requestLog.length>count&&!editor.window.document.getElementById('saveRuleBtn').disabled, 'save amount '+staking.mode);
+                assert.equal(requestLog.at(-1).status, 200, editor.window.document.getElementById('statusMessage').textContent);
+                const readback = await (await http('/api/platform/auto-trigger-rules')).json();
+                const edited = readback.items.find(r=>r.id===created.id);
+                const amountKey = staking.mode==='fixed'?'fixed_amount':staking.mode==='martingale'?'base_stake':'base_amount';
+                assert.deepEqual(edited.routes[0].staking_policy, {...originalRoute.staking_policy, [amountKey]:7.5}, 'amount-only edit preserves strategy');
+                assert.deepEqual(edited.routes[0].subscription_risk_control, originalRoute.subscription_risk_control, 'amount-only edit preserves disabled round risk');
+                assert.equal(edited.cycle_policy.max_starts_per_day, 0);
+            } finally { editor.window.close(); }
+        }
+        console.log('PASS amount editing: fixed, martingale and roll policies persist; unlimited quota and disabled risk remain unchanged.');
         console.log('PASS real WSGI + SQLite: UI create/edit/legacy save/resume, persisted quota and manual isolation, zero jobs.');
         if (process.argv.includes('--browser')) await browserChecks(info);
     } finally {

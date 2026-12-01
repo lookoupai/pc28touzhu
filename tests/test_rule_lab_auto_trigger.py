@@ -102,7 +102,8 @@ class PromotionTests(PromotionFixture):
         p = self.ready()
         self.assertTrue(p['can_create'], p)
         self.assertEqual(p['mapped']['rule']['conditions'][0]['min_sample_count'], 20)
-        self.assertTrue(any(x['field'] == 'max_starts_per_day' for x in p['differences']))
+        self.assertEqual(p['draft']['max_starts_per_day'], 0)
+        self.assertFalse(any(x['field'] == 'max_starts_per_day' for x in p['differences']))
         created = self.create(p)
         rule = self.repo.get_auto_trigger_rule(created['rule_id'])
         sub = self.repo.get_subscription(created['subscription_id'])
@@ -200,7 +201,7 @@ class PromotionTests(PromotionFixture):
             self.create(p)
 
     def test_requires_acknowledgement_and_preserves_frozen_odds(self):
-        p = self.ready()
+        p = self.ready(stake_amount=2)
         payload = self.request_for(p)
         payload['acknowledge_differences'] = False
         with self.assertRaises(RuleLabError) as cm:

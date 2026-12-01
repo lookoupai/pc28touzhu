@@ -28,8 +28,8 @@ def normalize_cycle_policy(value: Any, *, current: dict | None = None, creating:
         raise ValueError('cycle_policy.mode 仅支持 rule 或 legacy')
     merged = {**DEFAULT_CYCLE_POLICY, **(current or {}), **value, 'mode': 'rule'}
     limit = merged.get('max_starts_per_day')
-    if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 1000:
-        raise ValueError('每个方案每天最多启动次数必须为 1 到 1000 的整数')
+    if isinstance(limit, bool) or not isinstance(limit, int) or not 0 <= limit <= 1000:
+        raise ValueError('每个方案每天最多启动次数必须为 0 到 1000 的整数，0 表示不限')
     window_limit = merged.get('max_starts_per_window')
     if isinstance(window_limit, bool) or not isinstance(window_limit, int) or not 0 <= window_limit <= 1000:
         raise ValueError('每个时段最多启动次数必须为 0 到 1000 的整数，0 表示不限')

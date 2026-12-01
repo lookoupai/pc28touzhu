@@ -37,7 +37,7 @@ class CycleApiTests(CycleFixture):
         self.assertIn('cycle_runtime',result['items'][0])
 
     def test_invalid_quota_and_legacy_creation_rejected(self):
-        for value in [True,0,-1,1.5,1001,'nan']:
+        for value in [True,-1,1.5,1001,'nan']:
             payload=self.payload()
             payload['cycle_policy']={'mode':'rule','max_starts_per_day':value,'on_target':'wait_condition','on_bust':'wait_condition'}
             code,result=self.request('/api/platform/auto-trigger-rules',payload)
@@ -45,6 +45,15 @@ class CycleApiTests(CycleFixture):
         payload=self.payload()
         payload['cycle_policy']={'mode':'legacy'}
         self.assertEqual(self.request('/api/platform/auto-trigger-rules',payload)[0],400)
+
+    def test_unlimited_daily_starts_round_trip(self):
+        payload = self.payload()
+        payload['cycle_policy'] = {'mode': 'rule', 'max_starts_per_day': 0}
+        code, result = self.request('/api/platform/auto-trigger-rules', payload)
+        self.assertEqual(code, 200, result)
+        self.assertEqual(result['item']['cycle_policy']['max_starts_per_day'], 0)
+        code, result = self.request('/api/platform/auto-trigger-rules/%s' % result['item']['id'], {'name': '不限次数'})
+        self.assertEqual(result['item']['cycle_policy']['max_starts_per_day'], 0)
 
     def test_combined_trigger_round_trip_and_validation(self):
         payload = self.payload()

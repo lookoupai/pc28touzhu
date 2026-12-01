@@ -124,6 +124,16 @@ class CycleRepositoryTests(unittest.TestCase):
         self.assertTrue(self.claim(issue='103',day='2026-11-06',maximum=1)['claimed'])
         self.assertEqual(self.repo.get_auto_trigger_cycle_daily_starts(**self.session_owner(),stat_date=DAY)['starts_count'],1)
 
+    def test_unlimited_claims_do_not_fall_back_to_one_or_one_thousand(self):
+        # Simulate prior completed starts without generating 1000 deliveries.
+        with self.repo._connect() as c:
+            c.execute('INSERT INTO auto_trigger_cycle_daily_starts(rule_id,subscription_id,user_id,stat_date,starts_count,last_start_issue,updated_at) VALUES(?,?,?,?,?,?,?)',
+                (self.rule['id'],self.sub['id'],self.user,DAY,1000,'98',DAY+'T00:00:00Z'))
+        result=self.claim(maximum=0)
+        self.assertTrue(result['claimed'], result)
+        self.assertEqual(result['starts_count'],1001)
+        self.assertFalse(self.claim(issue='102',maximum=0)['claimed'], 'An unlimited quota must still block an overlapping round')
+
     def test_running_session_blocks_new_day(self):
         self.assertTrue(self.claim()['claimed'])
         self.assertFalse(self.claim(day='2026-11-06',issue='200')['claimed'])
