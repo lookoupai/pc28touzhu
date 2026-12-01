@@ -684,7 +684,8 @@ class RuleLabStore:
                     include_partial=observation_partial,now=now or datetime.now(timezone.utc).isoformat(),
                     study_comparable=study['comparable'])
                 for row in rows:row['observation']=observations[row['experiment_id']]
-            return dict(study=study,rows=rows)
+            from pc28touzhu.services.rule_lab_favorites import mark_experiments
+            return dict(study=study,rows=mark_experiments(c,user_id,rows))
 
     def get_batch(self,user_id,batch_id):
         with self._connect() as c:
@@ -693,7 +694,9 @@ class RuleLabStore:
     def list_experiments(self,user_id,batch_id):
         with self._connect() as c:
             self._owned(c,user_id,batch_id)
-            return [self._experiment(c,r) for r in c.execute('SELECT * FROM lab_experiments WHERE batch_id=? ORDER BY id LIMIT 100',(batch_id,))]
+            from pc28touzhu.services.rule_lab_favorites import mark_experiments
+            rows=[self._experiment(c,r) for r in c.execute('SELECT * FROM lab_experiments WHERE batch_id=? ORDER BY id LIMIT 100',(batch_id,))]
+            return mark_experiments(c,user_id,rows)
 
     def batch_observation_detail(self,user_id,batch_id,*,months,include_partial,now=None):
         from pc28touzhu.services.rule_lab_observation import load_observations
@@ -706,7 +709,8 @@ class RuleLabStore:
             observations=load_observations(self,c,[batch],experiments,months=months,include_partial=include_partial,
                 now=now or datetime.now(timezone.utc).isoformat(),continuations={batch_id:public['continuation']})
             for row in rows:row['observation']=observations[row['id']]
-            return dict(batch=public,experiments=rows)
+            from pc28touzhu.services.rule_lab_favorites import mark_experiments
+            return dict(batch=public,experiments=mark_experiments(c,user_id,rows))
 
     def replay_definition(self,user_id,batch_id,experiment_id):
         """Copy the owned experiment's frozen inputs, never its result or runtime."""
@@ -732,7 +736,9 @@ class RuleLabStore:
                         miss_count=r['miss_count'],stake_total=r['stake_cents']/100,net_profit=r['net_cents']/100)
                    for r in c.execute('SELECT * FROM lab_daily WHERE experiment_id=? ORDER BY stat_date DESC LIMIT 90',(experiment_id,))]
             pending=c.execute("SELECT COUNT(*) FROM lab_decisions WHERE experiment_id=? AND status='pending'",(experiment_id,)).fetchone()[0]
-            return dict(experiment=self._experiment(c,row),daily=list(reversed(daily)),recent=[],recent_rounds=[],
+            from pc28touzhu.services.rule_lab_favorites import mark_experiments
+            experiment=mark_experiments(c,user_id,[self._experiment(c,row)])[0]
+            return dict(experiment=experiment,daily=list(reversed(daily)),recent=[],recent_rounds=[],
                         detail_policy='results_only',retention_version=1,pending_count=pending,
                         monthly=self._monthly_report(c,batch,row))
 

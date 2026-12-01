@@ -358,6 +358,18 @@
         tag.title=assessment.reason;tag.setAttribute('aria-label',assessment.label+(assessment.reason?'：'+assessment.reason:''));cell.append(tag);return cell;
     }
     function compactValue(value,label,className='') {const cell=element('td',value,'lab-compact-value '+className);cell.dataset.label=label;return cell;}
+    function favoriteBadge(identity,item) {
+        identity.querySelector('.lab-favorite-badge')?.remove();
+        if(item.favorite_id){const badge=element('span','已收藏','lab-favorite-badge');badge.dataset.savedFavoriteId=String(item.favorite_id);badge.title='已收藏这个条件、赔率及方案版本';identity.append(badge);}
+    }
+    function setFavoriteStatus(experimentId,favoriteId) {
+        for(const item of [...state.experiments,...state.studyRows])if((item.id||item.experiment_id)===experimentId)item.favorite_id=favoriteId;
+        if(state.detailResult?.experiment?.id===experimentId)state.detailResult.experiment.favorite_id=favoriteId;
+        for(const row of document.querySelectorAll('#labResultsBody tr[data-experiment-id],#labStudyRows tr[data-experiment-id]')){
+            if(Number(row.dataset.experimentId)===experimentId)favoriteBadge(row.querySelector('.lab-compact-identity'),{favorite_id:favoriteId});
+        }
+        updateControls();
+    }
     function renderCompactTable(tableId,body,rows,study) {
         const table=$(tableId),view=state.layout.view;table.dataset.resultView=view;
         const metric=state.layout.monthlyMetric,months=(rows[0]||(study?state.studyRows[0]:state.experiments[0]))?.observation?.months||[];
@@ -373,6 +385,7 @@
             const identity=element('td',null,'lab-compact-identity');
             const button=actionButton(conditionName(item.condition),()=>openDetail(item,button));button.className='lab-condition-button';button.dataset.experimentId=String(id);button.setAttribute('aria-haspopup','dialog');button.setAttribute('aria-controls','labExperimentDetail');
             identity.append(button,element('span',settlementName(item)+(study?' · '+item.variant_label:''),'lab-identity-secondary'));if(item.staking){identity.append(element('span',item.staking.label+' · '+(window.RuleLabStaking?.status(item.staking)||''),'lab-identity-secondary'));identity.append(element('span',(item.staking.play_type==='kill_group'?'全程最大整组投入 ':'全程最大单注 ')+money(item.staking.max_stake_cents/100)+' · 平均注额 '+money(item.staking.average_stake_cents/100)+' · 累计投入 '+money(item.staking.total_stake_cents/100),'lab-identity-secondary'));}row.append(identity,compactStatus(item));
+            favoriteBadge(identity,item);
             if(view==='overview'){
                 row.append(compactValue(percent(observationMetric(item,'minimum_roi')),'最低月ROI'),
                     compactValue(o?.summary.max_month_drawdown_cents===null||!o?'—':money(o.summary.max_month_drawdown_cents/100),'月回撤'),
@@ -565,6 +578,8 @@
         $("labBatchSelect").disabled=locked();$("labStudySelect").disabled=locked();
         $("labEditRiskButton").disabled=locked();$("labSaveRiskButton").disabled=locked();$("labCancelRiskButton").disabled=state.mutating;
         ['labCompareButton','labCreateStudyButton','labStudyExportButton','labTemplatesButton','labQueueButton','labNewExperiment','labResearchButton','labFavoriteDetailButton'].forEach(id=>$(id).disabled=locked());
+        $("labFavoriteDetailButton").textContent=state.detailResult?.experiment?.favorite_id?'已收藏 · 查看收藏':'收藏候选';
+        $("labFavoriteDetailButton").disabled=locked()||!state.detailResult?.experiment;
         $("labStudyPrevious").disabled=locked()||state.studyPage<=0;
         $("labStudyNext").disabled=locked()||(state.studyPage+1)*pageSize>=state.studyFilteredCount;
         $("labStudySort").disabled=locked()||!state.studyRows.length;
@@ -1581,7 +1596,7 @@
     $("labObservationForm").addEventListener('submit',event=>{event.preventDefault();applyObservation();});
     $("labObservationReset").addEventListener('click',()=>{fillObservationForm(observationDefaults);state.observation.dirty=true;applyObservation();});
     document.querySelectorAll('[data-observation-months]').forEach(button=>button.addEventListener('click',()=>{$("labObservationMonths").value=button.dataset.observationMonths;state.observation.dirty=true;}));
-    window.RuleLabUI={request,refresh,openDrawer,dismissDrawer,closeActiveDrawer,denyAccess,feedback,createRiskEditor,fillRisk,riskValue,riskError,riskSummary,renderRiskPresets,createOddsEditor,
+    window.RuleLabUI={request,refresh,openDrawer,dismissDrawer,closeActiveDrawer,denyAccess,feedback,createRiskEditor,fillRisk,riskValue,riskError,riskSummary,renderRiskPresets,createOddsEditor,setFavoriteStatus,
         getContext:()=>({options:state.options,batch:state.batch,selectedId:state.selectedId,selectedCondition:state.detailContext?.item?.condition,detailBatch:state.detailContext?.batch,detailExperiment:state.detailResult?.experiment,accessDenied:state.accessDenied,loading:state.loading,mutating:state.mutating}),
         setBusy:value=>{state.mutating=Boolean(value);updateControls();},register:handlers=>{const {drawerId,close,reset,...actions}=handlers;if(drawerId)drawerExtensions.set(drawerId,{close,reset});Object.assign(extensions,actions);},selectBatch,openStudy};
     async function openInitialExperiment() {

@@ -10,6 +10,16 @@ from pc28touzhu.services.rule_lab_management import _insert_batch
 MAX_FAVORITES=500
 
 
+def mark_experiments(c, uid, experiments):
+    """Read only the owner's active IDs, independently of favorite pagination."""
+    if experiments:
+        saved={row['source_experiment_id']:row['id'] for row in c.execute(
+            'SELECT id,source_experiment_id FROM lab_favorites WHERE user_id=? AND deleted_at IS NULL', (uid,))}
+        for item in experiments:
+            item['favorite_id']=saved.get(item['id'])
+    return experiments
+
+
 def init_schema(c):
     c.execute('''CREATE TABLE IF NOT EXISTS lab_favorites (
         id INTEGER PRIMARY KEY AUTOINCREMENT,user_id INTEGER NOT NULL,source_batch_id INTEGER NOT NULL,

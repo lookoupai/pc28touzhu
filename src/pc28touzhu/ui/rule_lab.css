@@ -364,3 +364,5 @@ body.lab-drawer-open { overflow: hidden; }
 
 .lab-page.lab-self-service .lab-auto-check input[type=radio], .lab-page.lab-self-service .lab-auto-check input[type=checkbox] { flex: 0 0 var(--lab-lg); width: var(--lab-lg); min-width: var(--lab-lg); height: var(--lab-lg); min-height: var(--lab-lg); padding: 0; margin: var(--lab-xs) 0 0; }
 .lab-auto-check span { min-width: 0; overflow-wrap: anywhere; }
+.lab-favorite-badge{display:inline-flex;align-items:center;align-self:flex-start;margin-top:4px;padding:2px 7px;border:1px solid var(--lab-success);border-radius:6px;color:var(--lab-success);font-size:12px;font-weight:600;line-height:1.5;white-space:nowrap}
+.lab-self-card[data-favorite-focus="true"]{outline:2px solid var(--lab-success);outline-offset:2px}

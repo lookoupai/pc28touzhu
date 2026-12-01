@@ -39,6 +39,12 @@ def main():
   repo=DatabaseRepository(str(root/'main.db'));repo.initialize_database();admin=repo.create_user_record(username='research-ui',role='admin');secret='temporary-research-test'
   app=PlatformApiApplication(repo,'offline',secret,rule_lab_service=service)
   def serve(environ,start_response):
+   if environ.get('PATH_INFO')=='/__fixture/advance-favorite' and environ.get('REQUEST_METHOD')=='POST':
+    with sqlite3.connect(store.db_path) as c:
+     eid,raw=c.execute('SELECT id,stats_json FROM lab_experiments WHERE batch_id=? ORDER BY id LIMIT 1',(ids[0],)).fetchone()
+     stats=json.loads(raw);stats['net_cents']+=1000;stats['settled_count']+=1;stats['stake_cents']+=100
+     c.execute('UPDATE lab_experiments SET stats_json=? WHERE id=?',(json.dumps(stats),eid))
+    start_response('200 OK',[('Content-Type','application/json')]);return [b'{"ok":true}']
    if environ.get('PATH_INFO')=='/__fixture/state':
     with sqlite3.connect(store.db_path) as c:data={key:c.execute('SELECT COUNT(*) FROM '+key).fetchone()[0] for key in ('lab_favorites','lab_batches','lab_series','lab_continuation_requests')}
     start_response('200 OK',[('Content-Type','application/json')]);return [json.dumps(data).encode()]
