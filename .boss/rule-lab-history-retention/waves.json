@@ -490,18 +490,58 @@
         ".boss/rule-lab-history-retention/deploy-report.md"
       ],
       "redTests": [],
-      "greenGates": [],
+      "greenGates": [
+        [
+          "python3",
+          "-B",
+          "/tmp/pc28-history-release/release.py",
+          "prepare",
+          "--run-dir",
+          "/var/backups/pc28touzhu/releases/rule-lab-history-retention-preflight-20261201T1230Z",
+          "--head",
+          "29d952e1e0766ede8c4df464a0d1374d967b7d8b"
+        ],
+        [
+          "python3",
+          "-B",
+          "/tmp/pc28-history-release/release.py",
+          "deploy",
+          "--run-dir",
+          "/var/backups/pc28touzhu/releases/rule-lab-history-retention-preflight-20261201T1230Z",
+          "--head",
+          "29d952e1e0766ede8c4df464a0d1374d967b7d8b",
+          "--execute"
+        ]
+      ],
       "contractRows": [
         "CM4",
         "CM6",
         "CM7",
         "CM8"
       ],
-      "status": "pending",
-      "stopCondition": "等待父代理提交精确HEAD；DevOps以同一HEAD执行prepare/deploy并核验实际健康状态后补证据。",
+      "status": "completed",
+      "stopCondition": "精确提交已部署并核验通过；默认长期保留关闭，原成绩/进度/计划保持。",
       "releaseScript": "/tmp/pc28-history-release/release.py",
       "runDirectory": "/var/backups/pc28touzhu/releases/rule-lab-history-retention-preflight-20261201T1230Z",
-      "notes": "HEAD尚未提交，不使用占位HEAD或虚构已执行部署命令。"
+      "notes": "仅平台与实验worker受控短停；执行器3次自动重启后online，未手动重启其他服务。",
+      "evidence": {
+        "commit": "29d952e1e0766ede8c4df464a0d1374d967b7d8b",
+        "receipt": "/var/backups/pc28touzhu/releases/rule-lab-history-retention-preflight-20261201T1230Z/receipt.json",
+        "exitCodes": [
+          0,
+          0
+        ],
+        "oldTables": 30,
+        "oldRows": 482503,
+        "oldColumnsUnchanged": true,
+        "retainHistory": false,
+        "budgetMiB": 1024,
+        "httpRequests": 9,
+        "browserRequests": 30,
+        "browserViewports": 2,
+        "mutationRequests": 0,
+        "jsErrors": 0
+      }
     }
   ]
 }
