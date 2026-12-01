@@ -114,6 +114,11 @@ class StudyGapWorkerTests(unittest.TestCase):
     def test_late_study_resumes_all_children_after_missing_input_is_recaptured(self):
         store, batch_id = self.make_baseline('late-study', combo=True)
         study = store.create_study(1, batch_id, 'older group', 'late-study-create', now=self.clock())['study']
+        # This is an existing result-only comparison joining an already newer
+        # shared stream. New prepared groups establish their own earlier stream
+        # and are covered by the history-to-continuation integration tests.
+        from tests.test_rule_lab_comparison import existing_legacy_group
+        existing_legacy_group(store, study['id'])
         store.set_study_state(1, study['id'], 'running', now=self.clock())
         self.tick_until(store, lambda: store.get_study(1, study['id'])['status'] == 'completed')
         for issue in range(1108, 1161):

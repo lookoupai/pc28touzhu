@@ -120,6 +120,25 @@ def _warm(c,predictor_id,last):
         WHERE d.issue_key<=? ORDER BY d.issue_key DESC LIMIT 100''',(predictor_id,last))][::-1]
 
 
+
+def _warm_for_batch(c,row,last):
+    """Prepared studies carry their exact boundary, independently of hot caches."""
+    from pc28touzhu.services.rule_lab_history import work_context as history_context
+    if not history_context(c,row):return _warm(c,row['predictor_id'],last)
+    mapped=_warm_map(c,row);values=[]
+    for issue in range(max(1,last-99),last+1):
+        item=mapped.get(str(issue)) or {};draw=item.get('draw');prediction=item.get('prediction') or {}
+        if not draw:continue
+        values.append(dict(issue_key=issue,issue_no=str(issue),open_at=draw['open_at'],
+            source_created_at=draw['source_created_at'],triplet_json=_dump(draw['triplet']),
+            input_hash=draw['input_hash'],conflict=int(bool(draw.get('conflict'))),
+            prediction_created_at=prediction.get('created_at'),prediction_settled_at=prediction.get('settled_at'),
+            prediction_status=prediction.get('status'),prediction_hash=prediction.get('input_hash'),
+            prediction_conflict=int(bool(prediction.get('conflict'))),coverage=item.get('coverage'),
+            **{key:prediction.get(key) for key in ('big_small','odd_even','combo')}))
+    return values
+
+
 def _last_processed(rows):
     values=[int(_load(row['cursor_json']).get('last_issue_no') or 0) for row in rows]
     return min(values) if values else 0
@@ -200,7 +219,7 @@ def _preview(store,c,user_id,kind,owner_id,now):
     config_hash=_configuration(c,rows)
     last=_last_processed(rows);ids=[r['id'] for r in rows]
     experiments=[dict(e) for row in rows for e in c.execute('SELECT * FROM lab_experiments WHERE batch_id=? ORDER BY id',(row['id'],))]
-    warm=_warm(c,rows[0]['predictor_id'],last) if rows and last else []
+    warm=_warm_for_batch(c,rows[0],last) if rows and last else []
     if not rows:block('incomplete_group','缺少续算批次')
     if any(row['status']=='deleting' for row in rows):block('deleting','实验正在删除，不能继续续算')
     if not series:
@@ -212,7 +231,7 @@ def _preview(store,c,user_id,kind,owner_id,now):
         if any(_load(row['cursor_json']).get('input_expired') or (_load(row['cursor_json']).get('evidence') or {}).get('conflict') for row in rows):block('input_conflict','历史输入过期或冲突，不能直接续算')
         if _pending_count(c,ids):block('pending_settlements','旧回测仍有待结算记录，尚不能建立基线')
         if [r['issue_key'] for r in warm]!=list(range(last-99,last+1)):block('warm_window_missing','最后100期暖机记录不完整')
-        if any(not r['prediction_hash'] for r in warm):block('warm_prediction_missing','暖机预测缺少逐期证据，不能把缓存缺行当作原本无预测')
+        if any(not r['prediction_hash'] and r.get('coverage') not in ('no_prediction','invalid_prediction') for r in warm):block('warm_prediction_missing','暖机预测缺少逐期证据，不能把缓存缺行当作原本无预测')
         if any(r['conflict'] or r['prediction_conflict'] for r in warm):block('warm_window_conflict','暖机输入存在冲突')
         for experiment in experiments:
             owner=next(r for r in rows if r['id']==experiment['batch_id'])
@@ -281,7 +300,7 @@ def _snapshot(c,row):
                 AND d.status='pending' AND d.risk_date=lab_risk_days.stat_date)) ORDER BY experiment_id,stat_date''',ids+[frontier_day])],
         active_rounds=[dict(r) for r in c.execute("SELECT * FROM lab_rounds WHERE experiment_id IN ("+marks+") AND status!='closed' ORDER BY experiment_id,round_no",ids)],
         pending=[dict(r) for r in c.execute("SELECT * FROM lab_decisions WHERE experiment_id IN ("+marks+") AND status='pending' ORDER BY issue_key,id",ids)],
-        history=_warm(c,row['predictor_id'],int(cursor.get('last_issue_no') or 0)),warm_inputs=_warm_map(c,row))
+        history=_warm_for_batch(c,row,int(cursor.get('last_issue_no') or 0)),warm_inputs=_warm_map(c,row))
 
 
 def _checkpoint(c,segment_id,row,config_hash,now):
@@ -294,12 +313,28 @@ def _checkpoint(c,segment_id,row,config_hash,now):
 def _adopt(store,c,rows,user_id,kind,owner_id,preview,now):
     from pc28touzhu.services.rule_lab_archive import ensure_stream,archive_revision
     store._require_space()
-    last=_last_processed(rows);stream=ensure_stream(c,rows[0]['predictor_id'],last,now)
+    last=_last_processed(rows)
+    from pc28touzhu.services.rule_lab_history import work_context as history_context
+    frozen=history_context(c,rows[0])
+    if frozen:
+        stream=c.execute('SELECT * FROM lab_capture_streams WHERE source_key=? AND predictor_id=?',
+            (frozen['source_key'],rows[0]['predictor_id'])).fetchone()
+        if stream is None:raise RuleLabError('archive_gap','比较组输入来源边界缺失，不能接管续算',409)
+        # A stream created solely for a finite preparation has no forward
+        # capture baseline yet. Establish the same consumed anchor as ordinary
+        # adoption, without copying or reviving possibly changed hot rows.
+        if not c.execute('SELECT 1 FROM lab_series WHERE stream_id=? LIMIT 1',(stream['id'],)).fetchone():
+            c.execute('''UPDATE lab_capture_streams SET after_issue=MAX(after_issue,?),
+                covered_through_issue=MAX(covered_through_issue,?),highest_seen_issue=MAX(highest_seen_issue,?),
+                seed_after_issue=MAX(seed_after_issue,?),seed_until_issue=MAX(seed_until_issue,?),
+                revision=revision+1,updated_at=? WHERE id=?''',(last,last,last,last,last,now,stream['id']))
+            stream=c.execute('SELECT * FROM lab_capture_streams WHERE id=?',(stream['id'],)).fetchone()
+    else:stream=ensure_stream(c,rows[0]['predictor_id'],last,now)
     from pc28touzhu.services.rule_lab_management import allocate_id
     sid=allocate_id(c,'lab_series')
     c.execute('''INSERT INTO lab_series(id,owner_kind,owner_id,user_id,predictor_id,stream_id,configuration_hash,created_at,updated_at)
         VALUES(?,?,?,?,?,?,?,?,?)''',(sid,kind,owner_id,user_id,rows[0]['predictor_id'],stream['id'],preview['configuration_hash'],now,now))
-    cursor=_load(rows[0]['cursor_json']);opened=_opened(c,last) or cursor.get('simulation_time') or now
+    cursor=_load(rows[0]['cursor_json']);opened=(cursor.get('retention_v1') or {}).get('processed_open_at') or _opened(c,last) or cursor.get('simulation_time') or now
     end=max(r['end_date'] for r in rows)
     rev=archive_revision(c)
     seg=c.execute('''INSERT INTO lab_segments(series_id,sequence,kind,requested_end_date,cutoff_issue,cutoff_at,archive_revision,manifest_hash,status,created_at,completed_at)
@@ -506,6 +541,8 @@ def _warm_map(c,row):
     from pc28touzhu.services.rule_lab_archive import read_input
     last=int(_load(row['cursor_json']).get('last_issue_no') or 0)
     context=work_context(c,row)
+    from pc28touzhu.services.rule_lab_history import work_context as history_context
+    frozen=history_context(c,row)
     previous={}
     if context:
         segment=c.execute('SELECT * FROM lab_segments WHERE id=?',(context['segment_id'],)).fetchone()
@@ -531,6 +568,15 @@ def _warm_map(c,row):
             draw=read_input(c,stream['source_key'],'draw',0,issue,context['archive_revision'])
             prediction=read_input(c,stream['source_key'],'prediction',row['predictor_id'],issue,context['archive_revision'])
             result[key]=dict(draw=draw,prediction=prediction,coverage='present' if prediction else 'no_prediction')
+        elif frozen and issue<=int(frozen['cutoff_issue']):
+            draw=read_input(c,frozen['source_key'],'draw',0,issue,frozen['archive_revision'])
+            prediction=read_input(c,frozen['source_key'],'prediction',row['predictor_id'],issue,frozen['archive_revision'])
+            if prediction and prediction.get('settled_at') and _time(prediction['settled_at'])>_time(frozen['cutoff_at']):
+                prediction=dict(prediction,status='pending',settled_at=None)
+            coverage=c.execute('''SELECT v.class FROM lab_input_coverage v JOIN lab_capture_streams t ON t.id=v.stream_id
+                WHERE t.source_key=? AND t.predictor_id=? AND v.issue_key=? AND v.revision<=?
+                ORDER BY v.revision DESC LIMIT 1''',(frozen['source_key'],row['predictor_id'],issue,frozen['archive_revision'])).fetchone()
+            result[key]=dict(draw=draw,prediction=prediction,coverage=coverage[0] if coverage else None)
         else:result[key]=_input_from_cache(c,row['predictor_id'],issue,include_timing=uses_entry_timing(_load(row['staking_policy_json'])))
     return result
 

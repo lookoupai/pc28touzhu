@@ -1,0 +1,494 @@
+{
+  "artifact": "ui-design",
+  "mode": "wireframe",
+  "feature": "rule-lab-history-retention",
+  "version": 1,
+  "language": "zh-CN",
+  "sourceDocuments": [
+    "prd.md",
+    "architecture.md",
+    "ui-spec.md"
+  ],
+  "tokens": {
+    "colors": {
+      "text": "var(--text)",
+      "muted": "var(--muted)",
+      "surface": "var(--surface)",
+      "border": "var(--line)",
+      "primary": "var(--primary)",
+      "primaryStrong": "var(--primary-strong)",
+      "error": "var(--danger)",
+      "success": "var(--lab-success)",
+      "successBackground": "var(--lab-success-bg)",
+      "warning": "var(--lab-warning)",
+      "warningBackground": "var(--lab-warning-bg)"
+    },
+    "spacing": [
+      "var(--lab-xs)",
+      "var(--lab-sm)",
+      "var(--lab-md)",
+      "var(--lab-lg)",
+      "var(--lab-xl)"
+    ],
+    "typography": {
+      "family": "var(--lab-font)",
+      "body": "var(--lab-body)",
+      "caption": "var(--lab-caption)",
+      "weight": "var(--lab-semibold)",
+      "lineHeight": "var(--lab-line-height)"
+    },
+    "radius": "var(--radius-md)",
+    "touchTarget": "var(--lab-touch)",
+    "focus": {
+      "width": "var(--lab-focus-width)",
+      "offset": "var(--lab-focus-offset)",
+      "color": "var(--primary)"
+    },
+    "duration": "var(--lab-duration)",
+    "shadow": "inherit-existing-drawer",
+    "breakpoints": {
+      "mobileMax": "760px",
+      "tabletMax": "960px"
+    }
+  },
+  "pages": [
+    {
+      "id": "rule-lab",
+      "route": "/rule-lab",
+      "title": "规则实验室",
+      "regions": [
+        {
+          "id": "comparison-drawer",
+          "existingId": "labSelfServicePanel",
+          "title": "选择风控对照",
+          "order": [
+            "source-summary",
+            "comparison-name",
+            "comparison-range",
+            "condition-selection",
+            "settlement-selection",
+            "risk-selection",
+            "comparison-actions"
+          ]
+        },
+        {
+          "id": "comparison-results",
+          "existingId": "labStudyResults",
+          "order": [
+            "comparison-input-progress",
+            "existing-comparison-summary",
+            "existing-results"
+          ]
+        },
+        {
+          "id": "run-queue",
+          "existingId": "labSelfServicePanel",
+          "rowOrder": [
+            "existing-owner-status",
+            "comparison-input-progress",
+            "existing-queue-actions"
+          ]
+        },
+        {
+          "id": "storage-panel",
+          "existingId": "labStoragePanel",
+          "parent": "labSystemPanel",
+          "order": [
+            "storage-capacity-summary",
+            "retention-policy",
+            "retention-release-confirmation",
+            "retained-input-coverage",
+            "existing-space-reclaim"
+          ]
+        }
+      ]
+    }
+  ],
+  "components": [
+    {
+      "id": "comparison-range",
+      "requirements": [
+        "FR-001",
+        "FR-002",
+        "FR-003"
+      ],
+      "kind": "date-range",
+      "fields": [
+        {
+          "id": "labCompareStart",
+          "label": "比较开始日期",
+          "type": "date",
+          "path": "start_date"
+        },
+        {
+          "id": "labCompareEnd",
+          "label": "比较结束日期",
+          "type": "date",
+          "path": "end_date"
+        }
+      ],
+      "initialSource": "comparisonPreview.range",
+      "states": "field",
+      "help": "日期按北京时间计算；默认采用原实验已完成区间。",
+      "validation": [
+        "日期成对",
+        "开始不晚于结束",
+        "结束不晚于北京时间昨天",
+        "允许超过90天，最长3660天",
+        "修改后清空旧预览"
+      ],
+      "styles": {
+        "gap": "var(--lab-lg)",
+        "labelWeight": "var(--lab-semibold)",
+        "font": "var(--lab-body)"
+      }
+    },
+    {
+      "id": "comparison-actions",
+      "requirements": [
+        "FR-001",
+        "FR-002",
+        "FR-003",
+        "FR-006"
+      ],
+      "kind": "actions",
+      "items": [
+        "预览方案差异",
+        "保存对照草稿",
+        "保存并加入队列"
+      ],
+      "states": "button",
+      "preparationCopy": "保存后先完整准备并核对输入，完成前不计算成绩。整个所选区间会自动运行，无需开启每日自动续算。",
+      "semantics": {
+        "previewAvailable": "配置与容量允许提交，不代表历史输入已核对",
+        "draft": "保存后不启动准备",
+        "enqueue": "准备完整后自动计算整个区间",
+        "unknownSubmission": "读取实际状态或显式重试原提交"
+      }
+    },
+    {
+      "id": "comparison-input-progress",
+      "requirements": [
+        "FR-002",
+        "FR-003",
+        "FR-007"
+      ],
+      "kind": "status",
+      "states": "progress",
+      "source": [
+        "study.history",
+        "queueItem.history"
+      ],
+      "labels": {
+        "pending": "等待准备输入",
+        "collecting": "正在保存比较输入",
+        "verifying": "正在核对完整区间",
+        "ready": "比较输入已核对",
+        "error": "输入准备需要处理",
+        "resource_paused": "空间不足，准备已暂停"
+      },
+      "counts": [
+        "prepared_periods",
+        "verified_periods",
+        "total_periods"
+      ],
+      "showEstimate": false,
+      "intentOverrides": {
+        "paused": "已暂停 · 输入准备进度保留",
+        "removed": "已移出队列 · 比较草稿保留"
+      },
+      "readyIsCompleted": false,
+      "oldObjectsWithoutHistory": "旧组未经过新完整性准备校验；保持旧成绩，不追认完整性证明"
+    },
+    {
+      "id": "retention-policy",
+      "requirements": [
+        "FR-004",
+        "FR-005",
+        "FR-006",
+        "FR-008"
+      ],
+      "kind": "form",
+      "title": "回测输入保留",
+      "currentStatus": "长期保留：已关闭 / 已开启",
+      "fields": [
+        {
+          "id": "labRetainHistory",
+          "label": "长期保留回测输入",
+          "type": "checkbox",
+          "path": "retain_history",
+          "states": "checkbox"
+        },
+        {
+          "id": "labStorageBudgetMiB",
+          "label": "实验目录预算（MiB）",
+          "type": "number",
+          "path": "budget_mib",
+          "default": 1024,
+          "min": 64,
+          "max": 1048576,
+          "step": 1,
+          "states": "field"
+        }
+      ],
+      "save": {
+        "id": "labStoragePolicySave",
+        "label": "保存保留设置",
+        "states": "button"
+      },
+      "copy": [
+        "全服务共用。开启后保留实验室相关来源的精简预测、开奖及重放证据，供以后建立比较。已删除且没有可靠副本的数据无法恢复。",
+        "预算限制整个实验数据目录。增加预算前请核对本机可用空间；关闭长期保留不会重置预算。",
+        "空间不足时暂停新增采集和输入准备，并保留已有受保护数据。已有实验成绩、续算进度和每日计划不因本设置改变。"
+      ],
+      "saveRequired": true,
+      "missingPolicy": "禁用并提示暂未读取到保留设置，请刷新",
+      "states": "field"
+    },
+    {
+      "id": "retention-release-confirmation",
+      "requirements": [
+        "FR-005",
+        "FR-006",
+        "FR-007"
+      ],
+      "kind": "inline-confirmation",
+      "states": "confirmation",
+      "visibleWhen": "persisted.retain_history && !draft.retain_history",
+      "copy": "关闭后将恢复按需清理。没有活动任务依赖的历史输入可能在后台分批移除；已有成绩和活动任务所需输入继续保留。",
+      "checkboxLabel": "我已了解关闭后会恢复历史输入清理。",
+      "confirmLabel": "关闭并恢复按需清理",
+      "cancelLabel": "取消关闭",
+      "payload": {
+        "confirm_release": true
+      },
+      "cancel": "恢复开关已保存值，保留预算草稿，不提交"
+    },
+    {
+      "id": "storage-capacity-summary",
+      "requirements": [
+        "FR-005",
+        "FR-008"
+      ],
+      "kind": "description-list",
+      "states": "progress",
+      "fields": [
+        {
+          "label": "目录实际占用",
+          "path": "used_bytes"
+        },
+        {
+          "label": "目录预算",
+          "path": "budget_bytes"
+        },
+        {
+          "label": "本机可用空间",
+          "path": "filesystem_free_bytes"
+        }
+      ],
+      "styles": {
+        "valueWeight": "var(--lab-semibold)",
+        "gap": "var(--lab-lg)"
+      }
+    },
+    {
+      "id": "retained-input-coverage",
+      "requirements": [
+        "FR-004",
+        "FR-005"
+      ],
+      "kind": "list",
+      "states": "coverage",
+      "source": "storage.history",
+      "columns": [
+        "name",
+        "first_date",
+        "last_date",
+        "stored_periods",
+        "coverage_state",
+        "error"
+      ],
+      "statusLabels": {
+        "unverified": "尚未完整核对；日期仅表示现存记录范围",
+        "partial": "输入存在缺口，部分区间可能无法重放",
+        "complete": "所示区间已完整核对"
+      },
+      "nullDate": "尚无可用日期",
+      "initialVisibleRows": 10,
+      "expandLabel": "展开其余来源",
+      "collapseLabel": "收起",
+      "longText": "换行；不能截断错误原因或截止日期",
+      "endpointOnlyIsComplete": false,
+      "visibility": "仅展示后端返回的当前管理员有权查看来源；全局来源总数与本页可见列表区分；存在截断时展示服务端说明"
+    }
+  ],
+  "componentStates": {
+    "field": {
+      "default": "显示当前草稿与永久标签",
+      "hover": "沿用输入边框强调",
+      "focus": "使用现有可见焦点环",
+      "active": "原生输入编辑",
+      "disabled": "保存中或状态未读时禁用",
+      "loading": "禁用并在区块说明读取中",
+      "error": "aria-invalid及邻接错误，保留值",
+      "empty": "必填提示，不以0替代"
+    },
+    "checkbox": {
+      "default": "显示当前草稿勾选及说明",
+      "hover": "整个标签可点击",
+      "focus": "使用现有可见焦点环",
+      "active": "Space切换草稿，不立即提交",
+      "disabled": "状态未知或保存中禁用",
+      "loading": "区块aria-busy",
+      "error": "原地提示，持久状态不假变",
+      "empty": "未读取状态时禁用，不默认为关闭"
+    },
+    "button": {
+      "default": "沿用主次按钮",
+      "hover": "现有hover令牌",
+      "focus": "可见焦点环",
+      "active": "现有active反馈",
+      "disabled": "未预览、未确认或提交中禁用并说明原因",
+      "loading": "正在预览或正在保存，禁止重复提交",
+      "error": "邻接反馈区展示错误",
+      "empty": "不适用，名称始终存在"
+    },
+    "progress": {
+      "default": "阶段文字与实际计数",
+      "hover": "不适用",
+      "focus": "静态信息不加入Tab序列",
+      "active": "不适用",
+      "disabled": "不适用",
+      "loading": "role=status，仅汇总变化播报",
+      "error": "错误原因完整展示",
+      "empty": "尚未开始准备，不显示假百分比"
+    },
+    "coverage": {
+      "default": "来源、日期、期数和覆盖状态",
+      "hover": "仅展开操作有hover",
+      "focus": "展开按钮可聚焦",
+      "active": "原地展开或收起",
+      "disabled": "不适用，已有内容可读",
+      "loading": "保留上次列表并标更新中",
+      "error": "错误换行并可刷新",
+      "empty": "尚无实验室来源输入"
+    },
+    "confirmation": {
+      "default": "仅长期保留true→false草稿显示",
+      "hover": "不适用，子控件按对应规则",
+      "focus": "进入确认复选框",
+      "active": "确认后允许提交",
+      "disabled": "提交中不可编辑",
+      "loading": "保留说明和勾选",
+      "error": "原地展示，保持已保存状态",
+      "empty": "未发生关闭转换时隐藏"
+    }
+  },
+  "responsive": {
+    "mobile": {
+      "when": "<= tokens.breakpoints.mobileMax",
+      "drawer": "full viewport width",
+      "dateColumns": 1,
+      "summaryColumns": 1,
+      "actions": "wrap and fill available width",
+      "sourceRows": "stack; wrap errors"
+    },
+    "tablet": {
+      "when": "> mobileMax and <= tabletMax",
+      "drawer": "existing maximum width",
+      "dateColumns": 2,
+      "summaryColumns": 2,
+      "actions": "wrap"
+    },
+    "desktop": {
+      "when": "> tabletMax",
+      "drawer": "existing right drawer",
+      "dateColumns": 2,
+      "summaryColumns": 2
+    }
+  },
+  "prototype": {
+    "generated": false,
+    "reason": "沿用已有页面；不创建独立原型",
+    "links": [
+      {
+        "from": "实验操作与说明/比较风控方案",
+        "to": "comparison-drawer"
+      },
+      {
+        "from": "comparison-actions/保存并加入队列",
+        "to": "comparison-results",
+        "state": "pending"
+      },
+      {
+        "from": "系统/存储占用与空间回收",
+        "to": "storage-panel"
+      },
+      {
+        "from": "retention-policy/关闭草稿",
+        "to": "retention-release-confirmation"
+      },
+      {
+        "from": "retention-release-confirmation/取消关闭",
+        "to": "retention-policy",
+        "state": "persisted"
+      }
+    ]
+  },
+  "implementationHints": {
+    "api": {
+      "readRange": "GET /api/platform/rule-lab/batches/{id}/comparison-preview",
+      "preview": "POST /api/platform/rule-lab/studies/preview",
+      "create": "POST /api/platform/rule-lab/studies",
+      "readStorage": "GET /api/platform/rule-lab/storage",
+      "savePolicy": "POST /api/platform/rule-lab/storage/policy",
+      "comparisonPayloadAddition": [
+        "start_date",
+        "end_date"
+      ],
+      "policyPayload": [
+        "request_id",
+        "expected_revision",
+        "retain_history",
+        "budget_mib",
+        "confirm_release"
+      ],
+      "policyResponse": "{created,storage}"
+    },
+    "authoritativeDateSource": "response.range",
+    "requestUnknown": "保留原请求标识与提交快照，只读核对或显式重试原提交",
+    "stalePolicy": "保留草稿并刷新实际值，重新核对后保存",
+    "repaint": "编辑、选择、详情中不重画当前操作",
+    "permission": "沿用管理员鉴权与实验所有权隔离",
+    "noScheduleChanges": true,
+    "noOptimisticSuccess": true,
+    "noNewDependencies": true,
+    "accessibility": {
+      "textContrastMinimum": "4.5:1",
+      "largeTextContrastMinimum": "3:1",
+      "controlContrastMinimum": "3:1",
+      "nativeLabels": true,
+      "keyboard": true,
+      "focusTrap": "existing drawer",
+      "escape": "existing behavior; no close while submitting",
+      "liveAnnouncements": "polite, stages or summaries only",
+      "reducedMotion": "inherit existing preference"
+    },
+    "qa": [
+      "日期默认完成边界",
+      "长区间提交",
+      "修改后预览失效",
+      "草稿不准备",
+      "缺档阻断",
+      "准备ready不等于比较完成",
+      "默认关闭",
+      "开关保存",
+      "关闭取消与确认",
+      "预算边界",
+      "并发版本冲突",
+      "未知响应重试",
+      "移动与键盘",
+      "覆盖空态与长错误"
+    ]
+  }
+}

@@ -121,8 +121,11 @@ def present(store,c,row):
     unfinished=next((b for b in children if b['status']!='completed'),None)
     needed=counts.get(unfinished['id'],0) if unfinished else 0
     remaining=store._capacity(c)['remaining_running'];waiting=''
+    from pc28touzhu.services.rule_lab_history import study_history
+    history=study_history(c,oid) if kind=='study' else None
     if row['state']=='queued':
-        if needed>remaining:waiting='需要%s个运行名额，当前剩余%s'%(needed,remaining)
+        if history and history['state']!='ready':waiting=history.get('error') or '等待完整比较输入准备及校验'
+        elif needed>remaining:waiting='需要%s个运行名额，当前剩余%s'%(needed,remaining)
         elif kind=='study' and not owner['cutoff_issue']:waiting='等待获取共同历史截止'
         else:waiting='等待队列调度'
     actions={'queued':['pause','remove'],'running':['pause','remove'],'paused':['resume','remove'],
@@ -134,7 +137,7 @@ def present(store,c,row):
         waiting_reason=waiting,actions=actions,error=owner['error'],start_date=children[0]['start_date'] if children else None,
         end_date=children[0]['end_date'] if children else None,predictor_name=children[0]['predictor_name'] if children else '',
         predictor_id=children[0]['predictor_id'] if children else None,metric=children[0]['metric'] if children else None,
-        current_child=unfinished['name'] if kind=='study' and unfinished else None)
+        current_child=unfinished['name'] if kind=='study' and unfinished else None,history=history)
 
 
 def batch_fields(c,row,continuation):
@@ -257,6 +260,13 @@ def advance(store,c,*,now,cutoff=None,max_items=20,budget_ms=100):
             _update(c,row,state,now);continue
         if configuration(c,kind,owner)!=row['configuration_hash']:
             _owner_state(c,kind,owner,'paused',now);_update(c,row,'removed',now);continue
+        if kind=='study':
+            from pc28touzhu.services.rule_lab_history import study_history
+            history=study_history(c,oid)
+            if history and history['state']!='ready':
+                # Input preparation owns failure reporting and explicit queue retry.
+                # A large preparation job never occupies a simulation slot.
+                continue
         children=_children(c,kind,owner);child=next((b for b in children if b['status']!='completed'),None)
         if child is None:
             if kind=='study':c.execute("UPDATE lab_studies SET status='completed',updated_at=? WHERE id=?",(now,oid))

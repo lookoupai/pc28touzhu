@@ -12,10 +12,22 @@ from unittest.mock import patch
 from pc28touzhu.domain.rule_lab import build_experiments,normalize_batch_payload
 from pc28touzhu.domain.rule_lab_comparison import risk_variants,evidence_step
 from pc28touzhu.services.rule_lab_store import RuleLabStore,RuleLabError
-from tests.test_rule_lab_risk import policy,NOW
+from tests.test_rule_lab_risk import policy
+NOW="2026-11-27T04:00:00Z"
 from tests.test_rule_lab_source import SourceFixture,stamp,UTC
 from pc28touzhu.services.rule_lab_source import RuleLabSource
 from pc28touzhu.rule_lab_worker import RuleLabWorker
+
+
+def existing_legacy_group(store,study_id):
+    """Represent persisted pre-upgrade data, whose missing manifest is intentional.
+
+    New creation remains verified by test_rule_lab_history_integration. Queue and
+    legacy source-revision tests below need the storage shape from before this
+    additive migration, not a fabricated ready manifest.
+    """
+    with sqlite3.connect(store.db_path) as c:
+        c.execute('DELETE FROM lab_history_jobs WHERE study_id=?',(study_id,))
 
 
 class ComparisonDomainTests(unittest.TestCase):
@@ -86,8 +98,10 @@ class ComparisonStoreTests(unittest.TestCase):
             start_date='2026-10-01',end_date='2026-11-26',risk_policy=self.p),now=NOW)
         self.original=self.store.create_batch(1,config,'频次趋势',build_experiments('combo',template_pack='basic_v1'),now=NOW)
 
-    def create(self,token='study-request-0001',name='五组比较'):
-        return self.store.create_study(1,self.original['id'],name,token,now=NOW)
+    def create(self,token='study-request-0001',name='五组比较',*,legacy=False):
+        result=self.store.create_study(1,self.original['id'],name,token,now=NOW)
+        if legacy:existing_legacy_group(self.store,result['study']['id'])
+        return result
 
     def test_fresh_grid_atomic_copy_keeps_original_and_frozen_snapshots(self):
         before=self.store.get_work_item(self.original['id'])
@@ -114,7 +128,7 @@ class ComparisonStoreTests(unittest.TestCase):
         self.assertEqual(len(self.store.list_studies(1)),1)
 
     def test_parent_queue_owns_children_and_waits_for_existing_batch_capacity(self):
-        study=self.create()['study'];sid=study['id']
+        study=self.create(legacy=True)['study'];sid=study['id']
         self.store.set_batch_state(1,self.original['id'],'running',now=NOW)
         self.store.set_study_state(1,sid,'running',now=NOW)
         self.store.advance_studies(now=NOW,cutoff={'issue_no':'2000','at':NOW})
@@ -135,7 +149,7 @@ class ComparisonStoreTests(unittest.TestCase):
         self.assertEqual(self.store.get_study(1,sid)['cutoff_issue'],'2001')
 
     def test_failure_stops_group_and_does_not_skip_remaining(self):
-        study=self.create()['study'];sid=study['id']
+        study=self.create(legacy=True)['study'];sid=study['id']
         self.store.set_study_state(1,sid,'running',now=NOW);self.store.advance_studies(now=NOW,cutoff={'issue_no':'2000','at':NOW})
         child=study['children'][0]['batch_id'];work=self.store.get_work_item(child)
         self.store.commit_step(child,work['batch']['revision'],cursor={},now=NOW,progress={'status':'error','error':'坏数据'})
@@ -150,6 +164,7 @@ class ComparisonStoreTests(unittest.TestCase):
         p=policy();cfg=normalize_batch_payload(dict(name='s',mode='backtest',predictor_id=1,metric='big_small',start_date='2026-11-01',end_date='2026-11-26',risk_policy=p),now=NOW)
         original=store.create_batch(1,cfg,'s',build_experiments('big_small'),now=NOW)
         a=store.create_study(1,original['id'],'a','fifo-request-a',now=NOW)['study'];b=store.create_study(1,original['id'],'b','fifo-request-b',now=NOW)['study']
+        existing_legacy_group(store,a['id']);existing_legacy_group(store,b['id'])
         store.set_study_state(1,a['id'],'running',now=NOW);store.set_study_state(1,b['id'],'running',now=NOW)
         store.advance_studies(now=NOW,cutoff={'issue_no':'2000','at':NOW})
         self.assertEqual(store.capacity()['running'],100)
@@ -169,7 +184,9 @@ class ComparisonStoreTests(unittest.TestCase):
         original=store.create_batch(1,cfg,'s',build_experiments('big_small'),now=NOW)
         a=store.create_study(1,original['id'],'a','order-request-a',now=NOW)['study'];b=store.create_study(1,original['id'],'b','order-request-b',now=NOW)['study']
         store.set_batch_state(1,original['id'],'running',now=NOW)  # Leaves one 50-version slot.
-        for study in (a,b):store.set_study_state(1,study['id'],'running',now=NOW)
+        for study in (a,b):
+            existing_legacy_group(store,study['id'])
+            store.set_study_state(1,study['id'],'running',now=NOW)
         store.advance_studies(now=NOW,cutoff={'issue_no':'2000','at':NOW})
         self.assertEqual(store.get_study(1,a['id'])['status'],'running')
         self.assertEqual(store.get_study(1,b['id'])['status'],'queued')
@@ -181,7 +198,7 @@ class ComparisonStoreTests(unittest.TestCase):
         self.assertEqual(store.capacity()['running'],100)
 
     def test_complete_comparison_requires_identical_evidence(self):
-        study=self.create()['study'];sid=study['id']
+        study=self.create(legacy=True)['study'];sid=study['id']
         self.store.set_study_state(1,sid,'running',now=NOW)
         for index,child in enumerate(study['children']):
             self.store.advance_studies(now=NOW,cutoff={'issue_no':'2000','at':NOW})
@@ -227,7 +244,8 @@ class ComparisonStoreTests(unittest.TestCase):
             self.assertEqual(c.execute("SELECT count(*) FROM lab_runtime WHERE key='result_retention'").fetchone()[0],1)
 
 
-class ComparisonWorkerTests(unittest.TestCase):
+class LegacyComparisonWorkerTests(unittest.TestCase):
+    """Existing groups without a preparation manifest retain their former behavior."""
     def setUp(self):
         self.tmp=tempfile.TemporaryDirectory();self.addCleanup(self.tmp.cleanup)
         self.fixture=SourceFixture(Path(self.tmp.name)/'source.db');self.source=RuleLabSource(self.fixture.path)
@@ -241,7 +259,8 @@ class ComparisonWorkerTests(unittest.TestCase):
         p['day']['hit_rate_gate'].update(enabled=True,threshold=25,min_settled_count=3)
         cfg=normalize_batch_payload(dict(name='source',mode='backtest',predictor_id=1,metric='big_small',start_date='2026-11-26',end_date='2026-11-26',risk_policy=p),now=self.now)
         self.original=self.store.create_batch(1,cfg,'source',build_experiments('big_small'),now=self.now)
-        self.study=self.store.create_study(1,self.original['id'],'compare','worker-study-0001',now=self.now)['study']
+        self.study=self.store.create_study(1,self.original['id'],'compare','worker-study-0001',now=NOW)['study']
+        existing_legacy_group(self.store,self.study['id'])
         self.store.set_study_state(1,self.study['id'],'running',now=self.now)
 
     def run_to_end(self,page_size=3):

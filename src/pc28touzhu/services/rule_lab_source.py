@@ -101,6 +101,19 @@ class RuleLabSource:
             raise RuleLabError('source_unavailable', '预测数据读取超时，稍后将重试', 503)
         return conn.execute(sql, params).fetchall()
 
+    def history_identity(self, predictor_id):
+        """Authorize a retained-input reader without exposing source credentials."""
+        if type(predictor_id) is not int or predictor_id <= 0:
+            raise ValueError('预测器编号无效')
+        with self._read() as (c, deadline):
+            c.execute('BEGIN')
+            allowed = self._query(c, deadline, 'SELECT id FROM predictors WHERE id=? AND '+_PUBLIC, (predictor_id,))
+            if not allowed:
+                raise RuleLabError('source_unavailable', '来源已停用或不再共享逐期预测', 403)
+            columns = {row['name'] for row in self._query(c, deadline, 'PRAGMA table_info(predictors)')}
+            created = self._query(c, deadline, 'SELECT created_at FROM predictors WHERE id=?', (predictor_id,))[0][0] if 'created_at' in columns else None
+            return _hash([str(self.db_path), predictor_id, created])
+
     def quality_page(self,payload,*,now):
         from pc28touzhu.services.rule_lab_quality import page
         return page(self,payload,now=now)

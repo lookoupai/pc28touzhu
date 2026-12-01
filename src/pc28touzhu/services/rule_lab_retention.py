@@ -43,9 +43,16 @@ def update_frontier(c,batch,cursor,*,draws=(),outcomes=()):
     by_issue={int(d['issue_no']):d for d in draws}
     from pc28touzhu.services.rule_lab_series import work_context,_unpack
     context=work_context(c,batch)
+    history_context=None
+    if not context and c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='lab_history_jobs'").fetchone():
+        from pc28touzhu.services.rule_lab_history import work_context as history_work_context
+        history_context=history_work_context(c,batch)
     warm=None
     def actual_draw(issue):
         nonlocal warm
+        if history_context:
+            from pc28touzhu.services.rule_lab_archive import read_input
+            return read_input(c,history_context['source_key'],'draw',0,issue,history_context['archive_revision'])
         if not context:return by_issue.get(issue) or _draw(c,issue,batch['predictor_id'])
         from pc28touzhu.services.rule_lab_archive import read_input
         if issue<=int(context['baseline_through_issue']):
@@ -121,7 +128,9 @@ def _backfill(c,row):
 def dependencies(c):
     """Small current consumer state, ranges and isolated pending issue references."""
     from pc28touzhu.services.rule_lab_series import series_for_batch
-    result=dict(ranges={},points={},dates={},risk_days={},checkpoints=set(),streams={},batches={})
+    from pc28touzhu.services.rule_lab_history_policy import retained_source_ids
+    result=dict(ranges={},points={},dates={},risk_days={},checkpoints=set(),streams={},batches={},
+                retained_sources=retained_source_ids(c))
     def interval(pid,low,high):
         if low and high and low<=high:result['ranges'].setdefault(pid,[]).append((int(low),int(high)))
     for stream in c.execute('SELECT * FROM lab_capture_streams'):
@@ -179,10 +188,44 @@ def dependencies(c):
                 from pc28touzhu.services.rule_lab_store import _day
                 days.add(pending_row['risk_date'] or _day(pending_row['decided_at']))
             result['risk_days'][exp['id']]=days
+    if c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='lab_history_jobs'").fetchone():
+        from pc28touzhu.services.rule_lab_history import protected_ranges
+        for protected in protected_ranges(c):
+            pid=protected['predictor_id']
+            interval(pid,protected.get('first_issue'),protected.get('last_issue'))
+            if protected.get('start_date') and protected.get('end_date'):
+                begin=_time(protected['start_date']+'T00:00:00+08:00')
+                end=_time(protected['end_date']+'T00:00:00+08:00')+timedelta(days=1)
+                result['dates'].setdefault(pid,[]).append((begin,end))
+                first=c.execute('SELECT issue_key FROM lab_draws WHERE open_at>=? AND open_at<? ORDER BY open_at,issue_key LIMIT 1',
+                    (begin.isoformat().replace('+00:00','Z'),end.isoformat().replace('+00:00','Z'))).fetchone()
+                if not first:
+                    first=c.execute('''SELECT v.issue_key FROM lab_input_versions v WHERE source_key='pc28-upstream'
+                        AND kind='draw' AND predictor_id=0 AND open_at>=? AND open_at<? AND deleted=0
+                        AND revision=(SELECT MAX(q.revision) FROM lab_input_versions q WHERE q.source_key=v.source_key
+                            AND q.kind=v.kind AND q.predictor_id=v.predictor_id AND q.issue_key=v.issue_key)
+                        ORDER BY open_at,issue_key LIMIT 1''',
+                        (begin.isoformat().replace('+00:00','Z'),end.isoformat().replace('+00:00','Z'))).fetchone()
+                if first:interval(pid,max(1,first[0]-100),first[0]-1)
+                # Pending drafts have not fixed their numeric bounds yet. Keep
+                # the first draw beyond the requested day as its completion
+                # witness, including archive-only inputs without hot cache.
+                boundary=end.isoformat().replace('+00:00','Z')
+                after=c.execute('SELECT issue_key FROM lab_draws WHERE open_at>=? ORDER BY open_at,issue_key LIMIT 1',
+                                (boundary,)).fetchone()
+                archived_after=c.execute('''SELECT v.issue_key FROM lab_input_versions v
+                    WHERE source_key='pc28-upstream' AND kind='draw' AND predictor_id=0 AND open_at>=? AND deleted=0
+                    AND revision=(SELECT MAX(q.revision) FROM lab_input_versions q WHERE q.source_key=v.source_key
+                        AND q.kind=v.kind AND q.predictor_id=v.predictor_id AND q.issue_key=v.issue_key)
+                    ORDER BY open_at,issue_key LIMIT 1''',(boundary,)).fetchone()
+                witnesses=[r[0] for r in (after,archived_after) if r]
+                if witnesses:result['points'].setdefault(pid,set()).add(min(witnesses))
     return result
 
 
 def input_required(protection,kind,predictor_id,issue,opened=None):
+    retained=protection.get('retained_sources',set())
+    if (kind=='draw' and retained) or (kind=='prediction' and predictor_id in retained):return True
     pids=set(protection['ranges'])|set(protection['points'])|set(protection['dates']) if kind=='draw' else {predictor_id}
     for pid in pids:
         if issue in protection['points'].get(pid,()):return True
@@ -275,6 +318,9 @@ def _clean(c,phase,row,p,now):
         if draw is None and p['dates'].get(row['predictor_id']):remove=False
     elif phase=='draws':remove=not input_required(p,'draw',0,row['issue_key'],row['open_at'])
     if remove:
+        if phase=='coverage':
+            from pc28touzhu.services.rule_lab_history_policy import account_coverage_removal
+            account_coverage_removal(c,row)
         table={'decisions':'lab_decisions','rounds':'lab_rounds','risk_days':'lab_risk_days','checkpoints':'lab_checkpoints',
             'monthly':'lab_monthly_snapshots','input_predictions':'lab_input_versions','input_draws':'lab_input_versions','coverage':'lab_input_coverage',
             'rechecks':'lab_input_rechecks','predictions':'lab_predictions','draws':'lab_draws'}[phase]

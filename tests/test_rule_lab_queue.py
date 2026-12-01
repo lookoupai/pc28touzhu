@@ -102,6 +102,10 @@ class QueueTests(unittest.TestCase):
         from tests.test_rule_lab_risk import policy
         source=self.small_batch('比较来源',policy())
         study=self.store.create_study(1,source['id'],'轮转对比','queue-fair-study',now=NOW)['study']
+        # Queue fairness for persisted pre-upgrade groups is independent of
+        # new input preparation, covered by history integration tests.
+        from tests.test_rule_lab_comparison import existing_legacy_group
+        existing_legacy_group(self.store,study['id'])
         first=study['children'][0]['batch_id'];second=study['children'][1]['batch_id']
         self.store.set_study_state(1,study['id'],'running',now=NOW)
         later=self.small_batch('后续任务');self.enqueue(later['id'],'queue-after-study')

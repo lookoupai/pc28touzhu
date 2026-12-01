@@ -41,7 +41,28 @@ __APP_SHELL__
             <p class="lab-muted">全服务共用，切换即生效并保存；后台进度继续，两档内存上限均为256 MiB。核数是CPU额度上限，空闲时不会占满。加速会增加计算占用，实际提速取决于数据和服务器负载。</p>
             <div id="labPerformanceFeedback" class="lab-feedback" role="status"></div>
         </div>
-        <details id="labStoragePanel" class="lab-budget"><summary>存储占用与空间回收</summary><div class="lab-actions"><button id="labStorageRefresh" class="lab-button" type="button">刷新存储详情</button><button id="labStorageReclaim" class="lab-button" type="button" disabled>回收空闲空间</button></div><dl id="labStorageSummary" class="lab-summary"></dl><p id="labStorageExplanation" class="lab-muted">展开后读取实际磁盘与可复用空间。</p><p id="labStorageFeedback" class="lab-feedback" role="status"></p></details>
+        <details id="labStoragePanel" class="lab-budget"><summary>存储占用与空间回收</summary>
+            <div class="lab-actions"><button id="labStorageRefresh" class="lab-button" type="button">刷新存储详情</button></div>
+            <dl id="labStorageSummary" class="lab-summary"></dl>
+            <form id="labStoragePolicyForm" class="lab-risk-box lab-storage-policy" novalidate aria-labelledby="labStoragePolicyTitle">
+                <h3 id="labStoragePolicyTitle">回测输入保留</h3>
+                <p id="labStoragePolicyCurrent" class="lab-muted">暂未读取到保留设置，请刷新。</p>
+                <label class="lab-toggle" for="labRetainHistory"><input id="labRetainHistory" type="checkbox" disabled aria-describedby="labRetainHistoryHelp"><span><strong>长期保留回测输入</strong></span></label>
+                <p id="labRetainHistoryHelp" class="lab-muted">全服务共用。开启后保留实验室相关来源的精简预测、开奖及重放证据，供以后建立比较。已删除且没有可靠副本的数据无法恢复。</p>
+                <div class="lab-field"><label for="labStorageBudgetMiB">实验目录预算（MiB）</label><input id="labStorageBudgetMiB" type="number" min="64" max="1048576" step="1" required disabled aria-describedby="labStorageBudgetHelp labStorageBudgetError"><span id="labStorageBudgetError" class="lab-field-error"></span></div>
+                <p id="labStorageBudgetHelp" class="lab-muted">限制整个实验数据目录，默认1024 MiB。增加预算前请核对本机可用空间；关闭长期保留不会重置预算。</p>
+                <section id="labStorageReleaseConfirm" class="lab-note" hidden aria-label="关闭长期保留确认">
+                    <p>关闭后将恢复按需清理。没有活动任务依赖的历史输入可能在后台分批移除；已有成绩和活动任务所需输入继续保留。</p>
+                    <label class="lab-toggle" for="labStorageReleaseAcknowledged"><input id="labStorageReleaseAcknowledged" type="checkbox"><span>我已了解关闭后会恢复历史输入清理。</span></label>
+                    <button id="labStorageReleaseCancel" class="lab-button" type="button">取消关闭</button>
+                </section>
+                <div class="lab-actions"><button id="labStoragePolicySave" class="lab-button lab-button-primary" type="submit" disabled>保存保留设置</button><button id="labStoragePolicyRetry" class="lab-button" type="button" hidden>重试原请求</button></div>
+                <p id="labStoragePolicyFeedback" class="lab-feedback" role="status"></p>
+                <p class="lab-muted">空间不足时暂停新增采集和输入准备，并保留已有受保护数据。已有实验成绩、续算进度和每日计划不因本设置改变。</p>
+            </form>
+            <section class="lab-history-coverage" aria-labelledby="labHistoryCoverageTitle"><h3 id="labHistoryCoverageTitle">已保存的来源输入</h3><p id="labHistoryCoverageSummary" class="lab-muted"></p><div id="labHistoryCoverageSources"></div><button id="labHistoryCoverageToggle" class="lab-button" type="button" aria-expanded="false" hidden>展开其余来源</button></section>
+            <p id="labStorageExplanation" class="lab-muted">展开后读取实际磁盘与可复用空间。</p><button id="labStorageReclaim" class="lab-button" type="button" disabled>回收空闲空间</button><p id="labStorageFeedback" class="lab-feedback" role="status"></p>
+        </details>
         <section id="labManagementJobs" class="lab-management-jobs" aria-label="删除与空间回收进度" hidden><h3>后台管理进度</h3><div id="labManagementJobList"></div></section>
         <details class="lab-budget"><summary>资源预算与数据保留</summary><p id="labBudgetDescription">读取中…</p><p>模拟在后台继续运行，无需保持页面打开。旧明细清理后，累计成绩仍会保留。</p></details>
     </section>
@@ -124,7 +145,7 @@ __APP_SHELL__
     <section id="labStudyResults" class="lab-results-panel" role="tabpanel" hidden aria-labelledby="labTabStudies">
         <details id="labStudyTools" class="lab-owner-tools"><summary>比较操作与方案筛选</summary>
         <div class="lab-section-heading"><h2 id="labStudyTitle"></h2><div class="lab-actions"><button id="labManageStudyButton" class="lab-button" type="button" aria-controls="labManagementPanel">管理比较组</button><button id="labStudyContinuationButton" class="lab-button" type="button" aria-controls="labContinuationPanel" aria-expanded="false">增量续算</button><button id="labStudyStateButton" class="lab-button" type="button">启动比较队列</button><button id="labStudyExportButton" class="lab-button" type="button">导出比较 CSV</button></div></div>
-        <p id="labStudyMeta" class="lab-muted"></p><p id="labStudyNotice" class="lab-note"></p><div id="labStudyProgress"></div>
+        <p id="labStudyMeta" class="lab-muted"></p><p id="labStudyNotice" class="lab-note"></p><p id="labStudyHistory" class="lab-note" role="status"></p><div id="labStudyProgress"></div>
         <div class="lab-form-grid"><div class="lab-field"><label for="labStudyVariant">方案筛选</label><select id="labStudyVariant"><option value="">全部方案</option></select></div><div class="lab-field"><label for="labStudySettlement">结算筛选</label><select id="labStudySettlement"><option value="">全部赔率</option></select></div><div class="lab-field"><label for="labStudyCondition">触发条件筛选</label><select id="labStudyCondition"><option value="">全部条件</option></select></div></div>
         <p class="lab-muted">各行是互斥模拟，不合计为实际利润。ROI差为百分点，回撤差为方案减基准（负值代表更小）；没有足够样本不代表稳定优势。</p>
         </details>

@@ -360,7 +360,9 @@ def _cleanup(store,c,job,limit,now):
         sm=','.join('?' for _ in sids)
         steps.extend((t,'series_id IN ('+sm+')',sids,'id DESC' if t=='lab_segments' else 'rowid') for t in ('lab_segments','lab_continuation_requests'))
         steps.append(('lab_series','id IN ('+sm+')',sids,'rowid'))
-    if job['owner_kind']=='study':steps.append(('lab_study_batches','study_id=?',[job['owner_id']],'rowid'))
+    if job['owner_kind']=='study':
+        steps.append(('lab_history_jobs','study_id=?',[job['owner_id']],'rowid'))
+        steps.append(('lab_study_batches','study_id=?',[job['owner_id']],'rowid'))
     steps.append(('lab_experiments','batch_id IN ('+marks+')',bids,'rowid'))
     if job['owner_kind']=='study':steps.append(('lab_studies','id=?',[job['owner_id']],'rowid'))
     steps.append(('lab_batches','id IN ('+marks+')',bids,'rowid'))
@@ -373,10 +375,13 @@ def _cleanup(store,c,job,limit,now):
     if not own_left and processed<limit:
         # Input archives are shared; only a source without any remaining batch or
         # series can be reclaimed. The source application's database is untouched.
+        from pc28touzhu.services.rule_lab_history_policy import retained_source_ids
+        retained=retained_source_ids(c)
         for pid in data['predictor_ids']:
+            if pid in retained:continue
             if c.execute('SELECT 1 FROM lab_batches WHERE predictor_id=? LIMIT 1',(pid,)).fetchone() or c.execute('SELECT 1 FROM lab_series WHERE predictor_id=? LIMIT 1',(pid,)).fetchone():continue
             streams=[r[0] for r in c.execute('SELECT id FROM lab_capture_streams WHERE predictor_id=?',(pid,))]
-            gc=[('lab_predictions','predictor_id=?',[pid]),('lab_input_versions',"kind='prediction' AND predictor_id=?",[pid])]
+            gc=[('lab_history_sources','predictor_id=?',[pid]),('lab_predictions','predictor_id=?',[pid]),('lab_input_versions',"kind='prediction' AND predictor_id=?",[pid])]
             if streams:
                 sm=','.join('?' for _ in streams)
                 gc.extend((t,'stream_id IN ('+sm+')',streams) for t in ('lab_input_rechecks','lab_input_coverage'))
@@ -385,7 +390,7 @@ def _cleanup(store,c,job,limit,now):
                 processed+=_delete_page(c,table,where,params,limit-processed)
                 if processed>=limit:break
             if processed>=limit:break
-        if processed<limit and not c.execute('SELECT 1 FROM lab_batches LIMIT 1').fetchone() and not c.execute('SELECT 1 FROM lab_series LIMIT 1').fetchone():
+        if processed<limit and not retained and not c.execute('SELECT 1 FROM lab_batches LIMIT 1').fetchone() and not c.execute('SELECT 1 FROM lab_series LIMIT 1').fetchone():
             for table in ('lab_draws','lab_input_versions'):
                 processed+=_delete_page(c,table,'1=1',[],limit-processed)
                 if processed>=limit:break

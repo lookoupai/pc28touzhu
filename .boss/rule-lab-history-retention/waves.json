@@ -1,0 +1,507 @@
+{
+  "feature": "rule-lab-history-retention",
+  "cwd": "/tmp/pc28-rule-lab-history-retention",
+  "authorization": "用户已授权本范围常规实现；生产默认不开启长期保留或改计划。",
+  "redEvidenceRule": "先创建行为测试，记录功能缺失失败；模块缺失不能作为唯一红测。",
+  "waves": [
+    {
+      "id": "W1-contract",
+      "title": "schema、日期与设置契约",
+      "scope": "加法数据模型、日期口径、持久policy",
+      "owners": [
+        "H",
+        "P",
+        "I"
+      ],
+      "writeSet": [
+        "src/pc28touzhu/services/rule_lab_history.py",
+        "src/pc28touzhu/services/rule_lab_history_policy.py",
+        "src/pc28touzhu/services/rule_lab_store.py",
+        "tests/test_rule_lab_history.py",
+        "tests/test_rule_lab_history_policy.py"
+      ],
+      "redTests": [
+        [
+          "env",
+          "PYTHONPATH=src",
+          "python3",
+          "-B",
+          "-m",
+          "unittest",
+          "tests.test_rule_lab_history",
+          "tests.test_rule_lab_history_policy",
+          "-q"
+        ]
+      ],
+      "greenGates": [
+        [
+          "env",
+          "PYTHONPATH=src:/tmp/pc28-cycle-test-tools",
+          "COVERAGE_FILE=/tmp/pc28-history-qa-evidence/.coverage-final",
+          "python3",
+          "-B",
+          "-m",
+          "coverage",
+          "run",
+          "--source=pc28touzhu.services.rule_lab_history,pc28touzhu.services.rule_lab_history_policy",
+          "-m",
+          "unittest",
+          "tests.test_rule_lab_history",
+          "tests.test_rule_lab_history_policy",
+          "tests.test_rule_lab_history_integration",
+          "tests.test_rule_lab_history_qa",
+          "tests.test_rule_lab_retention",
+          "tests.test_rule_lab_storage",
+          "-q"
+        ],
+        [
+          "env",
+          "PYTHONPATH=src",
+          "python3",
+          "-B",
+          "-m",
+          "unittest",
+          "discover",
+          "-s",
+          "tests",
+          "-p",
+          "test_rule_lab*.py",
+          "-q"
+        ]
+      ],
+      "contractRows": [
+        "CM1",
+        "CM4",
+        "CM6",
+        "CM7",
+        "CM8"
+      ],
+      "stopCondition": "默认开启、迁移改旧账、并发旧revision覆盖新配置时不得集成下一阶段。",
+      "status": "completed",
+      "evidence": {
+        "report": ".boss/rule-lab-history-retention/qa-report.md",
+        "fullSuite": {
+          "run": 747,
+          "passed": 745,
+          "failed": 0,
+          "skipped": 2,
+          "exitCode": 0
+        },
+        "focusedSuite": {
+          "passed": 79,
+          "failed": 0,
+          "skipped": 0,
+          "exitCode": 0
+        }
+      }
+    },
+    {
+      "id": "W2-frozen-comparison",
+      "title": "完整输入与冻结比较",
+      "scope": "准备任务、可信输入、有限队列和worker全读取",
+      "owners": [
+        "H",
+        "I"
+      ],
+      "writeSet": [
+        "src/pc28touzhu/services/rule_lab_history.py",
+        "src/pc28touzhu/services/rule_lab_source.py",
+        "src/pc28touzhu/services/rule_lab_bulk.py",
+        "src/pc28touzhu/services/rule_lab_store.py",
+        "src/pc28touzhu/services/rule_lab_queue.py",
+        "src/pc28touzhu/services/rule_lab_management.py",
+        "src/pc28touzhu/rule_lab_worker.py",
+        "tests/test_rule_lab_history_integration.py",
+        "src/pc28touzhu/services/rule_lab_series.py",
+        "tests/test_rule_lab_history_qa.py",
+        "tests/test_rule_lab_comparison.py",
+        "tests/test_rule_lab_capture_gaps.py",
+        "tests/test_rule_lab_continuation.py",
+        "tests/test_rule_lab_queue.py"
+      ],
+      "redTests": [
+        [
+          "env",
+          "PYTHONPATH=src",
+          "python3",
+          "-B",
+          "-m",
+          "unittest",
+          "tests.test_rule_lab_history_integration",
+          "-q"
+        ]
+      ],
+      "greenGates": [
+        [
+          "env",
+          "PYTHONPATH=src:/tmp/pc28-cycle-test-tools",
+          "COVERAGE_FILE=/tmp/pc28-history-qa-evidence/.coverage-final",
+          "python3",
+          "-B",
+          "-m",
+          "coverage",
+          "run",
+          "--source=pc28touzhu.services.rule_lab_history,pc28touzhu.services.rule_lab_history_policy",
+          "-m",
+          "unittest",
+          "tests.test_rule_lab_history",
+          "tests.test_rule_lab_history_policy",
+          "tests.test_rule_lab_history_integration",
+          "tests.test_rule_lab_history_qa",
+          "tests.test_rule_lab_retention",
+          "tests.test_rule_lab_storage",
+          "-q"
+        ],
+        [
+          "env",
+          "PYTHONPATH=src",
+          "python3",
+          "-B",
+          "-m",
+          "unittest",
+          "discover",
+          "-s",
+          "tests",
+          "-p",
+          "test_rule_lab*.py",
+          "-q"
+        ]
+      ],
+      "contractRows": [
+        "CM1",
+        "CM2",
+        "CM3",
+        "CM8"
+      ],
+      "stopCondition": "缺档仍ready/有部分成绩、候选读取不同版本、暂停破坏状态或组准备阻塞其他队列则停止。",
+      "status": "completed",
+      "evidence": {
+        "report": ".boss/rule-lab-history-retention/qa-report.md",
+        "fullSuite": {
+          "run": 747,
+          "passed": 745,
+          "failed": 0,
+          "skipped": 2,
+          "exitCode": 0
+        },
+        "focusedSuite": {
+          "passed": 79,
+          "failed": 0,
+          "skipped": 0,
+          "exitCode": 0
+        }
+      }
+    },
+    {
+      "id": "W3-retention-budget",
+      "title": "长期保存与清理边界",
+      "scope": "后台采集、清理保护、预算更新和恢复",
+      "owners": [
+        "P",
+        "I"
+      ],
+      "writeSet": [
+        "src/pc28touzhu/services/rule_lab_history_policy.py",
+        "src/pc28touzhu/services/rule_lab_retention.py",
+        "src/pc28touzhu/services/rule_lab_storage.py",
+        "src/pc28touzhu/services/rule_lab_store.py",
+        "src/pc28touzhu/rule_lab_worker.py",
+        "tests/test_rule_lab_history_policy.py"
+      ],
+      "redTests": [
+        [
+          "env",
+          "PYTHONPATH=src",
+          "python3",
+          "-B",
+          "-m",
+          "unittest",
+          "tests.test_rule_lab_history_policy",
+          "-q"
+        ]
+      ],
+      "greenGates": [
+        [
+          "env",
+          "PYTHONPATH=src:/tmp/pc28-cycle-test-tools",
+          "COVERAGE_FILE=/tmp/pc28-history-qa-evidence/.coverage-final",
+          "python3",
+          "-B",
+          "-m",
+          "coverage",
+          "run",
+          "--source=pc28touzhu.services.rule_lab_history,pc28touzhu.services.rule_lab_history_policy",
+          "-m",
+          "unittest",
+          "tests.test_rule_lab_history",
+          "tests.test_rule_lab_history_policy",
+          "tests.test_rule_lab_history_integration",
+          "tests.test_rule_lab_history_qa",
+          "tests.test_rule_lab_retention",
+          "tests.test_rule_lab_storage",
+          "-q"
+        ],
+        [
+          "env",
+          "PYTHONPATH=src",
+          "python3",
+          "-B",
+          "-m",
+          "unittest",
+          "discover",
+          "-s",
+          "tests",
+          "-p",
+          "test_rule_lab*.py",
+          "-q"
+        ]
+      ],
+      "contractRows": [
+        "CM4",
+        "CM5",
+        "CM6",
+        "CM8"
+      ],
+      "stopCondition": "长期保护或active pin被清、旧缺口阻塞未来采集、预算分叉或满预算无法调高则停止。",
+      "status": "completed",
+      "evidence": {
+        "report": ".boss/rule-lab-history-retention/qa-report.md",
+        "fullSuite": {
+          "run": 747,
+          "passed": 745,
+          "failed": 0,
+          "skipped": 2,
+          "exitCode": 0
+        },
+        "focusedSuite": {
+          "passed": 79,
+          "failed": 0,
+          "skipped": 0,
+          "exitCode": 0
+        }
+      }
+    },
+    {
+      "id": "W4-api-ui",
+      "title": "管理员与比较操作闭环",
+      "scope": "真实API、日期/准备界面、设置与确认",
+      "owners": [
+        "I",
+        "FE"
+      ],
+      "writeSet": [
+        "src/pc28touzhu/api/app.py",
+        "src/pc28touzhu/services/rule_lab_service.py",
+        "src/pc28touzhu/ui/rule_lab.html",
+        "src/pc28touzhu/ui/rule_lab.js",
+        "src/pc28touzhu/ui/rule_lab.css",
+        "src/pc28touzhu/ui/rule_lab_self_service.js",
+        "tests/test_rule_lab_history_ui.cjs",
+        "tests/test_rule_lab_history_integration.py"
+      ],
+      "redTests": [
+        [
+          "env",
+          "PYTHONPATH=src",
+          "python3",
+          "-B",
+          "-m",
+          "unittest",
+          "tests.test_rule_lab_history_integration",
+          "-q"
+        ],
+        [
+          "node",
+          "tests/test_rule_lab_history_ui.cjs"
+        ]
+      ],
+      "greenGates": [
+        [
+          "env",
+          "PYTHONPATH=src:/tmp/pc28-cycle-test-tools",
+          "COVERAGE_FILE=/tmp/pc28-history-qa-evidence/.coverage-final",
+          "python3",
+          "-B",
+          "-m",
+          "coverage",
+          "run",
+          "--source=pc28touzhu.services.rule_lab_history,pc28touzhu.services.rule_lab_history_policy",
+          "-m",
+          "unittest",
+          "tests.test_rule_lab_history",
+          "tests.test_rule_lab_history_policy",
+          "tests.test_rule_lab_history_integration",
+          "tests.test_rule_lab_history_qa",
+          "tests.test_rule_lab_retention",
+          "tests.test_rule_lab_storage",
+          "-q"
+        ],
+        [
+          "node",
+          "tests/test_rule_lab_history_ui.cjs"
+        ],
+        [
+          "node",
+          "--check",
+          "src/pc28touzhu/ui/rule_lab.js"
+        ],
+        [
+          "node",
+          "--check",
+          "src/pc28touzhu/ui/rule_lab_self_service.js"
+        ]
+      ],
+      "contractRows": [
+        "CM1",
+        "CM2",
+        "CM3",
+        "CM4",
+        "CM5",
+        "CM6",
+        "CM7",
+        "CM8"
+      ],
+      "stopCondition": "真实schema不接受UI请求、越权泄露、未确认关闭成功、未知响应重复创建或移动端不可操作则停止。",
+      "status": "completed",
+      "evidence": {
+        "report": ".boss/rule-lab-history-retention/qa-report.md",
+        "fullSuite": {
+          "run": 747,
+          "passed": 745,
+          "failed": 0,
+          "skipped": 2,
+          "exitCode": 0
+        },
+        "focusedSuite": {
+          "passed": 79,
+          "failed": 0,
+          "skipped": 0,
+          "exitCode": 0
+        }
+      }
+    },
+    {
+      "id": "W5-regression",
+      "title": "独立反例与最终回归",
+      "scope": "独立QA、完整功能回归、新模块覆盖与真实浏览器验证",
+      "owners": [
+        "Q"
+      ],
+      "writeSet": [
+        "tests/test_rule_lab_history_qa.py",
+        "docs/RULE_LAB.md",
+        ".boss/rule-lab-history-retention/qa-report.md",
+        ".boss/rule-lab-history-retention/waves.json"
+      ],
+      "redTests": [
+        [
+          "env",
+          "PYTHONPATH=src",
+          "python3",
+          "-B",
+          "-m",
+          "unittest",
+          "tests.test_rule_lab_history_qa",
+          "-v"
+        ]
+      ],
+      "greenGates": [
+        [
+          "env",
+          "PYTHONPATH=src",
+          "python3",
+          "-B",
+          "-m",
+          "unittest",
+          "discover",
+          "-s",
+          "tests",
+          "-p",
+          "test_rule_lab*.py",
+          "-q"
+        ],
+        [
+          "env",
+          "PYTHONPATH=src:/tmp/pc28-cycle-test-tools",
+          "COVERAGE_FILE=/tmp/pc28-history-qa-evidence/.coverage-final",
+          "python3",
+          "-B",
+          "-m",
+          "coverage",
+          "run",
+          "--source=pc28touzhu.services.rule_lab_history,pc28touzhu.services.rule_lab_history_policy",
+          "-m",
+          "unittest",
+          "tests.test_rule_lab_history",
+          "tests.test_rule_lab_history_policy",
+          "tests.test_rule_lab_history_integration",
+          "tests.test_rule_lab_history_qa",
+          "tests.test_rule_lab_retention",
+          "tests.test_rule_lab_storage",
+          "-q"
+        ],
+        [
+          "node",
+          "tests/test_rule_lab_history_ui.cjs"
+        ],
+        [
+          "git",
+          "diff",
+          "--check"
+        ]
+      ],
+      "contractRows": [
+        "CM1",
+        "CM2",
+        "CM3",
+        "CM4",
+        "CM5",
+        "CM6",
+        "CM7",
+        "CM8"
+      ],
+      "stopCondition": "已无未修复P0/P1；仅精确提交经部署备份、默认关闭和旧成绩/计划核对后才可宣告上线。",
+      "status": "completed",
+      "evidence": {
+        "report": ".boss/rule-lab-history-retention/qa-report.md",
+        "fullSuite": {
+          "run": 747,
+          "passed": 745,
+          "failed": 0,
+          "skipped": 2,
+          "exitCode": 0
+        },
+        "focusedSuite": {
+          "passed": 79,
+          "failed": 0,
+          "skipped": 0,
+          "exitCode": 0
+        }
+      }
+    },
+    {
+      "id": "W6-deployment",
+      "title": "精确提交部署与线上验证",
+      "scope": "备份、加法迁移、默认关闭及旧成绩/计划保持",
+      "owners": [
+        "D"
+      ],
+      "writeSet": [
+        ".boss/rule-lab-history-retention/deploy-report.md"
+      ],
+      "redTests": [],
+      "greenGates": [],
+      "contractRows": [
+        "CM4",
+        "CM6",
+        "CM7",
+        "CM8"
+      ],
+      "status": "pending",
+      "stopCondition": "等待父代理提交精确HEAD；DevOps以同一HEAD执行prepare/deploy并核验实际健康状态后补证据。",
+      "releaseScript": "/tmp/pc28-history-release/release.py",
+      "runDirectory": "/var/backups/pc28touzhu/releases/rule-lab-history-retention-preflight-20261201T1230Z",
+      "notes": "HEAD尚未提交，不使用占位HEAD或虚构已执行部署命令。"
+    }
+  ]
+}

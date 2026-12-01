@@ -42,6 +42,7 @@ class RuleLabWorker:
         self._processed_total = 0
         self._last_backtest_id = 0
         self._last_capture_poll = None
+        self._history_turn = False
         self._experiment_config_cache = {}
         self._experiment_runtime_cache = {}
         self._history_windows = {}
@@ -52,14 +53,22 @@ class RuleLabWorker:
             self._cache[key] = getattr(self.source, method)(*args, **kwargs)
         return self._cache[key]
 
+    @staticmethod
+    def _frozen_context(batch):
+        return batch.get('continuation') or batch.get('history_input')
+
     def _inputs(self, batch, method, *args, **kwargs):
-        """Read every continuous input from the same frozen local segment."""
-        context = batch.get('continuation')
+        """Read all inputs from the selected immutable history or continuation view."""
+        context = self._frozen_context(batch)
         if not context:
             return self._source(method, *args, **kwargs)
-        identity = (batch['id'], context['segment_id'], context['archive_revision'])
+        identity = (batch['id'], context.get('segment_id'),context.get('history_job_id'),context['archive_revision'])
         if identity not in self._archives:
-            self._archives[identity] = self.store.archive_source(batch['id'])
+            if batch.get('continuation'):
+                self._archives[identity] = self.store.archive_source(batch['id'])
+            else:
+                from pc28touzhu.services.rule_lab_history import archive_source
+                self._archives[identity] = archive_source(self.store,context)
         key = ('archive', identity, method, repr(args), repr(sorted(kwargs.items())))
         if key not in self._cache:
             self._cache[key] = getattr(self._archives[identity], method)(*args, **kwargs)
@@ -101,6 +110,21 @@ class RuleLabWorker:
         self._result['capture_pending'] = bool(tasks) and not caught_up
         self._last_capture_poll = self._reference if caught_up else None
 
+    def _prepare_history_inputs(self):
+        from pc28touzhu.services.rule_lab_history import process_jobs
+        from pc28touzhu.services.rule_lab_history_policy import process_retained_sources
+        processors=[process_jobs,process_retained_sources]
+        if self._history_turn:processors.reverse()
+        self._history_turn=not self._history_turn
+        deadline=min(self._deadline,time.monotonic()+min(.5,self.max_tick_seconds/3))
+        for process in processors:
+            if time.monotonic()>=deadline:return
+            try:
+                result=process(self.store,self.source,now=self._now,limit=self.page_size,deadline=deadline)
+                self._result['history_preparation' if process is process_jobs else 'history_retention']=result
+            except RuleLabError as exc:
+                self._result.update(state='resource_paused' if exc.code=='storage_limit' else 'error',message=exc.message)
+
     def _remaining(self):
         return time.monotonic() < self._deadline
 
@@ -141,7 +165,7 @@ class RuleLabWorker:
 
     def _history(self, predictor_id, target, study=None, *, batch=None):
         timing={'include_timing':True} if batch and uses_entry_timing(batch.get('staking_policy')) else {}
-        context=batch.get('continuation') or {} if batch else {}
+        context=(self._frozen_context(batch) or {}) if batch else {}
         cache_key=(predictor_id,batch.get('id') if batch else None,context.get('segment_id'),
             context.get('archive_revision'),context.get('baseline_archive_revision'),
             study.get('cutoff_issue') if study else None,study.get('cutoff_at') if study else None,
@@ -153,7 +177,7 @@ class RuleLabWorker:
             rows=[dict(row) for row in cached['rows']]
         else:
             rows = (self._inputs(batch, 'get_history', predictor_id, before_issue=target,**timing)
-                    if batch and batch.get('continuation') else self.store.get_history(predictor_id, before_issue=target,**timing))
+                    if batch and self._frozen_context(batch) else self.store.get_history(predictor_id, before_issue=target,**timing))
             if study:
                 cutoff=_time(study['cutoff_at'])
                 rows=[r for r in rows if _time(r['draw_available_at'])<=cutoff and int(r['issue_no'])<=int(study['cutoff_issue'])]
@@ -172,7 +196,7 @@ class RuleLabWorker:
 
     def _advance_history(self,batch,study,draw,prediction):
         predictor_id=batch['predictor_id'];issue=int(draw['issue_no'])
-        context=batch.get('continuation') or {}
+        context=self._frozen_context(batch) or {}
         if not context:return
         include_timing=uses_entry_timing(batch.get('staking_policy'))
         key=(predictor_id,batch['id'],context.get('segment_id'),context.get('archive_revision'),
@@ -477,7 +501,20 @@ class RuleLabWorker:
     def _start_backtest(self, work):
         batch = work['batch']
         study=batch.get('study')
+        frozen=batch.get('history_input') if not batch.get('continuation') else None
         strict=batch['cursor'].get('replay_require_coverage') is True
+        if frozen:
+            first=str(frozen['first_issue']);maximum=str(frozen['cutoff_issue'])
+            warm=self._inputs(batch,'history_draws',before_issue=first,limit=100,observed_at=self._now)
+            if [int(d['issue_no']) for d in warm['items']]!=list(range(int(first)-100,int(first))):
+                raise RuleLabError('replay_input_unavailable','已冻结比较的起点暖机输入不完整',409)
+            predictions=self._inputs(batch,'get_predictions',batch['predictor_id'],[d['issue_no'] for d in warm['items']],observed_at=self._now)
+            cursor=dict(batch['cursor'],version=1,replay_scheduler_version=2,replay_max_issue=maximum,
+                scan_after_issue=str(int(first)-1),last_issue_no=str(int(first)-1),
+                history_floor_issue=str(int(first)-100),warm_before_issue=first,history_require_coverage=True)
+            if not self._commit(work,cursor=cursor,draws=warm['items'],predictions=predictions['items'],
+                    progress={'phase':'replaying','total_issues':int(maximum)-int(first)+1}):return False
+            return self._warm_evidence(self._work_item(batch['id']))
         if strict:
             available=self._source('replay_availability',batch['predictor_id'],batch['start_date'],batch['end_date'],observed_at=self._now)
             if not available['available']:
@@ -542,7 +579,7 @@ class RuleLabWorker:
         cursor = dict(batch['cursor'])
         page = self._inputs(batch, 'draws_page', after_issue=cursor.get('scan_after_issue', ''),
                             before_issue=str(int(cursor['replay_max_issue']) + 1), limit=self.page_size, observed_at=self._now)
-        if cursor.get('replay_require_coverage'):
+        if cursor.get('replay_require_coverage') or batch.get('history_input'):
             after=int(cursor.get('scan_after_issue') or 0)
             issues=[int(draw['issue_no']) for draw in page['items']]
             if (page['skip_counts'] or issues!=list(range(after+1,after+1+len(issues)))
@@ -641,7 +678,7 @@ class RuleLabWorker:
             if study:
                 timing={'include_timing':True} if uses_entry_timing(batch.get('staking_policy')) else {}
                 cached=(self._inputs(batch,'input_evidence',batch['predictor_id'],issue,**timing)
-                        if continuous else self.store.input_evidence(batch['predictor_id'],issue,**timing))
+                        if self._frozen_context(batch) else self.store.input_evidence(batch['predictor_id'],issue,**timing))
                 if cached.get('prediction'):
                     cached['prediction']=self._asof_predictions([cached['prediction']],study,include_timing=uses_entry_timing(batch.get('staking_policy')))
                 evidence=dict(cursor.get('evidence') or {})
@@ -705,6 +742,7 @@ class RuleLabWorker:
             # Deletion/reclaim has independent durable progress. A busy job must
             # not prevent unrelated simulations from making use of this tick.
             self._result.update(maintenance_pending=True,maintenance_error=exc.message)
+        self._prepare_history_inputs()
         self._capture_inputs()
         if self._remaining():
             self.store.prepare_due_appends(now=self._now,limit=10)

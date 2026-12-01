@@ -1493,7 +1493,7 @@ class PlatformApiApplication:
             elif template_match:expected='POST' if template_match.group(2) else 'GET'
             elif suffix=='/performance':expected=method if method in ('GET','POST') else 'GET'
             elif suffix=='/storage':expected='GET'
-            elif suffix=='/storage/reclaim':expected='POST'
+            elif suffix in ('/storage/reclaim','/storage/policy'):expected='POST'
             elif job_match:expected='GET'
             elif management_match:expected='GET' if management_match.group(3) in ('management','delete-preview') else 'POST'
             elif suffix == "/batches":
@@ -1564,7 +1564,8 @@ class PlatformApiApplication:
                 else:payload=service.get_template(user_id,tid)
             elif suffix=='/performance':
                 payload=service.set_performance(_read_json_body(environ)) if method=='POST' else service.performance()
-            elif suffix=='/storage':payload=service.storage()
+            elif suffix=='/storage':payload=service.storage(user_id)
+            elif suffix=='/storage/policy':payload=service.set_storage_policy(user_id,_read_json_body(environ))
             elif suffix=='/storage/reclaim':
                 payload=service.request_reclaim(user_id,_read_json_body(environ))
                 return _json_response(start_response,202 if payload['created'] else 200,payload,headers)

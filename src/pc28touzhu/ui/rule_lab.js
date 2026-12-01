@@ -23,7 +23,8 @@
         window_pending:'窗口内尚有待结算',history_mismatch:'日汇总与累计成绩不一致',study_not_comparable:'比较组输入尚不可比'};
     const state = {options:null, overview:null, batch:null, experiments:[], selectedId:null, detailId:null, detailTrigger:null, resultPage:0,
         layout:{tab:'experiments',view:'overview',monthlyMetric:'roi',drawer:null},detailContext:null,loading:false, mutating:false, exporting:false, resultFilteredCount:0,studyFilteredCount:0,observation:{settings:{...observationDefaults},dirty:false,revision:0,loading:false}, readRevision:0, detailRevision:0, readAt:null, accessDenied:false,riskEditingId:null,
-        studies:[],study:null,studyRows:[],studyId:null,studyPage:0,preview:null,studyRequest:null,monthly:null,reportExperiment:null,detailResult:null,amountView:null,performance:null,continuation:null,continuationRevision:0,management:null,managementJobs:new Map(),managementPoll:null,storage:null,storageRequest:null};
+        studies:[],study:null,studyRows:[],studyId:null,studyPage:0,preview:null,studyRequest:null,monthly:null,reportExperiment:null,detailResult:null,amountView:null,performance:null,continuation:null,continuationRevision:0,management:null,managementJobs:new Map(),managementPoll:null,storage:null,storageRequest:null,
+        storagePolicy:{dirty:false,revision:null,pending:null,loading:false,expanded:false}};
     const studyNames={paused:'已暂停',queued:'等待运行额度',running:'比较中',completed:'全部完成',error:'比较异常',resource_paused:'资源限制暂停',deleting:'删除中'};
     const monthStatus={complete:'完整月份',no_samples:'完整月份 · 无交易',partial:'部分月份',not_replayed:'尚未回放',not_observed:'尚未观察',pending:'等待结算'};
     const continuationNames={disabled:'未启用',idle:'等待追加',catching_up:'正在保存后续数据',waiting_inputs:'等待输入齐备',running:'正在追加计算',paused:'本段计算已暂停',archive_gap:'输入档案有缺口',storage_paused:'存储预算暂停',source_unavailable:'来源暂不可用',error:'续算异常'};
@@ -623,6 +624,7 @@
         $("labManagementPanel").setAttribute('aria-busy',String(state.loading||state.mutating));
         if(management?.pending){['labManageBatchButton','labManageStudyButton','labContinuationButton','labStudyContinuationButton'].forEach(id=>$(id).disabled=true);$("labBatchSelect").disabled=true;$("labStudySelect").disabled=true;}
         $("labStorageReclaim").disabled=locked()||!state.storage?.incremental_ready||[...state.managementJobs.values()].some(job=>job.kind==='reclaim'&&!['completed','error'].includes(job.status));
+        updateStoragePolicyControls();
         Object.keys(riskEditors).forEach(updateRiskEditor);
         updateRefreshStatus();
     }
@@ -763,7 +765,8 @@
         state.observation.revision++;state.observation.loading=false;state.observation.dirty=false;state.loading=false;fillObservationForm(state.observation.settings);
         closeContinuation(false);closeManagement(false);state.managementJobs.clear();renderManagementJobs();
         if(state.managementPoll){clearTimeout(state.managementPoll);state.managementPoll=null;}
-        state.storage=null;state.storageRequest=null;$("labStorageSummary").replaceChildren();$("labStorageExplanation").textContent='登录管理员账号后可查看存储状态。';feedback('labStorageFeedback','',false);
+        state.storage=null;state.storageRequest=null;state.storagePolicy={dirty:false,revision:null,pending:null,loading:false,expanded:false};$("labStorageSummary").replaceChildren();$("labStorageExplanation").textContent='登录管理员账号后可查看存储状态。';feedback('labStorageFeedback','',false);
+        $('labStoragePolicyForm').reset();$('labStoragePolicyCurrent').textContent='登录管理员账号后可查看保留设置。';$('labHistoryCoverageSummary').textContent='';$('labHistoryCoverageSources').replaceChildren();feedback('labStoragePolicyFeedback','',false);
         state.accessDenied = true; state.selectedId = null; state.batch = null; state.experiments = []; state.overview = null;
         fillOwnerSelect("labBatchSelect",[],null,"请先登录管理员账号");
         $("labWorkerSummary").replaceChildren(); $("labWorkerMessage").textContent = "";
@@ -1106,6 +1109,21 @@
         finally {state.exporting = false; updateControls();}
     }
     function renderStudies(){fillOwnerSelect('labStudySelect',state.studies,state.studyId,'暂无方案比较组');}
+    function historyPreparationText(history,ownerState) {
+        if(!history)return '该组未经过完整输入准备校验；按原口径展示。';
+        const range='比较区间：'+history.start_date+' ～ '+history.end_date+'。';
+        const names={pending:'等待准备输入',collecting:'正在保存比较输入',verifying:'正在核对完整区间',ready:'比较输入已核对',error:'输入准备需要处理',resource_paused:'空间不足，准备已暂停'};
+        let stage=names[history.state]||'输入准备状态待核对';
+        if(ownerState==='removed')stage='已移出队列 · 输入准备进度保留';
+        else if(ownerState==='paused'&&!['ready','error','resource_paused','pending'].includes(history.state))stage='已暂停 · 输入准备进度保留';
+        const total=Number.isSafeInteger(history.total_periods)&&history.total_periods>0?' / '+number(history.total_periods,0):'';
+        let progress='';
+        if(history.state==='collecting')progress='，已准备 '+number(history.prepared_periods||0,0)+total+' 期';
+        if(history.state==='verifying')progress='，已核对 '+number(history.verified_periods||0,0)+total+' 期';
+        if(history.state==='pending')progress=ownerState==='paused'?'；启动比较队列后开始':'；等待后台处理';
+        if(history.state==='ready')progress='；方案计算进度见下方';
+        return range+stage+progress+'。'+(history.error||'')+(history.state==='resource_paused'?' 请在“系统 → 存储占用与空间回收”核对预算。':'');
+    }
     async function openStudy(id){
         if(locked())return;if(state.continuation)closeContinuation(false);if(state.management)closeManagement(false);state.layout.tab='studies';state.studyId=id;state.loading=true;updateControls();
         const revision=++state.readRevision;
@@ -1118,11 +1136,14 @@
         $("labStudyTitle").textContent=study.name;
         let basis=$('labStakingComparisonBasis');if(!basis){basis=element('p',null,'lab-note');basis.id='labStakingComparisonBasis';$('labStudyResults').prepend(basis);}basis.hidden=study.kind!=='staking';basis.textContent=study.comparison_basis==='configured_plans'?'整体方案比较：候选起注或风控不同，差异不能全部归因于资金策略。':'资金策略比较：相同来源、条件、赔率、起注与风控；各版本独立使用相同初始本金。';
         const active=study.children.find(child=>child.status==='running');
-        $("labStudyMeta").textContent=(studyNames[study.status]||study.status)+' · 已完成 '+study.completed_children+'/'+study.total_children+' 方案'+(active?' · 当前：'+active.label+'，已处理 '+active.processed_issues+' 期':'')+' · 共同截止期 '+(study.cutoff_issue||'首次调度时冻结')+' · 截止时间 '+time(study.cutoff_at);
+        const preparing=study.history&&study.history.state!=='ready',preparationNames={pending:'等待准备输入',collecting:'正在保存比较输入',verifying:'正在核对完整区间'};
+        const mainState=preparing&&['running','queued'].includes(study.status)?preparationNames[study.history.state]||'输入准备需要处理':studyNames[study.status]||study.status;
+        $("labStudyMeta").textContent=mainState+' · 已完成 '+study.completed_children+'/'+study.total_children+' 方案'+(active?' · 当前：'+active.label+'，已处理 '+active.processed_issues+' 期':'')+' · 共同截止期 '+(study.cutoff_issue||(study.history?'完整输入准备时冻结':'首次调度时冻结'))+' · 截止时间 '+time(study.cutoff_at);
         $("labStudyNotice").textContent=study.error||study.waiting_reason||(study.comparable?'输入指纹与实际覆盖一致，可查看相对基准差；历史表现仍需新数据验证。':study.comparison_reason);
+        $('labStudyHistory').textContent=historyPreparationText(study.history,study.status);
         $("labStudyStateButton").textContent=study.continuation?.active_segment_id?(['running','queued'].includes(study.status)?'暂停本段计算':'恢复本段计算'):['running','queued'].includes(study.status)?'暂停比较队列':'启动比较队列';$("labStudyStateButton").hidden=study.status==='completed';
         if(study.continuation?.enabled)$("labStudyMeta").append(document.createTextNode(' · '+continuationBrief(study.continuation)));
-        $("labStudyProgress").replaceChildren();study.children.forEach(child=>{const row=element('p');const waiting=child.status==='paused'&&['running','queued'].includes(study.status);row.append(document.createTextNode(child.label+'：'+(waiting?'等待前序方案完成':statusNames[child.status]||child.status)+'，已处理 '+child.processed_issues+' 期。'+child.changes.join('；')+' '));const button=actionButton('查看子批次',()=>selectBatch(child.batch_id));button.dataset.childBatch=child.batch_id;row.append(button);$("labStudyProgress").append(row);});
+        $("labStudyProgress").replaceChildren();study.children.forEach(child=>{const row=element('p');const waiting=child.status==='paused'&&['running','queued'].includes(study.status),preparing=study.history&&study.history.state!=='ready';row.append(document.createTextNode(child.label+'：'+(preparing?'等待完整输入核对':waiting?'等待前序方案完成':statusNames[child.status]||child.status)+'，已处理 '+child.processed_issues+' 期。'+child.changes.join('；')+' '));const button=actionButton('查看子批次',()=>selectBatch(child.batch_id));button.dataset.childBatch=child.batch_id;row.append(button);$("labStudyProgress").append(row);});
         function fillSelect(id,options){const select=$(id),value=select.value;select.replaceChildren();options.forEach(([key,label])=>{const option=element('option',label);option.value=key;select.append(option);});if(options.some(([key])=>key===value))select.value=value;}
         fillSelect('labStudyVariant',[['','全部方案'],...study.children.map(c=>[c.variant_key,c.label])]);
         const settlementMap=new Map();state.studyRows.forEach(r=>settlementMap.set(r.settlement_rule_id,r.settlement_rule_name||r.settlement_rule_id));
@@ -1504,14 +1525,15 @@
         try{await readManagement();const receipt=view.preview?.latest_request;if(receipt?.request_id===pending.body.request_id&&receipt.result){state.mutating=true;try{await managementSucceeded(view,pending.action,receipt.result);}finally{state.mutating=false;updateControls();}return;}}catch(_){}
         await mutateManagement(pending.action,null,pending);
     }
-    async function readStorage() {
-        if(state.accessDenied)return;
-        try{state.storage=await request(base+'/storage');renderStorage();if(state.storage.reclaim_job)trackManagementJob(state.storage.reclaim_job);}
-        catch(error){if(error.status===401||error.status===403)denyAccess();feedback('labStorageFeedback',error.message,true);}finally{updateControls();}
+    async function readStorage({resetDraft=false}={}) {
+        if(state.accessDenied||state.storagePolicy.loading)return;
+        state.storagePolicy.loading=true;updateControls();
+        try{state.storage=await request(base+'/storage');if(resetDraft&&!state.storagePolicy.pending){state.storagePolicy.dirty=false;feedback('labStoragePolicyFeedback','已读取当前设置，请核对后保存。',false);}renderStorage();if(state.storage.reclaim_job)trackManagementJob(state.storage.reclaim_job);feedback('labStorageFeedback','',false);}
+        catch(error){if(error.status===401||error.status===403)denyAccess();feedback('labStorageFeedback',error.message+'。暂未更新，保留上次显示。',true);}finally{state.storagePolicy.loading=false;updateControls();}
     }
     function renderStorage() {
         const storage=state.storage;if(!storage)return;const target=$("labStorageSummary");target.replaceChildren();
-        [['目录实际占用','used_bytes'],['数据库文件','database_bytes'],['WAL 日志','wal_bytes'],['内部可复用空间','reusable_bytes'],['预计可回收整页','reclaimable_bytes']].forEach(([label,key])=>{const cell=element('div');cell.append(element('dt',label),element('dd',bytes(storage[key])));target.append(cell);});
+        [['目录实际占用','used_bytes'],['目录预算','budget_bytes'],['本机可用空间','filesystem_free_bytes'],['数据库文件','database_bytes'],['WAL 日志','wal_bytes'],['内部可复用空间','reusable_bytes'],['预计可回收整页','reclaimable_bytes']].forEach(([label,key])=>{const cell=element('div');cell.append(element('dt',label),element('dd',Number.isFinite(storage[key])?bytes(storage[key]):'暂未读取'));target.append(cell);});
         const retention=storage.retention;
         if(retention){
             const states={idle:'当前无需整理',completed:'历史冗余整理完成',complete:'历史冗余整理完成',waiting:'等待空闲后继续',error:'整理暂时遇到问题'};
@@ -1519,7 +1541,71 @@
             if(Number.isFinite(retention.removed_rows)){const removed=element('div');removed.append(element('dt','已移除冗余记录'),element('dd',String(retention.removed_rows)+' 条'));target.append(removed);}
             if(retention.error){const issue=element('div');issue.append(element('dt','整理说明'),element('dd',retention.error));target.append(issue);}
         }
-        $("labStorageExplanation").textContent='长期保存模拟结果，只保留运行必需数据；已结算逐笔及已结束轮次不保留。'+(storage.incremental_ready?'已启用分批空间回收。':'当前库尚未完成空间回收模式转换，需要维护操作后启用。')+' 内部可复用空间和已移除记录数不等于已释放磁盘；后台按实际文件变化记录释放量，遇到读写占用会等待。';
+        $("labStorageExplanation").textContent='模拟结果长期保存；已结算逐笔及已结束轮次不保留。'+(storage.policy?.retain_history?'已保存的回测输入受长期保留政策保护。':'历史输入按当前任务依赖清理。')+(storage.incremental_ready?'已启用分批空间回收。':'当前库尚未完成空间回收模式转换，需要维护操作后启用。')+' 内部可复用空间和已移除记录数不等于已释放磁盘；后台按实际文件变化记录释放量，遇到读写占用会等待。';
+        renderStoragePolicy();renderHistoryCoverage();
+    }
+    function hasStoragePolicy() {
+        const policy=state.storage?.policy;
+        return Boolean(policy&&typeof policy.revision==='string'&&typeof policy.retain_history==='boolean'&&Number.isFinite(policy.budget_mib));
+    }
+    function renderStoragePolicy() {
+        const policy=state.storage?.policy,editor=state.storagePolicy;
+        $('labStoragePolicyCurrent').textContent=hasStoragePolicy()?'长期保留：'+(policy.retain_history?'已开启':'已关闭')+' · 当前目录预算 '+number(policy.budget_mib,0)+' MiB':'暂未读取到保留设置，请刷新。';
+        if(hasStoragePolicy()&&!editor.dirty&&!editor.pending){
+            $('labRetainHistory').checked=policy.retain_history;$('labStorageBudgetMiB').value=String(policy.budget_mib);editor.revision=policy.revision;
+            $('labStorageReleaseAcknowledged').checked=false;$('labStorageBudgetMiB').removeAttribute('aria-invalid');$('labStorageBudgetError').textContent='';
+        }
+        updateStoragePolicyControls();
+    }
+    function updateStoragePolicyControls() {
+        const editor=state.storagePolicy,valid=hasStoragePolicy(),release=valid&&state.storage.policy.retain_history&&!$('labRetainHistory').checked;
+        const busy=locked()||editor.loading,blocked=busy||!valid||Boolean(editor.pending);
+        ['labRetainHistory','labStorageBudgetMiB','labStorageReleaseAcknowledged','labStorageReleaseCancel'].forEach(id=>$(id).disabled=blocked);
+        $('labStorageReleaseConfirm').hidden=!release;
+        $('labStoragePolicySave').disabled=blocked||(release&&!$('labStorageReleaseAcknowledged').checked);
+        $('labStoragePolicySave').textContent=state.mutating&&editor.pending?'正在保存…':release?'关闭并恢复按需清理':'保存保留设置';
+        $('labStoragePolicyRetry').hidden=!editor.pending;$('labStoragePolicyRetry').disabled=busy;
+        $('labStoragePolicyForm').setAttribute('aria-busy',String(editor.loading||(state.mutating&&Boolean(editor.pending))));
+    }
+    function storagePolicyChanged(event) {
+        state.storagePolicy.dirty=true;
+        if(event.target===$('labRetainHistory'))$('labStorageReleaseAcknowledged').checked=false;
+        $('labStorageBudgetMiB').removeAttribute('aria-invalid');$('labStorageBudgetError').textContent='';
+        feedback('labStoragePolicyFeedback','设置尚未保存。',false);updateStoragePolicyControls();
+    }
+    async function saveStoragePolicy(retry=false) {
+        if(locked()||state.storagePolicy.loading||!hasStoragePolicy())return;
+        const editor=state.storagePolicy;let body=retry?editor.pending:null;
+        if(!body){
+            const text=$('labStorageBudgetMiB').value.trim(),budget=Number(text);
+            if(!/^\d+$/.test(text)||!Number.isSafeInteger(budget)||budget<64||budget>1048576){
+                const message='实验目录预算须为64～1048576 MiB的整数。';$('labStorageBudgetError').textContent=message;$('labStorageBudgetMiB').setAttribute('aria-invalid','true');feedback('labStoragePolicyFeedback',message,true);return;
+            }
+            const release=state.storage.policy.retain_history&&!$('labRetainHistory').checked;
+            if(release&&!$('labStorageReleaseAcknowledged').checked)return;
+            body={request_id:crypto.randomUUID(),expected_revision:editor.revision,retain_history:$('labRetainHistory').checked,budget_mib:budget,confirm_release:release};
+        }
+        editor.pending=body;state.mutating=true;updateControls();
+        try{
+            const result=await request(base+'/storage/policy','POST',body);
+            if(!result.storage?.policy||typeof result.storage.policy.retain_history!=='boolean'||typeof result.storage.policy.revision!=='string')throw responseError('保存结果不完整，请重试原请求核对。',0,'invalid_response');
+            state.storage=result.storage;editor.pending=null;editor.dirty=false;renderStorage();feedback('labStoragePolicyFeedback','保留设置已保存。'+(state.storage.policy.retain_history?'后台按预算保存相关来源输入。':'恢复按需清理；已有成绩保留。'),false);
+        }catch(error){
+            if(error.status===401||error.status===403){denyAccess();return;}
+            const uncertain=!error.status||(error.unknown&&error.code!=='storage_limit');
+            if(!uncertain)editor.pending=null;
+            feedback('labStoragePolicyFeedback',uncertain?'保存结果尚未确认，请点击“重试原请求”核对，避免重复提交。':error.message,true);
+        }finally{state.mutating=false;updateControls();}
+    }
+    function renderHistoryCoverage() {
+        const history=state.storage?.history,list=$('labHistoryCoverageSources');list.replaceChildren();
+        const sources=Array.isArray(history?.sources)?history.sources:[];
+        $('labHistoryCoverageSummary').textContent=history?(history.scope||'实验室相关来源输入')+' · 全服务已登记 '+number(history.source_count||0,0)+' 个长期保留来源；下方仅展示当前账号可见来源。'+(history.truncated?'来源列表已截断，请以当前显示范围为准。':''):'暂未读取长期保留来源状态。';
+        if(!sources.length)list.append(element('p','尚无当前账号可见的已登记长期保留来源。开启后会按已有实验登记并核对；这不代表原实验没有成绩。','lab-muted'));
+        const labels={unverified:'尚未完整核对；日期仅表示现存记录范围',partial:'输入存在缺口，部分区间可能无法重放',complete:'所示区间已完整核对'};
+        const visible=state.storagePolicy.expanded?sources:sources.slice(0,10);
+        visible.forEach(source=>{const row=element('article',null,'lab-history-source');row.append(element('strong',source.name||'来源 #'+source.predictor_id),element('p',(source.first_date&&source.last_date?source.first_date+' ～ '+source.last_date:'尚无可用日期')+' · 已保存 '+number(source.stored_periods||0,0)+' 期','lab-muted'),element('p',labels[source.coverage_state]||labels.unverified,'lab-muted'));if(source.error)row.append(element('p',source.error,'lab-feedback is-error'));list.append(row);});
+        const toggle=$('labHistoryCoverageToggle');toggle.hidden=sources.length<=10;toggle.textContent=state.storagePolicy.expanded?'收起':'展开其余来源（'+Math.max(0,sources.length-10)+'）';toggle.setAttribute('aria-expanded',String(state.storagePolicy.expanded));
     }
     async function reclaimStorage() {
         if(locked()||!state.storage?.incremental_ready)return;
@@ -1589,7 +1675,13 @@
     $("labDeleteConfirmName").addEventListener('input',updateControls);$("labDeleteForm").addEventListener('submit',event=>{event.preventDefault();if($("labDeleteConfirmName").value!==state.management?.deletePreview?.name)return;mutateManagement('delete',{confirm_name:$("labDeleteConfirmName").value});});
     $("labManagementRetry").addEventListener('click',retryManagement);
     $("labStoragePanel").addEventListener('toggle',()=>{if($("labStoragePanel").open)readStorage();});
-    $("labStorageRefresh").addEventListener('click',readStorage);$("labStorageReclaim").addEventListener('click',reclaimStorage);
+    $("labStorageRefresh").addEventListener('click',()=>readStorage({resetDraft:true}));$("labStorageReclaim").addEventListener('click',reclaimStorage);
+    $('labStoragePolicyForm').addEventListener('submit',event=>{event.preventDefault();saveStoragePolicy();});
+    ['labRetainHistory','labStorageReleaseAcknowledged'].forEach(id=>$(id).addEventListener('change',storagePolicyChanged));
+    $('labStorageBudgetMiB').addEventListener('input',storagePolicyChanged);
+    $('labStorageReleaseCancel').addEventListener('click',()=>{$('labRetainHistory').checked=state.storage?.policy?.retain_history===true;$('labStorageReleaseAcknowledged').checked=false;state.storagePolicy.dirty=true;updateStoragePolicyControls();$('labRetainHistory').focus();});
+    $('labStoragePolicyRetry').addEventListener('click',()=>saveStoragePolicy(true));
+    $('labHistoryCoverageToggle').addEventListener('click',()=>{state.storagePolicy.expanded=!state.storagePolicy.expanded;renderHistoryCoverage();});
     document.addEventListener("platform-auth:changed", () => {state.readRevision++; state.detailRevision++; denyAccess(); state.options = null; refresh(true);});
     document.addEventListener('visibilitychange',autoRefresh);
     window.addEventListener('resize',()=>{if(state.amountView?.monthly){renderMonthlyChart(state.amountView.monthly.rows);renderCapital();}});
@@ -1599,7 +1691,7 @@
     $("labObservationForm").addEventListener('submit',event=>{event.preventDefault();applyObservation();});
     $("labObservationReset").addEventListener('click',()=>{fillObservationForm(observationDefaults);state.observation.dirty=true;applyObservation();});
     document.querySelectorAll('[data-observation-months]').forEach(button=>button.addEventListener('click',()=>{$("labObservationMonths").value=button.dataset.observationMonths;state.observation.dirty=true;}));
-    window.RuleLabUI={request,refresh,openDrawer,dismissDrawer,closeActiveDrawer,denyAccess,feedback,createRiskEditor,fillRisk,riskValue,riskError,riskSummary,renderRiskPresets,createOddsEditor,setFavoriteStatus,
+    window.RuleLabUI={request,refresh,openDrawer,dismissDrawer,closeActiveDrawer,denyAccess,feedback,createRiskEditor,fillRisk,riskValue,riskError,riskSummary,renderRiskPresets,createOddsEditor,setFavoriteStatus,historyPreparationText,
         getContext:()=>({options:state.options,batch:state.batch,selectedId:state.selectedId,selectedCondition:state.detailContext?.item?.condition,detailBatch:state.detailContext?.batch,detailExperiment:state.detailResult?.experiment,accessDenied:state.accessDenied,loading:state.loading,mutating:state.mutating}),
         setBusy:value=>{state.mutating=Boolean(value);updateControls();},register:handlers=>{const {drawerId,close,reset,...actions}=handlers;if(drawerId)drawerExtensions.set(drawerId,{close,reset});Object.assign(extensions,actions);},selectBatch,openStudy};
     async function openInitialExperiment() {

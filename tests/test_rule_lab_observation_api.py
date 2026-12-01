@@ -85,6 +85,10 @@ class ObservationApiTests(unittest.TestCase):
         batch=self.create_fixture()
         result=self.service.create_study(1,dict(source_batch_id=batch['id'],name='risk observation',request_id='observations-study'),now=NOW)
         study=result['study'];ids=[x['batch_id'] for x in study['children']];self.seed(ids)
+        # These seeded result-only rows model an existing group from before
+        # input manifests; this test exercises read-only observation semantics.
+        from tests.test_rule_lab_comparison import existing_legacy_group
+        existing_legacy_group(self.store,study['id'])
         with sqlite3.connect(self.store.db_path) as c:
             c.execute("UPDATE lab_studies SET status='completed',cutoff_issue='3511343',cutoff_at=? WHERE id=?",(NOW,study['id']))
         path=PREFIX+'/studies/'+str(study['id']);before=self.request(path)['json']

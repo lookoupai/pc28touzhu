@@ -17,6 +17,7 @@ from pc28touzhu.services.rule_lab_series import _configuration
 
 BULK_FIELDS=('mode','sources','start_date','end_date','stake_amount','metric_configs')
 STUDY_FIELDS=('source_batch_id','condition_keys','settlement_rule_ids','candidates')
+STUDY_RANGE_FIELDS=('start_date','end_date')
 
 
 def capacity(store,c,user_id):
@@ -173,11 +174,14 @@ def _changes(baseline,policy):
     return changes
 
 
-def _study_selection(service,c,user_id,payload):
-    validate_request(payload,STUDY_FIELDS)
+def _study_selection(service,c,user_id,payload,*,now=None):
+    validate_request(payload,STUDY_FIELDS,optional=STUDY_RANGE_FIELDS)
     bid=payload['source_batch_id']
     if type(bid) is not int or bid<1:raise RuleLabError('invalid_input','请选择有效的比较来源批次')
     batch,all_experiments=service.store._comparison_source(c,user_id,bid)
+    from pc28touzhu.services.rule_lab_history import resolve_range
+    from pc28touzhu.services.rule_lab_service import _now
+    selected_range=resolve_range(c,batch,payload,now=_now(now))
     keys=payload['condition_keys'];rules=payload['settlement_rule_ids'];candidates=payload['candidates']
     if not isinstance(keys,list) or not 1<=len(keys)<=50 or any(not isinstance(v,str) for v in keys):raise RuleLabError('invalid_input','请选择有效的条件')
     if not isinstance(rules,list) or not 1<=len(rules)<=2 or any(not isinstance(v,str) for v in rules):raise RuleLabError('invalid_input','请选择实际存在的赔率')
@@ -236,10 +240,11 @@ def _study_selection(service,c,user_id,payload):
     conditions=list({e['condition_key']:_load(e['condition_json']) for e in experiments}.values())
     selected_rules=list({e['settlement_rule_id']:dict(id=e['settlement_rule_id'],name=_load(e['settlement_snapshot_json'])['rule']['name']) for e in experiments}.values())
     # Runtime stats and cursor changes are deliberately absent from preview identity.
-    revision='study:'+fingerprint(dict(source_revision=source_revision,pairs=sorted((e['condition_key'],e['settlement_rule_id']) for e in experiments),variants=variants,references=references))
+    revision='study:'+fingerprint(dict(source_revision=source_revision,pairs=sorted((e['condition_key'],e['settlement_rule_id']) for e in experiments),variants=variants,references=references,range={k:selected_range[k] for k in STUDY_RANGE_FIELDS}))
     preview=dict(available=not blocked,preview_revision=revision,source_batch_id=bid,source_name=batch['name'],source_revision=source_revision,
         conditions=conditions,settlement_rules=selected_rules,variants=variants,candidate_count=len(variants),
-        new_experiments=len(experiments)*len(variants),capacity=cap,blockers=blocked,warnings=warnings)
+        new_experiments=len(experiments)*len(variants),capacity=cap,blockers=blocked,warnings=warnings,range=selected_range,
+        input_preparation=dict(state='required',message='保存后先完整准备并核对输入，完成前不计算成绩'))
     return preview,batch,experiments
 
 
@@ -263,20 +268,20 @@ def preview_study(service,user_id,payload):
 
 
 def create_selected_study(service,user_id,payload,*,now):
-    validate_request(payload,STUDY_FIELDS+('name','request_id','preview_revision','enqueue'))
+    validate_request(payload,STUDY_FIELDS+('name','request_id','preview_revision','enqueue'),optional=STUDY_RANGE_FIELDS)
     if not isinstance(payload['name'],str) or not 1<=len(payload['name'].strip())<=80 or type(payload['enqueue']) is not bool or not isinstance(payload['preview_revision'],str):
         raise RuleLabError('invalid_input','比较组名称、预览版本或入队开关无效')
     with service.store._connect() as c:
         previous=receipt(c,user_id,'study.create',payload)
         if previous:return previous
     prepared=_validate_candidate_sources(service,user_id,payload)
-    raw={k:prepared[k] for k in STUDY_FIELDS}
+    raw={k:prepared[k] for k in STUDY_FIELDS+STUDY_RANGE_FIELDS if k in prepared}
     with service.store._connect(write=True) as c:
         previous=receipt(c,user_id,'study.create',payload)
         if previous:return previous
         if c.execute('SELECT 1 FROM lab_studies WHERE user_id=? AND request_id=?',(user_id,payload['request_id'])).fetchone():
             raise RuleLabError('request_conflict','同一请求标识已用于其他比较组内容',409)
-        preview,batch,experiments=_study_selection(service,c,user_id,raw)
+        preview,batch,experiments=_study_selection(service,c,user_id,raw,now=now)
         if preview['preview_revision']!=payload['preview_revision']:raise RuleLabError('stale_revision','比较配置已变化，请重新预览',409)
         if preview['blockers']:raise RuleLabError('capacity_exceeded',preview['blockers'][0]['message'],409)
         service.store._require_space();sid=allocate_id(c,'lab_studies');name=payload['name'].strip()
@@ -286,7 +291,8 @@ def create_selected_study(service,user_id,payload,*,now):
         template_snapshot=_load(batch['template_snapshot_json'])
         if template_snapshot:template_snapshot['condition_keys']=list(dict.fromkeys(e['condition_key'] for e in experiments))
         for position,variant in enumerate(preview['variants']):
-            config={k:batch[k] for k in ('mode','predictor_id','metric','template_pack','stake_cents','start_date','end_date')}
+            config={k:batch[k] for k in ('mode','predictor_id','metric','template_pack','stake_cents')}
+            config.update({k:preview['range'][k] for k in STUDY_RANGE_FIELDS})
             if _load(batch['staking_policy_json']):config['staking_policy']=_load(batch['staking_policy_json'])
             config.update(name=(name+' · '+variant['label'])[:80],risk_policy=variant['policy'],
                 template_snapshot=template_snapshot,risk_template_snapshot=variant['risk_template_snapshot'],
@@ -294,6 +300,8 @@ def create_selected_study(service,user_id,payload,*,now):
             bid=_insert_batch(c,user_id,config,batch['predictor_name'],definitions,now)
             c.execute('INSERT INTO lab_study_batches(study_id,batch_id,variant_key,position,label,change_json) VALUES(?,?,?,?,?,?)',
                 (sid,bid,variant['key'],position,variant['label'],_dump(variant['changes'])))
+        from pc28touzhu.services.rule_lab_history import register_study
+        register_study(c,sid,user_id,batch,preview['range'],now=now)
         if payload['enqueue']:
             from pc28touzhu.services.rule_lab_queue import register
             register(service.store,c,user_id,'study',sid,now,origin='study')

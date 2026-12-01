@@ -50,6 +50,14 @@
 .lab-page :is(input, select)[aria-invalid=true] { border-color: var(--danger); }
 .lab-field-error { color: var(--danger); font-size: var(--lab-caption); }
 .lab-field-error:empty, .lab-feedback:empty { display: none; }
+.lab-storage-policy { color: var(--text); font-size: var(--lab-body); }
+.lab-storage-policy h3 { margin-top: 0; }
+.lab-storage-policy > :not(:last-child) { margin-bottom: var(--lab-md); }
+.lab-storage-policy .lab-actions .lab-button { white-space: normal; }
+.lab-history-source { padding: var(--lab-md) 0; border-bottom: thin solid var(--line); overflow-wrap: anywhere; color: var(--text); }
+.lab-history-source p { margin: var(--lab-xs) 0 0; }
+.lab-history-source strong { font-weight: var(--lab-semibold); }
+.lab-history-coverage { margin-bottom: var(--lab-lg); }
 .lab-readonly { min-height: var(--lab-touch); padding: var(--lab-sm) 0; margin-bottom: 0; }
 .lab-mode-field { grid-column: 1 / -1; min-width: 0; margin: 0; padding: 0; border: 0; }
 .lab-radio-options { display: flex; flex-wrap: wrap; gap: var(--lab-lg); }

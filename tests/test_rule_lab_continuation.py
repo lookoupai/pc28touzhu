@@ -83,7 +83,8 @@ class CheckpointStoreTests(unittest.TestCase):
             store=RuleLabStore(Path(tmp)/'lab.db');store.initialize()
             cfg=normalize_batch_payload(dict(name='old',mode='backtest',predictor_id=1,metric='combo',template_pack='basic_v1',start_date='2026-10-01',end_date='2026-11-26',risk_policy=policy()),now=NOW)
             batch=store.create_batch(1,cfg,'source',build_experiments('combo',template_pack='basic_v1'),now=NOW)
-            study=store.create_study(1,batch['id'],'group','checkpoint-request-1',now=NOW)['study']
+            # The selected complete day has ended before a new comparison is created.
+            study=store.create_study(1,batch['id'],'group','checkpoint-request-1',now='2026-11-27T04:00:00Z')['study']
             def contents():
                 with sqlite3.connect(store.db_path) as c:
                     return {t:c.execute('SELECT * FROM '+t+' ORDER BY rowid').fetchall() for t, in c.execute("SELECT name FROM sqlite_master WHERE type='table'")}

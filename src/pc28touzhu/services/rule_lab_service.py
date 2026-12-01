@@ -246,7 +246,7 @@ class RuleLabService:
 
     def overview(self, user_id, *, now=None):
         return dict(batches=self.store.list_batches(user_id), worker=self.store.worker_status(now=_now(now)),
-                    storage=self.store.storage_status(),management_jobs=self.store.management_jobs(user_id,limit=20))
+                    storage=self.store.storage_status(user_id=user_id),management_jobs=self.store.management_jobs(user_id,limit=20))
 
     def comparison_preview(self,user_id,batch_id):
         return self.store.comparison_preview(user_id,batch_id)
@@ -384,8 +384,12 @@ class RuleLabService:
     def management_job(self,user_id,job_id):
         return dict(job=self.store.management_job(user_id,job_id))
 
-    def storage(self):
-        return self.store.storage_status()
+    def storage(self,user_id=None):
+        return self.store.storage_status(user_id=user_id)
+
+    def set_storage_policy(self,user_id,payload,*,now=None):
+        from pc28touzhu.services.rule_lab_history_policy import set_policy
+        return set_policy(self.store,user_id,payload,now=_now(now))
 
     def request_reclaim(self,user_id,payload,*,now=None):
         self._management_payload(payload,'reclaim')

@@ -29,15 +29,21 @@ def _size(path):
     except FileNotFoundError:return 0
 
 
-def storage_status(store):
+def storage_status(store, *, user_id=None, connection=None):
     path=store.db_path
     result=dict(used_bytes=directory_bytes(path.parent),budget_bytes=store.budget_bytes,
+        filesystem_free_bytes=shutil.disk_usage(path.parent).free,
         detail_retention_days=0,database_bytes=_size(path),
         wal_bytes=_size(Path(str(path)+'-wal')),shm_bytes=_size(Path(str(path)+'-shm')),
         allocated_bytes=0,reusable_bytes=0,reclaimable_bytes=0,auto_vacuum=0,incremental_ready=False,reclaim_job=None)
     if path.exists():
-        with store._connect() as c:
+        from contextlib import nullcontext
+        with (nullcontext(connection) if connection is not None else store._connect()) as c:
             from pc28touzhu.services.rule_lab_retention import status
+            from pc28touzhu.services.rule_lab_history_policy import public_policy, history_status
+            result['policy']=public_policy(c,default_budget_bytes=getattr(store,'_default_budget_bytes',store.budget_bytes))
+            result['budget_bytes']=int(result['policy']['budget_mib']*1024*1024)
+            result['history']=history_status(store,c,user_id=user_id)
             result['retention']=status(c)
             size=c.execute('PRAGMA page_size').fetchone()[0]
             result['allocated_bytes']=c.execute('PRAGMA page_count').fetchone()[0]*size

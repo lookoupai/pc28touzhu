@@ -6,6 +6,7 @@ import json
 import os
 import hashlib
 import re
+import shutil
 import sqlite3
 import threading
 from contextlib import contextmanager
@@ -61,6 +62,7 @@ class RuleLabStore:
         root = Path(__file__).resolve().parents[3]
         self.db_path = Path(db_path) if db_path is not None else Path(os.environ.get('RULE_LAB_DATA_DIR', str(root/'data'/'rule_lab')))/'rule_lab.db'
         self.budget_bytes = max(1024, int(budget_bytes))
+        self._default_budget_bytes = self.budget_bytes
         # Accept the legacy constructor keyword without re-enabling historical
         # detail retention. Terminal rows are no longer part of saved results.
         self.detail_retention_days = 0
@@ -101,7 +103,7 @@ class RuleLabStore:
             raise
 
     @contextmanager
-    def _connect(self, *, write=False, reserve=False):
+    def _connect(self, *, write=False, reserve=False, control=False):
         conn = None
         session = getattr(self._worker_local, 'session', None)
         pooled = session is not None and not session['busy']
@@ -115,11 +117,20 @@ class RuleLabStore:
                 conn = self._open_connection()
             conn.execute('PRAGMA query_only=' + ('OFF' if write else 'ON'))
             if write:
+                # Acquire the writer lock before reading policy, so a concurrent
+                # administrator cannot lower the budget between read and commit.
+                conn.execute('BEGIN IMMEDIATE')
+                budget = self.refresh_budget(conn)
                 current = conn.execute('PRAGMA page_count').fetchone()[0]
                 size = conn.execute('PRAGMA page_size').fetchone()[0]
-                max_pages = max(current, int(self.budget_bytes*(.9 if reserve else .8))//size, 1)
+                max_pages = max(current, int(budget*(.9 if reserve else .8))//size, 1)
+                if control:
+                    if shutil.disk_usage(self.db_path.parent).free < 2*1024*1024:
+                        raise RuleLabError('storage_limit','磁盘空间不足以保存管理设置，请先释放空间',503)
+                    max_pages = max(max_pages, current + max(1,(512*1024)//size))
                 conn.execute('PRAGMA max_page_count=%s' % max_pages)
-                conn.execute('BEGIN IMMEDIATE')
+            else:
+                self.refresh_budget(conn)
             yield conn
             if write:
                 conn.commit()
@@ -256,16 +267,33 @@ class RuleLabStore:
             favorite_schema(c)
             from pc28touzhu.services.rule_lab_staking import init_schema as staking_schema
             staking_schema(c)
+            from pc28touzhu.services.rule_lab_history import init_schema as history_schema
+            from pc28touzhu.services.rule_lab_history_policy import init_schema as storage_policy_schema
+            history_schema(c)
+            storage_policy_schema(c,default_budget_bytes=self._default_budget_bytes)
             c.execute('PRAGMA user_version=10')
 
-    def storage_status(self):
+    def refresh_budget(self, c=None):
+        """Read the persistent policy using the current connection, without recursion."""
+        if c is None:
+            with self._connect() as connection:
+                return self.budget_bytes
+        from pc28touzhu.services.rule_lab_history_policy import policy
+        self.budget_bytes = policy(c,default_budget_bytes=self.budget_bytes)['budget_bytes']
+        return self.budget_bytes
+
+    def storage_status(self, *, user_id=None):
         from pc28touzhu.services.rule_lab_storage import storage_status
-        return storage_status(self)
+        self.refresh_budget()
+        return storage_status(self,user_id=user_id)
 
     def _require_space(self,*,reserve=False):
         from pc28touzhu.services.rule_lab_storage import directory_bytes
+        self.refresh_budget()
+        if shutil.disk_usage(self.db_path.parent).free < 256*1024*1024:
+            raise RuleLabError('storage_limit','服务器可用空间不足，已暂停新增输入并保留已有档案',503)
         if directory_bytes(self.db_path.parent) >= int(self.budget_bytes*(.9 if reserve else .8)):
-            raise RuleLabError('storage_limit', '模拟存储接近预算上限，请清理已完成明细后恢复', 503)
+            raise RuleLabError('storage_limit', '模拟存储接近预算上限，请调整预算或按保留策略释放空间后恢复', 503)
 
     @staticmethod
     def _owned(c, user_id, batch_id):
@@ -496,10 +524,11 @@ class RuleLabStore:
     def comparison_preview(self,user_id,batch_id):
         with self._connect() as c:
             batch,experiments=self._comparison_source(c,user_id,batch_id)
+            from pc28touzhu.services.rule_lab_history import default_range
             variants=risk_variants(_load(batch['risk_policy_json']),metric=batch['metric'],allow_natural_exit=allows_funded_exit(_load(batch['staking_policy_json'])))
             count=sum(v['available'] for v in variants)
             return dict(source_batch_id=batch_id,variants=variants,candidate_count=count,new_experiments=count*len(experiments),
-                        capacity=self._capacity(c),source_name=batch['name'],
+                        capacity=self._capacity(c),source_name=batch['name'],range=default_range(c,batch),
                         conditions=list({e['condition_key']:_load(e['condition_json']) for e in experiments}.values()),
                         settlement_rules=list({e['settlement_rule_id']:dict(id=e['settlement_rule_id'],name=_load(e['settlement_snapshot_json'])['rule']['name']) for e in experiments}.values()),
                         source_revision=__import__('pc28touzhu.services.rule_lab_series',fromlist=['_configuration'])._configuration(c,[batch]))
@@ -544,6 +573,21 @@ class RuleLabStore:
             result['comparison_basis']=result['origin'].get('comparison_settings',{}).get('comparison_basis','staking_only')
         from pc28touzhu.services.rule_lab_series import study_summary
         continuation=study_summary(c,row)
+        from pc28touzhu.services.rule_lab_history import study_history
+        history=study_history(c,row['id']);result['history']=history
+        result['history_notice']='' if history else '该组未经过完整输入准备校验；按原口径展示。'
+        if history and history['state']!='ready':
+            result['comparable']=False
+            result['comparison_reason']=history.get('error') or '完整输入尚未准备并核对完成，不展示相对差异'
+            result['waiting_reason']=history.get('error') or '正在准备并核对完整比较输入'
+        if history and history['state']=='ready' and not continuation['enabled']:
+            expected=int(history['through_issue'])-int(history['first_issue'])+1
+            complete_input=all(str(item['first_issue'])==history['first_issue']
+                and str(item['last_issue'])==history['through_issue']
+                and item['count']==expected and item['warm_count']==100 for item in coverage)
+            if not complete_input:
+                result['comparable']=False
+                result['comparison_reason']='尚未完整处理所选区间及暖机输入，不展示相对差异'
         result['continuation']=continuation
         if continuation['active_segment_id']:
             result['comparable']=False
@@ -562,6 +606,8 @@ class RuleLabStore:
                 if existing['request_hash']!=request_hash:raise RuleLabError('request_conflict','同一请求标识不能用于不同的比较组',409)
                 return dict(study=self._study(c,existing),created=False)
             batch,experiments=self._comparison_source(c,user_id,source_batch_id)
+            from pc28touzhu.services.rule_lab_history import resolve_range,register_study
+            selected_range=resolve_range(c,batch,{},now=now)
             variants=[v for v in risk_variants(_load(batch['risk_policy_json']),metric=batch['metric'],allow_natural_exit=allows_funded_exit(_load(batch['staking_policy_json']))) if v['available']]
             if len(variants)<2:raise RuleLabError('invalid_input','至少需要两种不同且有效的风控候选')
             self._require_space()
@@ -574,7 +620,7 @@ class RuleLabStore:
                 c.execute('''INSERT INTO lab_batches(id,user_id,name,mode,predictor_id,predictor_name,metric,template_pack,stake_cents,
                     start_date,end_date,created_at,updated_at,risk_policy_json) VALUES(?,?,?,'backtest',?,?,?,?,?,?,?,?,?,?)''',
                     (bid,user_id,(name+' · '+variant['label'])[:80],batch['predictor_id'],batch['predictor_name'],batch['metric'],batch['template_pack'],
-                     batch['stake_cents'],batch['start_date'],batch['end_date'],now,now,_dump(variant['policy'])))
+                     batch['stake_cents'],selected_range['start_date'],selected_range['end_date'],now,now,_dump(variant['policy'])))
                 c.execute('UPDATE lab_batches SET template_snapshot_json=?,risk_template_snapshot_json=?,creation_request_id=? WHERE id=?',
                     (batch['template_snapshot_json'],batch['risk_template_snapshot_json'] if variant['key']=='baseline' else '{}',request_id,bid))
                 for experiment in experiments:
@@ -586,6 +632,7 @@ class RuleLabStore:
                     write_initial_staking(c,bid,dict(metric=batch['metric'],stake_cents=batch['stake_cents'],risk_policy=variant['policy'],staking_policy=_load(batch['staking_policy_json'])))
                 c.execute('INSERT INTO lab_study_batches(study_id,batch_id,variant_key,position,label,change_json) VALUES(?,?,?,?,?,?)',
                     (sid,bid,variant['key'],position,variant['label'],_dump(variant['changes'])))
+            register_study(c,sid,user_id,batch,selected_range,now=now)
             return dict(study=self._study(c,self._owned_study(c,user_id,sid)),created=True)
 
     def list_studies(self,user_id):
@@ -643,7 +690,7 @@ class RuleLabStore:
             return self._study(c,self._owned_study(c,user_id,study_id))
 
     def studies_need_cutoff(self):
-        with self._connect() as c:return bool(c.execute("SELECT 1 FROM lab_studies WHERE status='queued' AND cutoff_issue IS NULL LIMIT 1").fetchone())
+        with self._connect() as c:return bool(c.execute("SELECT 1 FROM lab_studies s WHERE status='queued' AND cutoff_issue IS NULL AND NOT EXISTS(SELECT 1 FROM lab_history_jobs h WHERE h.study_id=s.id) LIMIT 1").fetchone())
 
     def advance_studies(self,*,now,cutoff=None):
         from pc28touzhu.services.rule_lab_queue import advance
@@ -834,6 +881,10 @@ class RuleLabStore:
             internal['end_date']=context['effective_end_date']
             if internal['study']:
                 internal['study'].update(cutoff_issue=context['cutoff_issue'],cutoff_at=context['cutoff_at'])
+        if not context:
+            from pc28touzhu.services.rule_lab_history import work_context as history_context
+            history=history_context(c,batch)
+            if history:internal['history_input']=history
         return internal
 
     def get_work_batch(self,batch_id):
@@ -1032,7 +1083,9 @@ class RuleLabStore:
             checkpoint_cache=session['continuation_warm_inputs'] if session is not None else None
             continuous=validate_step_inputs(c,batch,draws,predictions,decisions,outcomes,
                 checkpoint_cache=checkpoint_cache)
-            if not continuous:self._cache(c,draws,predictions)
+            from pc28touzhu.services.rule_lab_history import validate_step_inputs as validate_history_inputs
+            frozen_inputs=continuous or validate_history_inputs(c,batch,draws,predictions,decisions,outcomes)
+            if not frozen_inputs:self._cache(c,draws,predictions)
             experiment_ids={item['experiment_id'] for item in decisions}
             experiment_ids.update(item['experiment_id'] for item in outcomes)
             experiments={}
@@ -1093,10 +1146,10 @@ class RuleLabStore:
                     raise ValueError('决策与实验不一致')
                 if issue<=max(old_watermark,experiments[eid]['last_decided_issue']):
                     continue
-                conflict=False if continuous else c.execute('''SELECT COALESCE((SELECT conflict FROM lab_predictions WHERE predictor_id=? AND issue_no=?),0)
+                conflict=False if frozen_inputs else c.execute('''SELECT COALESCE((SELECT conflict FROM lab_predictions WHERE predictor_id=? AND issue_no=?),0)
                     OR COALESCE((SELECT conflict FROM lab_draws WHERE issue_no=?),0)''',
                     (batch['predictor_id'],str(decision['issue_no']),str(decision['issue_no']))).fetchone()[0]
-                if timed_entry and not continuous:
+                if timed_entry and not frozen_inputs:
                     conflict=conflict or c.execute('SELECT COALESCE((SELECT timing_conflict FROM lab_predictions WHERE predictor_id=? AND issue_no=?),0)',
                         (batch['predictor_id'],str(decision['issue_no']))).fetchone()[0]
                     if not conflict:
@@ -1161,7 +1214,7 @@ class RuleLabStore:
                     # Preserve chronological equity/drawdown, including across separate worker ticks.
                     continue
                 if outcome['status']=='settled':
-                    draw=None if continuous else c.execute('SELECT conflict FROM lab_draws WHERE issue_no=?',(str(outcome['issue_no']),)).fetchone()
+                    draw=None if frozen_inputs else c.execute('SELECT conflict FROM lab_draws WHERE issue_no=?',(str(outcome['issue_no']),)).fetchone()
                     if draw and draw['conflict']:
                         progress.update(status='error',error='开奖输入冲突，待核对后恢复；已冻结决策仍保留')
                         continue

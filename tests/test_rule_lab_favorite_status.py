@@ -47,7 +47,7 @@ class FavoriteStatusTests(unittest.TestCase):
     def test_study_rows_mark_saved_child_only(self):
         batch = self.call('/batches', dict(name='study source',mode='backtest',predictor_id=7,
             metric='combo',start_date='2026-11-01',end_date='2026-11-26',risk_policy=policy()),201)['batch']
-        study = self.store.create_study(1,batch['id'],'study','favorite-status-study',now=base.NOW)['study']
+        study = self.store.create_study(1,batch['id'],'study','favorite-status-study',now='2026-11-27T04:00:00Z')['study']
         child = study['children'][0]['batch_id']
         exp = self.store.list_experiments(1,child)[0]
         favorite = self.call('/favorites',dict(request_id='favorite-status-child',batch_id=child,
