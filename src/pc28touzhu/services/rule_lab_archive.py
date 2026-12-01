@@ -127,6 +127,31 @@ def coverage_rows(c, stream_id, after_issue, through_issue, revision=None, *, li
     return [dict(r, issue_no=str(r['issue_key']), details=json.loads(r['details_json'])) for r in rows]
 
 
+def _input_content(value):
+    """Ignore observation time and equivalent absent/disabled cache metadata."""
+    content = {k:v for k,v in value.items() if k != 'observed_at'}
+    for key in ('conflict','timing_conflict','timing_invalid'):
+        if content.get(key) in (None,False,0):
+            content.pop(key,None)
+    if content.get('external_fetched_at') is None:
+        content.pop('external_fetched_at',None)
+    return content
+
+
+def _coverage_content(category, details):
+    # For a present prediction, these reader labels do not change coverage.
+    # Missing-data reasons, archive boundaries and correction evidence remain
+    # exact, and the original stored provenance is never rewritten.
+    content = dict(details)
+    if category == 'present':
+        origin = content.get('origin')
+        if origin in ('legacy_cache','verified_existing_and_current_inputs'):
+            content.pop('origin')
+        if origin == 'legacy_cache' and content.get('reason') == 'cached_input':
+            content.pop('reason')
+    return content
+
+
 def _put_input(c, stream, kind, value, revision, now):
     value = dict(value)
     issue = _issue(value['issue_no'])
@@ -138,17 +163,25 @@ def _put_input(c, stream, kind, value, revision, now):
     raw = _dump(value).encode()
     if len(raw) > 32768:
         raise ValueError('档案单条输入过大')
-    content = {k:v for k,v in value.items() if k != 'observed_at'}
+    content = _input_content(value)
     content_hash = hashlib.sha256(_dump(content).encode()).hexdigest()
-    previous = c.execute('''SELECT content_hash FROM lab_input_versions WHERE source_key=? AND kind=?
+    previous = c.execute('''SELECT * FROM lab_input_versions WHERE source_key=? AND kind=?
         AND predictor_id=? AND issue_key=? ORDER BY revision DESC LIMIT 1''',
         (stream['source_key'],kind,predictor,issue)).fetchone()
-    if previous and previous[0] == content_hash:
-        return
+    if previous and not previous['deleted']:
+        if previous['content_hash'] == content_hash:
+            return revision
+        # Existing rows used exact cache fields in their content hashes. Compare
+        # their verified payload without replacing any immutable historical row.
+        if _input_content(_payload(previous)) == content:
+            return revision
+    if revision is None:
+        revision = _new_revision(c,now)
     c.execute('''INSERT INTO lab_input_versions(source_key,kind,predictor_id,issue_key,revision,content_hash,
         payload_hash,payload_json,observed_at,open_at,source_created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)''',
         (stream['source_key'],kind,predictor,issue,revision,content_hash,hashlib.sha256(raw).hexdigest(),raw.decode(),
          value['observed_at'],value.get('open_at'),value.get('source_created_at',value.get('created_at'))))
+    return revision
 
 
 def _put_deleted_input(c, source_key, kind, predictor_id, issue, revision, now, correction_id, previous_hash):
@@ -174,24 +207,32 @@ def _put_coverage(c, stream_id, entry, revision, now):
         raise ValueError('覆盖证据过大')
     old = c.execute('''SELECT class,details_json FROM lab_input_coverage WHERE stream_id=? AND issue_key=?
         ORDER BY revision DESC LIMIT 1''',(stream_id,issue)).fetchone()
-    if old and old['class'] == category and old['details_json'] == details:
-        return
+    if old and old['class'] == category and (
+            old['details_json'] == details or
+            _coverage_content(category,json.loads(old['details_json'])) ==
+            _coverage_content(category,json.loads(details))):
+        return revision
+    if revision is None:
+        revision = _new_revision(c,now)
     c.execute('''INSERT INTO lab_input_coverage(stream_id,issue_key,revision,class,checked_at,details_json)
         VALUES(?,?,?,?,?,?)''',(stream_id,issue,revision,category,now,details))
+    return revision
 
 
 def _save_page(c, stream, draws, predictions, coverage, now):
-    revision = _new_revision(c,now)
+    # Allocate one page revision only when an input or coverage fact changes.
+    # Stream liveness/cursors and pending rechecks still advance on no-op polls.
+    revision = None
     for row in draws:
-        _put_input(c,stream,'draw',row,revision,now)
+        revision = _put_input(c,stream,'draw',row,revision,now)
     for row in predictions:
-        _put_input(c,stream,'prediction',row,revision,now)
+        revision = _put_input(c,stream,'prediction',row,revision,now)
         if row.get('status')=='pending' or not row.get('settled_at'):
             c.execute('INSERT OR IGNORE INTO lab_input_rechecks(stream_id,issue_key) VALUES(?,?)',(stream['id'],int(row['issue_no'])))
         else:c.execute('DELETE FROM lab_input_rechecks WHERE stream_id=? AND issue_key=?',(stream['id'],int(row['issue_no'])))
     for row in coverage:
-        _put_coverage(c,stream['id'],row,revision,now)
-    return revision
+        revision = _put_coverage(c,stream['id'],row,revision,now)
+    return revision if revision is not None else archive_revision(c)
 
 
 def _cached_page(c, stream, first, last, *, limit):
