@@ -41,7 +41,7 @@ from pc28touzhu.services.pc28_draw_service import fetch_pc28_recent_draws_deep, 
 
 ALLOWED_METRICS = set(PLAY_FILTER_KEYS_BY_METRIC)
 DRAW_CONDITION_TYPES = {"draw_streak", "draw_absence"}
-ALLOWED_CONDITION_TYPES = {"hit_rate"} | PREDICTION_STREAK_TYPES | DRAW_CONDITION_TYPES
+ALLOWED_CONDITION_TYPES = {"always", "hit_rate"} | PREDICTION_STREAK_TYPES | DRAW_CONDITION_TYPES
 ALLOWED_OPERATORS = {"lt", "lte", "gt", "gte"}
 ALLOWED_SCOPE_MODES = {"all_subscriptions", "selected_subscriptions"}
 ALLOWED_TRIGGER_MODES = {"condition", "schedule", "condition_schedule"}
@@ -191,7 +191,12 @@ def _normalize_conditions(value: Any) -> list[dict]:
             raise ValueError("conditions[%s].metric 仅支持 big_small、odd_even、combo、double_group、kill_group" % index)
         condition_type = str(item.get("type") or "hit_rate").strip() or "hit_rate"
         if condition_type not in ALLOWED_CONDITION_TYPES:
-            raise ValueError("conditions[%s].type 仅支持 hit_rate、hit_streak、miss_streak、draw_streak 或 draw_absence" % index)
+            raise ValueError("conditions[%s].type 仅支持 always、hit_rate、hit_streak、miss_streak、draw_streak 或 draw_absence" % index)
+        if condition_type == "always":
+            if set(item) - {"type", "metric"}:
+                raise ValueError("无条件规则只接受 type 和 metric，不需要阈值或样本参数")
+            normalized.append({"type": "always", "metric": metric})
+            continue
         operator = str(item.get("operator") or "").strip()
         if operator not in ALLOWED_OPERATORS:
             raise ValueError("conditions[%s].operator 仅支持 lt、lte、gt、gte" % index)
@@ -968,7 +973,8 @@ def list_auto_trigger_rules(repository: Any, *, user_id: Any, stat_date: Any = N
                 "cycle_runtime": repository.list_auto_trigger_cycle_runtime(rule_id=int(rule["id"]), user_id=normalized_user_id, stat_date=resolved_stat_date) if hasattr(repository, "list_auto_trigger_cycle_runtime") else [],
             }
         )
-    return {"items": items, "cycle_window_limits": True, "schedule_signal_carry": True}
+    from pc28touzhu.services.rule_lab_auto_trigger import attach_origins
+    return {"items": attach_origins(repository, normalized_user_id, items), "cycle_window_limits": True, "schedule_signal_carry": True}
 
 
 def list_auto_trigger_events(repository: Any, *, user_id: Any, rule_id: Any = None, status: Any = None, limit: Any = 50) -> Dict[str, Any]:
@@ -1199,6 +1205,8 @@ def _match_condition(condition: Dict[str, Any], performance: Dict[str, Any]) -> 
     metric_key = str(condition.get("metric") or "")
     metric_payload = metrics.get(metric_key) if isinstance(metrics.get(metric_key), dict) else {}
     condition_type = str(condition.get("type") or "hit_rate").strip() or "hit_rate"
+    if condition_type == "always":
+        return {**condition, "metric_label": METRIC_LABELS.get(metric_key, metric_key)}
     if condition_type in DRAW_CONDITION_TYPES:
         draw_snapshot = performance.get("draw_streak") or {}
         snapshot_key = "absent_metrics" if condition_type == "draw_absence" else "metrics"
@@ -2390,6 +2398,24 @@ def _load_trigger_draw_data(cache: dict, *, draw_clock: Optional[dict], draw_fet
     return cache
 
 
+def _always_trigger_clock(draw_clock: Optional[dict], *, draw_fetcher=None) -> dict:
+    """Unconditional entry still needs a current, explicit draw boundary."""
+    clock = draw_clock if draw_clock is not None else get_pc28_draw_clock(fetcher=draw_fetcher)
+    if not clock or clock.get('stale') or not str(clock.get('latest_issue_no') or '').isdigit():
+        raise ValueError('draw_clock_unavailable')
+    return clock
+
+
+def _apply_always_evidence(performance: dict, clock: dict) -> None:
+    latest=str(clock['latest_issue_no'])
+    if str(performance.get('latest_settled_issue') or '') != latest:
+        performance['metrics'] = {}
+    snapshot=performance.get('draw_streak') or {}
+    if snapshot and str(snapshot.get('latest_issue_no') or '') != latest:
+        performance.pop('draw_streak',None)
+    performance['latest_settled_issue'] = latest
+
+
 def _add_prediction_direction_streaks(repository: Any, *, source_id: int, conditions: list[dict], performance: dict) -> None:
     selected = [c for c in conditions if c.get("type") in PREDICTION_STREAK_TYPES and c.get("prediction_value")]
     latest = str(performance.get("latest_settled_issue") or "")
@@ -2487,7 +2513,8 @@ def evaluate_auto_trigger_rule(
     for group in rule.get("guard_groups") or []:
         all_conditions.extend(group.get("conditions") or [])
     has_draw_conditions = any(item.get("type") in DRAW_CONDITION_TYPES for item in all_conditions)
-    has_prediction_conditions = any(item.get("type") not in DRAW_CONDITION_TYPES for item in all_conditions)
+    has_prediction_conditions = any(item.get("type") not in DRAW_CONDITION_TYPES | {"always"} for item in all_conditions)
+    has_always_condition = any(item.get("type") == "always" for item in all_conditions)
 
     for subscription in subscriptions:
         source = subscription.get("source") if isinstance(subscription.get("source"), dict) else {}
@@ -2585,7 +2612,7 @@ def evaluate_auto_trigger_rule(
                             copy.deepcopy(performance), dict(performance_fetch),
                         )
                 except Exception as exc:
-                    if not has_draw_conditions:
+                    if not has_draw_conditions and not has_always_condition:
                         raise
                     # OR 中独立的开奖条件仍可判断；依赖预测的条件没有数据就不匹配。
                     performance["prediction_error"] = str(exc)
@@ -2600,7 +2627,7 @@ def evaluate_auto_trigger_rule(
                         draw_data_cache, draw_clock=draw_clock, draw_fetcher=draw_fetcher,
                     )
                 except Exception as exc:
-                    if not performance.get("latest_settled_issue"):
+                    if not performance.get("latest_settled_issue") and not has_always_condition:
                         raise
                     performance["draw_streak_error"] = str(exc)
                 else:
@@ -2613,6 +2640,9 @@ def evaluate_auto_trigger_rule(
                     performance["latest_settled_issue"] = snapshot["latest_issue_no"]
                     performance["draw_streak"] = snapshot
                     condition_draw_clock = draw_data["clock"]
+            if has_always_condition:
+                condition_draw_clock = _always_trigger_clock(condition_draw_clock, draw_fetcher=draw_fetcher)
+                _apply_always_evidence(performance,condition_draw_clock)
             latest_issue_no = str(performance.get("latest_settled_issue") or "")
             if not latest_issue_no:
                 events.append(
@@ -2909,9 +2939,9 @@ def run_auto_trigger_cycle(
         cleanup_user_id = int(rules[0]["user_id"])
     result["cleanup"] = repository.prune_auto_trigger_events(
         user_id=cleanup_user_id,
-        cutoffs_by_status=_event_retention_cutoffs(),
+        cutoffs_by_status=_event_retention_cutoffs(now=now),
     )
-    runtime_cutoffs = _runtime_retention_cutoffs()
+    runtime_cutoffs = _runtime_retention_cutoffs(now=now)
     result["runtime_cleanup"] = repository.prune_auto_trigger_rule_runtime_data(
         user_id=cleanup_user_id,
         runs_cutoff=runtime_cutoffs["runs"],

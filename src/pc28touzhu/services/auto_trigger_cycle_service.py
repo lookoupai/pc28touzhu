@@ -44,7 +44,8 @@ def _performance(rule: dict, sub: dict, *, repository, fetcher, draw_fetcher, dr
     for group in rule.get('guard_groups') or []:
         conditions.extend(group.get('conditions') or [])
     needs_draw = any(c.get('type') in ats.DRAW_CONDITION_TYPES for c in conditions)
-    needs_prediction = any(c.get('type') not in ats.DRAW_CONDITION_TYPES for c in conditions)
+    needs_prediction = any(c.get('type') not in ats.DRAW_CONDITION_TYPES | {'always'} for c in conditions)
+    has_always = any(c.get('type') == 'always' for c in conditions)
     performance: dict = {'metrics': {}}
     if needs_prediction:
         try:
@@ -53,7 +54,7 @@ def _performance(rule: dict, sub: dict, *, repository, fetcher, draw_fetcher, dr
                 cache[url] = ats._fetch_performance(url, fetcher=fetcher)[0]
             performance = copy.deepcopy(cache[url])
         except Exception as exc:
-            if not needs_draw:
+            if not needs_draw and not has_always:
                 raise
             performance['prediction_error'] = str(exc)
         ats._add_prediction_direction_streaks(
@@ -63,7 +64,7 @@ def _performance(rule: dict, sub: dict, *, repository, fetcher, draw_fetcher, dr
         try:
             data = ats._load_trigger_draw_data(draw_cache, draw_clock=draw_clock, draw_fetcher=draw_fetcher)
         except Exception as exc:
-            if not performance.get('latest_settled_issue'):
+            if not performance.get('latest_settled_issue') and not has_always:
                 raise
             performance['draw_streak_error'] = str(exc)
         else:
@@ -73,6 +74,9 @@ def _performance(rule: dict, sub: dict, *, repository, fetcher, draw_fetcher, dr
             performance['latest_settled_issue'] = snapshot['latest_issue_no']
             performance['draw_streak'] = snapshot
             draw_clock = data['clock']
+    if has_always:
+        draw_clock = ats._always_trigger_clock(draw_clock, draw_fetcher=draw_fetcher)
+        ats._apply_always_evidence(performance,draw_clock)
     return performance, draw_clock
 
 

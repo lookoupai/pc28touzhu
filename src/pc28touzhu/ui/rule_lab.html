@@ -195,6 +195,7 @@ __APP_SHELL__
     <section id="labExperimentDetail" class="lab-panel lab-drawer" aria-labelledby="labDetailTitle" hidden role="dialog" aria-modal="true" tabindex="-1">
         <div class="lab-section-heading lab-drawer-heading"><div><p class="lab-kicker">实验详情</p><h2 id="labDetailTitle" tabindex="-1"></h2></div><button id="labStakingDetailButton" class="lab-button" type="button">比较资金策略</button><button id="labFavoriteDetailButton" class="lab-button" type="button">收藏候选</button><button id="labCloseDetailButton" class="lab-button" type="button">关闭详情</button></div>
         <p id="labDetailObservation" class="lab-note"></p><p id="labDetailMeta" class="lab-muted"></p><dl id="labDetailComparison" class="lab-summary" hidden></dl><div id="labDetailRuntime"></div><div id="labDetailFeedback" class="lab-feedback" role="status"></div>
+        <section class="lab-risk-box" aria-label="自动触发"><div class="lab-section-heading"><h3>自动触发</h3><button id="labAutoTriggerDetailButton" class="lab-button" type="button" disabled>创建自动触发规则</button></div><div id="labAutoTriggerLinks" aria-live="polite"></div></section>
         <section id="labFundingResult" class="lab-risk-box" hidden></section>
         <section id="labAmountProjection" class="lab-risk-box" aria-label="每注金额换算" hidden>
             <div class="lab-section-heading"><div class="lab-field lab-initial-capital"><label for="labDisplayStake">展示每注金额</label><input id="labDisplayStake" type="number" min="0" max="10000" step="1" aria-describedby="labAmountEstimateNote labAmountEstimateFeedback" aria-invalid="false"></div><button id="labAmountReset" class="lab-button" type="button">恢复原金额</button></div>
@@ -240,9 +241,13 @@ __APP_SHELL__
 <div id="labStakingLeave" class="lab-note" hidden role="alert"><p>有尚未保存的修改。</p><div class="lab-actions"><button id="labStakingDiscard" class="lab-button" type="button">放弃修改并关闭</button><button id="labStakingStay" class="lab-button" type="button">继续编辑</button></div></div>
 <p id="labStakingFeedback" class="lab-feedback" role="status" tabindex="-1"></p><div id="labStakingBody"></div>
 </section>
+<section id="labAutoTriggerPanel" class="lab-panel lab-drawer lab-self-service" hidden role="dialog" aria-modal="true" aria-labelledby="labAutoTriggerTitle" tabindex="-1">
+<div class="lab-drawer-heading"><div><p class="lab-kicker">由实验创建</p><h2 id="labAutoTriggerTitle" tabindex="-1">创建自动触发规则</h2></div><button id="labAutoTriggerClose" class="lab-button" type="button">关闭</button></div>
+<p id="labAutoTriggerFeedback" class="lab-feedback" role="status" tabindex="-1"></p><div id="labAutoTriggerBody"></div>
+</section>
 </main>
 <div id="labDrawerBackdrop" class="lab-drawer-backdrop" hidden></div>
 __ACCOUNT_DIALOG__
-<script src="/assets/ui-text.js"></script><script src="/assets/auth-panel.js"></script><script src="/assets/account-menu.js"></script><script src="/assets/auth-guard.js"></script><script src="/assets/rule_lab_staking.js"></script><script src="/assets/rule_lab.js"></script><script src="/assets/rule_lab_self_service.js"></script><script src="/assets/rule_lab_research.js"></script>
+<script src="/assets/ui-text.js"></script><script src="/assets/auth-panel.js"></script><script src="/assets/account-menu.js"></script><script src="/assets/auth-guard.js"></script><script src="/assets/rule_lab_staking.js"></script><script src="/assets/rule_lab.js"></script><script src="/assets/rule_lab_self_service.js"></script><script src="/assets/rule_lab_research.js"></script><script src="/assets/rule_lab_auto_trigger.js"></script>
 </body>
 </html>

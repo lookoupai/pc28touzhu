@@ -1,0 +1,629 @@
+{
+  "artifact": "ui-design",
+  "feature": "rule-lab-auto-trigger-link",
+  "version": 1,
+  "mode": "wireframe",
+  "tokens": {
+    "inherits": [
+      "rule_lab.css",
+      "app_shell.css",
+      "auto_triggers.css"
+    ],
+    "color": {
+      "surface": "--surface",
+      "text": "--text",
+      "muted": "--muted",
+      "line": "--line",
+      "primary": "--primary",
+      "primaryPressed": "--primary-strong",
+      "error": "--danger",
+      "hover": "--lab-hover",
+      "success": "--lab-success",
+      "successSurface": "--lab-success-bg",
+      "warning": "--lab-warning",
+      "warningSurface": "--lab-warning-bg"
+    },
+    "spacing": [
+      "--lab-xs",
+      "--lab-sm",
+      "--lab-md",
+      "--lab-lg",
+      "--lab-xl"
+    ],
+    "typography": [
+      "--lab-font",
+      "--lab-body",
+      "--lab-caption",
+      "--lab-semibold",
+      "--lab-line-height"
+    ],
+    "shape": [
+      "--radius-md",
+      "--radius-lg"
+    ],
+    "interaction": [
+      "--lab-touch",
+      "--lab-focus-width",
+      "--lab-focus-offset",
+      "--lab-duration"
+    ],
+    "breakpoints": {
+      "mobileMax": 600,
+      "tabletMax": 960
+    },
+    "layout": {
+      "linkDrawerMax": 880,
+      "desktopColumns": 2,
+      "tabletColumns": 2,
+      "mobileColumns": 1
+    }
+  },
+  "pages": [
+    {
+      "id": "rule-lab",
+      "path": "/rule-lab",
+      "requirements": [
+        "FR-001",
+        "FR-002",
+        "FR-003",
+        "FR-004",
+        "FR-005",
+        "FR-006",
+        "FR-008",
+        "NFR-001",
+        "NFR-003"
+      ],
+      "additions": [
+        {
+          "location": "experiment-detail.after-meta",
+          "component": "experiment-link-section"
+        },
+        {
+          "location": "favorite-card.actions",
+          "component": "favorite-create-entry"
+        },
+        {
+          "location": "shared-drawer",
+          "component": "auto-trigger-create-drawer"
+        }
+      ],
+      "deepLink": {
+        "query": [
+          "batch_id",
+          "experiment_id"
+        ],
+        "behavior": "Select the exact owned batch and open the exact experiment after data load; unavailable objects produce a visible notice."
+      }
+    },
+    {
+      "id": "auto-triggers",
+      "path": "/auto-triggers",
+      "requirements": [
+        "FR-006",
+        "FR-007",
+        "NFR-002"
+      ],
+      "additions": [
+        {
+          "location": "rule-card.metadata",
+          "component": "rule-origin-label"
+        },
+        {
+          "location": "editor.after-launch-preview",
+          "component": "rule-origin-section"
+        }
+      ],
+      "deepLink": {
+        "query": [
+          "rule_id"
+        ],
+        "behavior": "Use existing rule editor selection."
+      }
+    }
+  ],
+  "components": [
+    {
+      "id": "experiment-link-section",
+      "anchor": "labAutoTriggerLinks",
+      "title": "自动触发",
+      "primaryAction": {
+        "anchor": "labAutoTriggerDetailButton",
+        "label": "创建自动触发规则",
+        "opens": "auto-trigger-create-drawer"
+      },
+      "listTitle": "由此创建的规则",
+      "rowFields": [
+        "rule_name",
+        "status",
+        "created_at",
+        "condition_state",
+        "execution_state"
+      ],
+      "empty": "尚未从这个实验创建规则",
+      "error": "读取关联规则失败，重试",
+      "requirements": [
+        "FR-001",
+        "FR-006"
+      ],
+      "pagination": {
+        "label": "加载更多",
+        "cursor": "before_rule_id",
+        "defaultLimit": 20,
+        "maximumLimit": 50
+      }
+    },
+    {
+      "id": "favorite-create-entry",
+      "anchor": "data-favorite-auto-trigger",
+      "label": "创建自动触发规则",
+      "opens": "auto-trigger-create-drawer",
+      "origin": {
+        "kind": "favorite",
+        "identity": [
+          "favorite_id",
+          "expected_revision"
+        ]
+      },
+      "requirements": [
+        "FR-001",
+        "FR-006"
+      ]
+    },
+    {
+      "id": "auto-trigger-create-drawer",
+      "anchor": "labAutoTriggerPanel",
+      "titleAnchor": "labAutoTriggerTitle",
+      "title": "创建自动触发规则",
+      "role": "dialog",
+      "modal": true,
+      "singleDrawer": true,
+      "sections": [
+        "frozen-origin-summary",
+        "subscription-selection",
+        "execution-settings",
+        "creation-preview",
+        "save-result"
+      ],
+      "closeAnchor": "labAutoTriggerClose",
+      "bodyAnchor": "labAutoTriggerBody",
+      "feedbackAnchor": "labAutoTriggerFeedback",
+      "closePolicy": {
+        "clean": "close and restore visible focus",
+        "dirty": "inline discard-or-stay prompt",
+        "submitting": "blocked",
+        "unknownResult": "retain immutable retry receipt"
+      },
+      "requirements": [
+        "FR-001",
+        "FR-002",
+        "FR-003",
+        "FR-004",
+        "FR-005",
+        "FR-008",
+        "NFR-003"
+      ]
+    },
+    {
+      "id": "frozen-origin-summary",
+      "fields": [
+        "batch_or_favorite_name",
+        "predictor_name",
+        "metric",
+        "condition",
+        "settlement",
+        "original_stake",
+        "original_risk",
+        "original_staking"
+      ],
+      "conditionEditable": false,
+      "longText": "wrap fully",
+      "favoriteNotice": "使用收藏时配置",
+      "unavailableOriginNotice": "原实验已不可用，使用保存快照",
+      "requirements": [
+        "FR-001",
+        "FR-002",
+        "FR-006"
+      ]
+    },
+    {
+      "id": "subscription-selection",
+      "modeAnchor": "labAutoTriggerMode",
+      "modes": [
+        {
+          "value": "new",
+          "label": "按实验配置新建跟单方案",
+          "defaultRecommendation": true
+        },
+        {
+          "value": "existing",
+          "label": "使用已有同源跟单方案",
+          "requiresExplicitSubscription": true
+        }
+      ],
+      "sourceAnchor": "labAutoTriggerSource",
+      "subscriptionAnchor": "labAutoTriggerSubscription",
+      "emptyExisting": "尚无同源跟单方案，可在这里新建",
+      "existingNotice": "仅采用实验条件；金额、赔率和资金策略使用所选方案",
+      "missingSource": {
+        "trusted": "保存时接入此预测来源",
+        "unresolvedAction": "配置预测来源",
+        "retryAction": "重新读取来源",
+        "unresolvedHref": "/admin/sources"
+      },
+      "requirements": [
+        "FR-003",
+        "FR-004",
+        "FR-005"
+      ],
+      "sourceModeAnchor": "labAutoTriggerSourceMode",
+      "sourceModes": [
+        {
+          "value": "existing",
+          "label": "使用已有来源"
+        },
+        {
+          "value": "create",
+          "label": "新建此来源接入"
+        }
+      ],
+      "incompatibleMetric": "Show reason and disable; obey backend metric_compatible and blockers"
+    },
+    {
+      "id": "execution-settings",
+      "fields": [
+        {
+          "key": "rule_name",
+          "anchor": "labAutoTriggerRuleName",
+          "label": "规则名称",
+          "control": "text"
+        },
+        {
+          "key": "subscription_name",
+          "anchor": "labAutoTriggerSubscriptionName",
+          "label": "跟单方案名称",
+          "control": "text",
+          "editableWhen": "subscription_mode=new"
+        },
+        {
+          "key": "delivery_target_ids",
+          "anchor": "data-auto-trigger-target",
+          "label": "投递目标",
+          "control": "checkbox-group"
+        },
+        {
+          "key": "stake_amount",
+          "anchor": "labAutoTriggerStake",
+          "label": "每注金额（元）",
+          "control": "number",
+          "editableWhen": "subscription_mode=new"
+        },
+        {
+          "key": "round_risk",
+          "label": "单轮风控",
+          "control": "risk-group",
+          "editableWhen": "subscription_mode=new"
+        },
+        {
+          "key": "day_risk",
+          "label": "本规则日风控",
+          "control": "risk-group"
+        },
+        {
+          "key": "cooldown_issues",
+          "anchor": "labAutoTriggerCooldown",
+          "label": "冷却期数",
+          "control": "integer",
+          "minimum": 0
+        },
+        {
+          "key": "max_starts_per_day",
+          "anchor": "labAutoTriggerDailyStarts",
+          "label": "每日最多启动次数",
+          "control": "integer",
+          "minimum": 1,
+          "maximum": 1000
+        }
+      ],
+      "existingExecution": "Read-only summary for stake, settlement, staking policy and subscription round risk.",
+      "unlimitedLabNotice": "实验不限次数；自动规则采用下方次数",
+      "validationAuthority": "server preview",
+      "requirements": [
+        "FR-002",
+        "FR-003",
+        "FR-004"
+      ],
+      "advancedDisclosure": {
+        "label": "风控与启动设置",
+        "fields": [
+          "round_risk",
+          "day_risk",
+          "cooldown_issues",
+          "max_starts_per_day"
+        ],
+        "summaryFields": [
+          "cooldown_issues",
+          "max_starts_per_day",
+          "risk_enabled"
+        ],
+        "showUnlimitedDifferenceWhenCollapsed": true
+      }
+    },
+    {
+      "id": "creation-preview",
+      "button": {
+        "anchor": "labAutoTriggerPreview",
+        "label": "预览创建配置"
+      },
+      "resultAnchor": "labAutoTriggerPreviewResult",
+      "groups": [
+        "来源与条件",
+        "跟单执行",
+        "本规则控制",
+        "将创建的对象"
+      ],
+      "differenceFormat": "实验值 → 将采用值",
+      "acknowledgement": {
+        "anchor": "labAutoTriggerAcknowledge",
+        "label": "我已核对以上差异，按所示配置创建",
+        "shownWhen": "non-equivalent differences exist",
+        "defaultChecked": false
+      },
+      "save": {
+        "anchor": "labAutoTriggerSave",
+        "label": "保存未启用规则",
+        "enabledWhen": "current valid preview and differences acknowledged if required"
+      },
+      "staleNotice": "配置已修改，请重新预览",
+      "unknownResult": {
+        "notice": "保存结果尚未确认，可重试原提交",
+        "anchor": "labAutoTriggerRetry",
+        "label": "重试原提交",
+        "reuseExactRequest": true
+      },
+      "requirements": [
+        "FR-002",
+        "FR-008"
+      ]
+    },
+    {
+      "id": "save-result",
+      "notice": "规则已保存，未启用",
+      "newSubscriptionNotice": "跟单方案已创建，未启动",
+      "fields": [
+        "rule_name",
+        "subscription_name",
+        "predictor_name",
+        "origin"
+      ],
+      "primaryAction": {
+        "label": "查看自动触发规则",
+        "href": "/auto-triggers?rule_id={rule_id}"
+      },
+      "secondaryAction": "返回实验/收藏",
+      "autoEnable": false,
+      "autoNavigate": false,
+      "requirements": [
+        "FR-006",
+        "FR-008"
+      ],
+      "newInactiveSourceNotice": "预测来源已创建，需先启用来源，再启用规则",
+      "newInactiveSourceAction": "配置预测来源",
+      "newInactiveSourceHref": "/admin/sources",
+      "retryStatusPolicy": {
+        "active": "已找到原创建规则，当前已启用",
+        "deleted": "原创建规则已删除，本次没有重复创建",
+        "deletedLink": null
+      }
+    },
+    {
+      "id": "rule-origin-label",
+      "label": "来自实验 · {batch_name}",
+      "longText": "two-line truncation with full detail in editor",
+      "requirements": [
+        "FR-006"
+      ]
+    },
+    {
+      "id": "rule-origin-section",
+      "anchor": "ruleLabOrigin",
+      "title": "来源实验",
+      "fields": [
+        "batch_name",
+        "experiment_id",
+        "favorite_id",
+        "condition_name",
+        "created_at"
+      ],
+      "sections": [
+        "查看创建时配置",
+        "查看配置变化"
+      ],
+      "states": [
+        "条件未调整",
+        "条件已调整",
+        "执行配置已调整",
+        "无法核对"
+      ],
+      "unavailableNotice": "原实验已不可用，保留创建时快照",
+      "sourceHref": "/rule-lab?batch_id={batch_id}&experiment_id={experiment_id}",
+      "sourceLinkEnabledWhen": "origin still exists and is accessible",
+      "hiddenWhen": "rule has no experiment origin",
+      "requirements": [
+        "FR-006",
+        "FR-007",
+        "NFR-002"
+      ],
+      "snapshotPresentation": "Chinese labels and readable values; no raw JSON dump",
+      "availabilityStates": [
+        "available",
+        "deleted",
+        "inaccessible",
+        "unknown"
+      ],
+      "unknownNotice": "暂时无法核对原实验，保留创建时快照",
+      "detailEndpoint": "/api/platform/auto-trigger-rules/{id}/lab-origin",
+      "loadWhen": "rule selected; list contains summary only"
+    },
+    {
+      "id": "always-condition-editor",
+      "location": "existing auto trigger condition editor",
+      "type": "always",
+      "label": "无条件",
+      "visibleFields": [
+        "metric"
+      ],
+      "hiddenOrDisabledFields": [
+        "threshold",
+        "operator",
+        "window_size",
+        "min_sample_count",
+        "bet_value",
+        "prediction_value"
+      ],
+      "roundTripPreservesType": true,
+      "requirements": [
+        "FR-002",
+        "FR-007"
+      ]
+    }
+  ],
+  "stateMatrix": {
+    "states": [
+      "default",
+      "hover",
+      "focus",
+      "active",
+      "disabled",
+      "loading",
+      "error",
+      "empty"
+    ],
+    "buttons": {
+      "default": "existing tokens",
+      "hover": "hover token",
+      "focus": "visible focus tokens",
+      "active": "pressed token",
+      "disabled": "disabled attribute and reason",
+      "loading": "verb progress label",
+      "error": "local retry or validation feedback",
+      "empty": "not applicable"
+    },
+    "inputs": {
+      "default": "label and value",
+      "hover": "existing border",
+      "focus": "visible focus tokens",
+      "active": "native selection where applicable",
+      "disabled": "read-only summary or disabled",
+      "loading": "retain value and lock",
+      "error": "aria-invalid and described error",
+      "empty": "explicit placeholder, never coerce to zero"
+    },
+    "readOnlySections": {
+      "default": "content",
+      "hover": "links only",
+      "focus": "links and summary",
+      "active": "expand or navigate",
+      "disabled": "unavailable links removed",
+      "loading": "local message",
+      "error": "local retry or unknown state",
+      "empty": "explicit empty notice"
+    }
+  },
+  "prototype": {
+    "kind": "existing-product-flow",
+    "standalonePrototype": false,
+    "flows": [
+      {
+        "id": "new-fixed-plan",
+        "steps": [
+          "experiment detail",
+          "create",
+          "new subscription",
+          "edit settings",
+          "preview",
+          "acknowledge differences if any",
+          "save inactive",
+          "view rule"
+        ]
+      },
+      {
+        "id": "reuse-roll-condition",
+        "steps": [
+          "experiment detail",
+          "create",
+          "existing same-source roll subscription",
+          "condition-only notice",
+          "preview",
+          "acknowledge differences",
+          "save inactive"
+        ]
+      },
+      {
+        "id": "favorite-missing-source",
+        "steps": [
+          "favorite",
+          "create",
+          "trusted source onboarding or configure source",
+          "new subscription",
+          "preview all objects",
+          "save inactive"
+        ]
+      },
+      {
+        "id": "retry-and-trace",
+        "steps": [
+          "submit unknown",
+          "retry exact request",
+          "same success receipt",
+          "view origin",
+          "edit rule",
+          "view drift"
+        ]
+      }
+    ]
+  },
+  "implementationHints": {
+    "apiAuthority": "architecture.md",
+    "previewRequest": "origin initially; origin and draft after edits",
+    "createRequestFields": [
+      "origin",
+      "draft",
+      "preview_revision",
+      "request_id",
+      "acknowledge_differences"
+    ],
+    "captureOriginBeforeDrawerSwitch": true,
+    "reuseSharedDrawerManager": true,
+    "neverStackDialogs": true,
+    "preserveListContext": true,
+    "restoreFocusToVisibleElement": true,
+    "invalidatePreviewOnAnyConfigurationEdit": true,
+    "ignoreStaleAsyncResponses": true,
+    "noPerRowAssociationFetch": true,
+    "noSecretsInUI": true,
+    "dynamicTextAsText": true,
+    "responsive": {
+      "desktop": "right drawer, two-column settings",
+      "tablet": "bounded drawer, up to two columns",
+      "mobile": "full-width drawer, single column, wrapping actions"
+    },
+    "accessibility": {
+      "bodyContrastMinimum": 4.5,
+      "visibleFocus": true,
+      "touchToken": "--lab-touch",
+      "respectReducedMotion": true,
+      "feedbackRole": "status",
+      "fieldLabelsRequired": true
+    },
+    "verification": [
+      "batch72 fixed versus existing roll",
+      "20-period rate sample requirement",
+      "missing source and missing target",
+      "stale preview",
+      "lost response exact retry",
+      "origin deletion and drift",
+      "desktop tablet mobile keyboard and overflow",
+      "always condition edit/save round trip"
+    ]
+  }
+}

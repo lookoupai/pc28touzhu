@@ -1,0 +1,243 @@
+{
+  "feature": "rule-lab-auto-trigger-link",
+  "cwd": "/tmp/pc28-rule-lab-auto-trigger-link",
+  "authorization": "用户已明确授权本轮设计及修改；仅可逆增量代码/加表，禁止生产创建启用规则或改旧实验。",
+  "waves": [
+    {
+      "id": "W1",
+      "title": "后端来源、配置映射与未启用创建",
+      "scope": "T1-T4 persistence, mapping, always, API",
+      "owners": [
+        "backend"
+      ],
+      "dependsOn": [],
+      "writeSet": [
+        "src/pc28touzhu/executor/db_repository.py",
+        "src/pc28touzhu/services/rule_lab_auto_trigger.py",
+        "src/pc28touzhu/services/rule_lab_service.py",
+        "src/pc28touzhu/services/auto_trigger_service.py",
+        "src/pc28touzhu/services/auto_trigger_cycle_service.py",
+        "src/pc28touzhu/api/app.py",
+        "tests/test_rule_lab_auto_trigger.py",
+        "tests/test_rule_lab_auto_trigger_api.py",
+        "tests/test_auto_trigger_always.py"
+      ],
+      "redTests": [
+        [
+          "env",
+          "PYTHONPATH=src",
+          "PYTHONDONTWRITEBYTECODE=1",
+          "python3",
+          "-m",
+          "unittest",
+          "tests.test_rule_lab_auto_trigger",
+          "tests.test_rule_lab_auto_trigger_api",
+          "tests.test_auto_trigger_always"
+        ]
+      ],
+      "greenGates": [
+        [
+          "env",
+          "PYTHONPATH=src",
+          "PYTHONDONTWRITEBYTECODE=1",
+          "python3",
+          "-m",
+          "unittest",
+          "tests.test_rule_lab_auto_trigger",
+          "tests.test_rule_lab_auto_trigger_api",
+          "tests.test_auto_trigger_always"
+        ],
+        [
+          "env",
+          "PYTHONPATH=src",
+          "PYTHONDONTWRITEBYTECODE=1",
+          "python3",
+          "-m",
+          "unittest",
+          "tests.test_rule_lab_domain",
+          "tests.test_rule_lab_api",
+          "tests.test_cycle_api",
+          "tests.test_cycle_runtime",
+          "tests.test_cycle_repository",
+          "tests.test_auto_trigger_service"
+        ]
+      ],
+      "contractRows": [
+        "CM1",
+        "CM2",
+        "CM3",
+        "CM4",
+        "CM5",
+        "CM6",
+        "CM7",
+        "CM8",
+        "CM9",
+        "CM10"
+      ],
+      "stopCondition": "新增行为或相关回归失败、secret泄露、越权、旧数据写入或任何生产创建动作时停止；记录并修复后才允许验收W2。",
+      "status": "pending"
+    },
+    {
+      "id": "W2",
+      "title": "前端创建与双向出处真实闭环",
+      "scope": "T5-T7 UI and real browser integration",
+      "owners": [
+        "frontend"
+      ],
+      "dependsOn": [
+        "W1"
+      ],
+      "parallelPreparationWith": [
+        "W1"
+      ],
+      "writeSet": [
+        "src/pc28touzhu/ui/rule_lab_auto_trigger.js",
+        "src/pc28touzhu/ui/rule_lab.html",
+        "src/pc28touzhu/ui/rule_lab.js",
+        "src/pc28touzhu/ui/rule_lab.css",
+        "src/pc28touzhu/ui/rule_lab_research.js",
+        "src/pc28touzhu/ui/auto_triggers.js",
+        "src/pc28touzhu/ui/auto_triggers.html",
+        "src/pc28touzhu/ui/auto_triggers.css",
+        "tests/test_rule_lab_auto_trigger_ui.cjs",
+        "tests/rule_lab_auto_trigger_ui_server.py",
+        "tests/test_rule_lab_auto_trigger_browser.cjs"
+      ],
+      "redTests": [
+        [
+          "node",
+          "tests/test_rule_lab_auto_trigger_ui.cjs"
+        ],
+        [
+          "node",
+          "tests/test_rule_lab_auto_trigger_browser.cjs"
+        ]
+      ],
+      "greenGates": [
+        [
+          "node",
+          "--check",
+          "src/pc28touzhu/ui/rule_lab_auto_trigger.js"
+        ],
+        [
+          "node",
+          "--check",
+          "src/pc28touzhu/ui/rule_lab.js"
+        ],
+        [
+          "node",
+          "--check",
+          "src/pc28touzhu/ui/rule_lab_research.js"
+        ],
+        [
+          "node",
+          "--check",
+          "src/pc28touzhu/ui/auto_triggers.js"
+        ],
+        [
+          "node",
+          "tests/test_rule_lab_auto_trigger_ui.cjs"
+        ],
+        [
+          "node",
+          "tests/test_rule_lab_auto_trigger_browser.cjs"
+        ],
+        [
+          "node",
+          "tests/test_rule_lab_layout_ui.cjs"
+        ],
+        [
+          "node",
+          "tests/test_rule_lab_research_ui.cjs"
+        ]
+      ],
+      "contractRows": [
+        "CM1",
+        "CM2",
+        "CM3",
+        "CM4",
+        "CM5",
+        "CM6",
+        "CM7",
+        "CM8",
+        "CM10"
+      ],
+      "stopCondition": "W1未绿、仅mock证明、未检查实际DB产物、提交重试重复创建、移动溢出/不可用焦点或JS异常时停止。",
+      "status": "pending"
+    },
+    {
+      "id": "W3",
+      "title": "独立QA、数据保持与发布准备",
+      "scope": "T8-T9 adversarial QA and release readiness",
+      "owners": [
+        "qa",
+        "devops"
+      ],
+      "dependsOn": [
+        "W1",
+        "W2"
+      ],
+      "writeSet": [
+        "tests/test_rule_lab_auto_trigger_qa.py",
+        "tests/test_rule_lab_auto_trigger_migration.py"
+      ],
+      "redTests": [
+        [
+          "env",
+          "PYTHONPATH=src",
+          "PYTHONDONTWRITEBYTECODE=1",
+          "python3",
+          "-m",
+          "unittest",
+          "tests.test_rule_lab_auto_trigger_qa",
+          "tests.test_rule_lab_auto_trigger_migration"
+        ]
+      ],
+      "redPolicy": "只对发现的真实缺陷保存修复前红测，不人为破坏已有正确行为；纯验收继承W1/W2红测证据。",
+      "greenGates": [
+        [
+          "env",
+          "PYTHONPATH=src",
+          "PYTHONDONTWRITEBYTECODE=1",
+          "python3",
+          "-m",
+          "unittest",
+          "tests.test_rule_lab_auto_trigger_qa",
+          "tests.test_rule_lab_auto_trigger_migration"
+        ],
+        [
+          "env",
+          "PYTHONPATH=src",
+          "PYTHONDONTWRITEBYTECODE=1",
+          "python3",
+          "-m",
+          "unittest",
+          "discover",
+          "-s",
+          "tests",
+          "-p",
+          "test_*.py"
+        ],
+        [
+          "git",
+          "diff",
+          "--check"
+        ]
+      ],
+      "contractRows": [
+        "CM1",
+        "CM2",
+        "CM3",
+        "CM4",
+        "CM5",
+        "CM6",
+        "CM7",
+        "CM8",
+        "CM9",
+        "CM10"
+      ],
+      "stopCondition": "任何新增失败、未解释基线失败、缺真实浏览器/迁移保持证据时不发布；发布动作必须由root指派且不得执行实盘创建验收。",
+      "status": "pending"
+    }
+  ]
+}

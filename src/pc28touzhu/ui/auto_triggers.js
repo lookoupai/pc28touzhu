@@ -28,6 +28,7 @@
         ["kill_group", "杀组"],
     ];
     const conditionTypeOptions = [
+        ["always", "无条件"],
         ["hit_rate", "命中率"],
         ["hit_streak", "当前连中"],
         ["miss_streak", "当前连挂"],
@@ -335,6 +336,7 @@
         const type = condition.type || "hit_rate";
         const metric = metricOptions.find(function (item) { return item[0] === condition.metric; });
         const operator = operatorOptions.find(function (item) { return item[0] === condition.operator; });
+        if (type === "always") return (metric ? metric[1] : condition.metric) + " · 无条件";
         const actualCount = condition["actual_" + type];
         const actual = actualCount == null ? "" : ("（当前" + (condition.streak_complete === false ? "至少" : "") + String(actualCount) + "期）");
         if (drawConditionTypes.includes(type)) {
@@ -729,6 +731,7 @@
                         return '<a href="/autobet/subscriptions?subscription_id=' + encodeURIComponent(id) + '">' + escapeHtml(sub ? subscriptionLabel(sub) : "方案 #" + id) + '</a>';
                     }).join(" · ")) + '</p>' +
                     (hasSchedule ? '<p class="meta-line">' + escapeHtml(scheduleText) + '</p>' : '') +
+                    (rule.lab_origin ? '<p class="meta-line rule-origin-label">来自实验 · ' + escapeHtml(rule.lab_origin.source_name || rule.lab_origin.experiment_name) + '</p>' : '') +
                     (!isSchedule ? '<p class="meta-line">' + escapeHtml("开始条件：" + conditions) + '</p>' : '') +
                     (blockedSubscriptions.length ? '<p class="meta-line">未就绪：' + escapeHtml(blockedSubscriptions.join("；")) + '</p>' : '') +
                     (hasSchedule && rule.schedule_status ? '<p class="meta-line">' + escapeHtml(isCombined ? "当前" : (rule.stat_date || "当前统计日")) + ' 定时状态：' + escapeHtml(rule.schedule_status) + '</p>' : '') +
@@ -825,7 +828,7 @@
                 '<label class="field"><span>玩法</span><select class="text-input condition-metric">' + options(metricOptions, item.metric) + '</select></label>' +
                 '<label class="field condition-draw-value-field"><span class="condition-value-label">' + (drawConditionTypes.includes(conditionType) ? '开奖结果' : '预测方向') + '</span><select class="text-input condition-draw-value">' + options(conditionValueOptions(conditionType, item.metric), drawConditionTypes.includes(conditionType) ? item.bet_value : (item.prediction_value || "")) + '</select></label>' +
                 '<label class="field condition-window-field"><span>统计期数</span><select class="text-input condition-window">' + options(hitRateWindowOptions, windowSize) + '</select></label>' +
-                '<label class="field"><span>比较</span><select class="text-input condition-operator">' + options(operatorOptions, item.operator) + '</select></label>' +
+                '<label class="field condition-operator-field"><span>比较</span><select class="text-input condition-operator">' + options(operatorOptions, item.operator) + '</select></label>' +
                 '<label class="field condition-threshold-field"><span class="condition-threshold-label">' + escapeHtml(thresholdLabel) + '</span><input class="text-input condition-threshold" type="number" min="0" max="100" step="0.01" value="' + escapeHtml(item.threshold) + '"></label>' +
                 '<label class="field condition-sample-field"><span>样本下限</span><input class="text-input condition-sample" type="number" min="1" step="1" value="' + escapeHtml(item.min_sample_count || 100) + '"></label>' +
                 '<div class="condition-actions">' +
@@ -1046,6 +1049,7 @@
         const isPredictionStreak = predictionStreakTypes.includes(type);
         const isDrawStreak = drawConditionTypes.includes(type);
         const isStreak = isPredictionStreak || isDrawStreak;
+        const isAlways = type === "always";
         const threshold = row.querySelector(".condition-threshold");
         const operator = row.querySelector(".condition-operator");
         const windowInput = row.querySelector(".condition-window");
@@ -1054,8 +1058,11 @@
         threshold.min = isDrawStreak ? "1" : "0";
         threshold.max = isPredictionStreak ? "" : "100";
         threshold.step = isStreak ? "1" : "0.01";
-        row.querySelector(".condition-window-field").hidden = isStreak;
-        row.querySelector(".condition-sample-field").hidden = isStreak;
+        row.querySelector(".condition-window-field").hidden = isStreak || isAlways;
+        row.querySelector(".condition-operator-field").hidden = isAlways;
+        row.querySelector(".condition-threshold-field").hidden = isAlways;
+        threshold.disabled = isAlways; operator.disabled = isAlways;
+        row.querySelector(".condition-sample-field").hidden = isStreak || isAlways;
         row.querySelector(".condition-draw-value-field").hidden = !isStreak;
         row.querySelector(".condition-value-label").textContent = isDrawStreak ? "开奖结果" : "预测方向";
         const drawValue = row.querySelector(".condition-draw-value");
@@ -1110,6 +1117,56 @@
                 end: row.querySelector(".schedule-window-end").value || "24:00",
             };
         });
+    }
+
+    let labOriginRevision = 0;
+    function originNode(tag, text) { const node = document.createElement(tag); if (text !== undefined) node.textContent = text; return node; }
+    function originMoney(value) { return value === null || value === undefined ? '未记录' : Number(value).toFixed(2) + ' 元'; }
+    function originRisk(risk) { if (!risk?.enabled) return '关闭'; return [risk.profit_target ? '止盈 ' + originMoney(risk.profit_target) : '', risk.loss_limit ? '止损 ' + originMoney(risk.loss_limit) : '', risk.hit_rate_gate?.enabled ? '命中率低于 ' + risk.hit_rate_gate.threshold + '%（至少 ' + risk.hit_rate_gate.min_settled_count + ' 笔）' : ''].filter(Boolean).join('；') || '已启用'; }
+    function originStaking(p={}) {
+        if (p.mode === 'win_streak_roll') return '过关 · ' + (p.structure === 'single_play' ? ((metricOptions.find(x=>x[0]===p.play_type)||[])[1] || p.play_type) + '单玩法' : '主注单双、辅注组合 · 结构 ' + (p.structure || '跟随信号')) + ' · 起始 ' + originMoney(p.base_amount) + ' · ' + p.target_streak + ' 关 · ' + (p.roll_mode === 'all_in' ? '本轮余额全押' : '链条滚动');
+        if (p.mode === 'martingale') return '倍投 · 起注 ' + originMoney(p.base_stake) + ' · ' + p.multiplier + ' 倍 · ' + p.max_steps + ' 层';
+        return (p.mode === 'follow_source' ? '跟随来源金额' : '均注 · 每注 ' + originMoney(p.fixed_amount));
+    }
+    function originValue(value, field='') {
+        if (value === null || value === undefined) return '无／不可用';
+        if (field.endsWith('conditions') && Array.isArray(value)) return value.map(conditionText).join('；');
+        if (field.endsWith('staking_policy')) return originStaking(value);
+        if (field.endsWith('risk_control')) return originRisk(value);
+        if (field.endsWith('settlement_policy') && typeof value === 'object') return ((settlementRuleOptions.find(x=>x[0]===value.settlement_rule_id)||[])[1] || '跟随来源结算') + (Object.keys(value.odds_overrides||{}).length ? ' · 自定义赔率 '+originValue(value.odds_overrides) : ' · 使用目录赔率');
+        if (typeof value === 'boolean') return value ? '开启' : '关闭';
+        if (Array.isArray(value)) return value.map(v=>originValue(v,field)).join('；') || '无';
+        if (typeof value !== 'object') {
+            const words={fixed:'固定金额',martingale:'倍投',win_streak_roll:'过关',follow_source:'跟随来源金额',follow:'跟随预测',filter:'筛选方向',selected:'指定方向',all:'全部方向',single_play:'单玩法',chain:'链条滚动',all_in:'本轮余额全押',wait_condition:'等待条件',new_cycle:'直接续开',close_day:'当天停止',hold:'保持',reset:'复位',stop_round:'结束本轮',carry:'延续当前轮',restart:'跨日重新开轮',equity_percent:'按当前余额比例',subscription_fixed:'方案固定赔率',follow_signal:'跟随来源',inherit:'继承方案',inherit_subscription:'继承方案',inherit_rule:'继承规则',override:'独立设置',disabled:'关闭',keep:'保留方案筛选',matched_metric:'匹配条件玩法',fixed_metric:'固定玩法',rule:'本规则控制',legacy:'原有模式',round:'按轮',condition:'条件触发',condition_schedule:'条件与时段',schedule:'定时',active:'启用',inactive:'未启用',archived:'归档',always:'无条件',gte:'大于或等于',lte:'小于或等于',gt:'大于',lt:'小于',hit_rate:'命中率',hit_streak:'预测连中',miss_streak:'预测连错',draw_streak:'连续开出',draw_absence:'连续不出'};
+            return words[value] || (metricOptions.find(x=>x[0]===value)||[])[1] || (settlementRuleOptions.find(x=>x[0]===value)||[])[1] || String(value);
+        }
+        const names={initial_capital:'初始本金（元）',max_stake:'单注上限（元）',cycle_funding:'每轮资金拨入',percent:'余额比例（%）',day_transition:'跨日方式',entry:'开轮设置',selection:'方向设置',allow_pre_window_signal:'允许时段前信号',signal_max_age_seconds:'信号最长有效秒数',receive_delay_seconds:'接收延迟秒数',refund_action:'退本后',cap_action:'末层亏损后',stop_policy:'结束动作',reset_scope:'重置范围',main_share:'主注占比',aux_share:'辅注占比',max_cycles_per_day:'每日最多轮数',close_scope:'停止范围',type:'条件类型',metric:'玩法',operator:'比较方式',threshold:'阈值',window_size:'窗口期数',min_sample_count:'样本下限',bet_value:'方向',prediction_value:'预测方向',mode:'模式',max_starts_per_day:'每日次数',max_starts_per_window:'每时段次数',on_target:'达标后',on_bust:'耗尽后',enabled:'启用',profit_target:'止盈',loss_limit:'止损',hit_rate_gate:'命中率熔断',settlement_rule_id:'结算规则',rule_source:'规则来源',odds_overrides:'赔率',fixed_amount:'每注金额',base_stake:'起注',base_amount:'每轮起始',multiplier:'倍数',max_steps:'层数',target_streak:'关数',roll_mode:'滚动方式',structure:'结构',play_type:'过关玩法',selection_mode:'方向选择',fixed_value:'固定方向',selected_keys:'选择方向',delivery_target_ids:'投递目标',dispatch:'投递设置',subscription_risk_mode:'单轮风控来源',subscription_risk_control:'单轮风控',route_risk_mode:'路由日风控来源',route_risk_control:'路由日风控',staking_mode:'金额来源',staking_policy:'资金策略',settlement_mode:'赔率来源',settlement_policy:'结算设置',play_filter_mode:'玩法来源',play_filter:'玩法筛选',delivery_target_id:'投递目标',name:'名称',status:'状态',schedule:'时段',timezone:'时区',start:'开始',end:'结束',weekdays:'星期',windows:'时段',cooldown_issues:'冷却期数'};
+        return Object.entries(value).filter(([k])=>!['id','sort_order','risk_mode','risk_control','template_id','template_mode','fallback_profit_ratio','window','version'].includes(k)).map(([k,v])=>(names[k] || (metricOptions.find(x=>x[0]===k)||[])[1] || k) + '：' + originValue(v,k)).join('；') || '无';
+    }
+    function originSettlement(snapshot, metric, fallback) {
+        if (!snapshot) return fallback?.rule_source === 'follow_signal' ? '跟随来源结算，赔率可变化' : originValue(fallback, 'settlement_policy');
+        const odds=snapshot.resolved_odds||snapshot.implemented_odds||{},spec=snapshot.rule?.metric_settlement?.[metric]||{},refunds=[];
+        if(spec.on_hit_refund_sum_values?.length)refunds.push('和值 '+spec.on_hit_refund_sum_values.join('/'));
+        for(const [key,label] of [['on_hit_refund_pair','对子'],['on_hit_refund_straight','顺子'],['on_hit_refund_baozi','豹子']])if(spec[key])refunds.push(label);
+        return (snapshot.rule?.name||snapshot.settlement_rule_id||'冻结结算')+' · '+originValue(odds[metric]??odds)+'；'+(refunds.length?'命中退款：'+refunds.join('、'):'无额外命中退款');
+    }
+    function originSummary(rows) { const dl=originNode('dl'); rows.forEach(([label,value])=>dl.append(originNode('dt',label),originNode('dd',value))); return dl; }
+    async function renderLabOrigin(rule) {
+        const target=$('ruleLabOrigin'),revision=++labOriginRevision;if(!target)return;
+        target.replaceChildren();target.hidden=!rule.id||!rule.lab_origin;if(target.hidden)return;
+        target.append(originNode('h3','来源实验'),originNode('p','正在读取实验出处…'));
+        try {
+            const result=await request('/api/platform/auto-trigger-rules/'+rule.id+'/lab-origin');
+            if(revision!==labOriginRevision||String(rule.id)!==state.editingRuleId)return;
+            const item=result.origin;if(!item){target.hidden=true;return;}
+            target.replaceChildren(originNode('h3','来源实验'),originNode('p',item.source_name+' · '+item.experiment_name),originNode('p','创建于 '+item.created_at+' · '+(item.adoption_mode==='condition_only'?'仅采用实验条件':'由实验配置创建')));
+            target.append(originNode('p',(item.condition_changed?'条件已调整':'条件与创建时一致')+'；'+(item.execution_changed?'执行配置已调整或无法核对':'执行配置与创建时一致')));
+            if(item.source_available===true&&/^\/(?!\/)/.test(item.experiment_url||'')){const a=originNode('a','查看来源实验');a.href=item.experiment_url;target.append(a);}else target.append(originNode('p',item.source_available===false?'原实验已不可用，保留创建时快照。':'暂时无法核对原实验，创建时快照仍可查看。'));
+            const snapshot=item.snapshot||{},source=snapshot.source||{},experiment=snapshot.experiment||{},sub=snapshot.subscription||{},savedRule=snapshot.rule||{},odds=experiment.settlement_snapshot?.resolved_odds||experiment.settlement_snapshot?.implemented_odds||source.settlement_odds||{};
+            const frozen=originNode('details');frozen.append(originNode('summary','查看创建时配置'),originSummary([['预测来源',source.predictor_name||'未记录'],['实验条件',conditionText(source.condition||item.original_condition||{})],['实验赔率',(source.settlement_rule_name||'')+' · '+originValue(odds[source.metric]??odds)],['实验注额',originMoney(source.stake_amount)],['实验单轮风控',originRisk(source.risk_policy?.round)],['实验日风控',originRisk(source.risk_policy?.day)],['实验资金设置',source.staking_policy?.mode?originValue(source.staking_policy):'固定金额，无有限本金约束'],['采用跟单方案',snapshot.subscription_name||item.subscription_name],['采用资金策略',originStaking(sub.staking_policy)],['采用结算设置',originSettlement(snapshot.creation_settlement_snapshot,source.metric,sub.settlement_policy)],['采用单轮风控',originRisk(sub.risk_control)],['采用日风控',originRisk(savedRule.daily_risk_control)],['冷却与启动次数',(savedRule.cooldown_issues??0)+' 期；每日最多 '+(savedRule.cycle_policy?.max_starts_per_day??'未记录')+' 次']]));
+            if(snapshot.differences?.length){const list=originNode('ul');snapshot.differences.forEach(d=>list.append(originNode('li',d.message)));frozen.append(originNode('h4','创建时已确认的差异'),list);}target.append(frozen);
+            if(item.differences?.length){const changed=originNode('details');changed.append(originNode('summary','查看配置变化'));const names={conditions:'入场条件',guard_groups:'附加条件',trigger_mode:'触发方式',schedule:'触发时段',action:'启动动作',daily_risk_control:'规则日风控',cooldown_issues:'冷却期数',cycle_policy:'轮次设置',routes:'投递路由',staking_policy:'资金策略',settlement_policy:'结算赔率',risk_control:'单轮风控',play_filter:'玩法筛选',source_id:'预测来源',subscription:'跟单方案',scope_mode:'作用范围',subscription_ids:'关联方案',dispatch:'投递目标'};item.differences.forEach(d=>{const key=String(d.field||'').split('.').pop();changed.append(originNode('h4',names[key]||'执行配置'),originNode('p','创建时：'+originValue(d.before,d.field)),originNode('p','当前：'+originValue(d.after,d.field)));});target.append(changed);}
+        } catch(error) { if(revision===labOriginRevision){target.replaceChildren(originNode('h3','来源实验'),originNode('p','出处暂时读取失败：'+error.message));const retry=originNode('button','重试读取');retry.type='button';retry.className='button secondary';retry.addEventListener('click',()=>renderLabOrigin(rule));target.append(retry);} }
     }
 
     function resetForm(rule) {
@@ -1167,6 +1224,7 @@
         updateCyclePolicyVisibility();
         renderRuleList();
         renderLaunchPreview(item);
+        renderLabOrigin(item);
         setStatus("", false);
         if (window.PlatformNavigation) {
             window.PlatformNavigation.markClean(form);
@@ -1273,6 +1331,7 @@
     function collectConditions(container) {
         return Array.from(container.querySelectorAll(":scope > .condition-row")).map(function (row) {
             const type = row.querySelector(".condition-type").value || "hit_rate";
+            if (type === "always") return {type: "always", metric: row.querySelector(".condition-metric").value};
             const windowSize = Number(row.querySelector(".condition-window").value || 100);
             return {
                 type: type,

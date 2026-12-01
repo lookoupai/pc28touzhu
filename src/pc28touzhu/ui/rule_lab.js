@@ -391,7 +391,7 @@
             body.append(row);
         }
     }
-    function drawerElements() {return ['labExperimentDetail','labObservationPanel','labGenerator','labSystemPanel','labManagementPanel','labContinuationPanel','labSelfServicePanel','labResearchPanel','labStakingPanel'].map($);}
+    function drawerElements() {return ['labExperimentDetail','labObservationPanel','labGenerator','labSystemPanel','labManagementPanel','labContinuationPanel','labSelfServicePanel','labResearchPanel','labStakingPanel','labAutoTriggerPanel'].map($);}
     function drawerFocusable(node) {
         return [...node.querySelectorAll('button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled]),summary,[href],[tabindex="0"]')].filter(item=>{
             if(item.closest('[hidden]'))return false;
@@ -699,7 +699,7 @@
         dismissDrawer("labExperimentDetail",restoreFocus);state.detailRevision++; state.detailId = null;state.detailContext=null; $("labExperimentDetail").hidden = true;
         state.monthly=null;state.reportExperiment=null;state.detailResult=null;state.amountView=null;$("labAmountProjection").hidden=true;$("labAmountEstimateResults").hidden=true;$("labMonthly").hidden=true;$("labMonthlyExport").disabled=true;
         document.querySelectorAll("#labResultsBody button[aria-expanded],#labStudyRows button[aria-expanded]").forEach(button => button.setAttribute("aria-expanded", "false"));
-        state.detailTrigger = null;
+        state.detailTrigger = null;document.dispatchEvent(new CustomEvent('rulelab:detail-close'));
     }
     function renderResults() {
         const batch = state.batch;
@@ -915,6 +915,7 @@
             const exp=result.experiment,packName=batch.template_snapshot?.name||(state.options?.template_packs||[]).find(pack=>pack.id===batch.template_pack)?.name||'已冻结条件';
             $("labDetailMeta").textContent=packName+' · '+(window.RuleLabStaking?.describe(batch.staking_policy)||'固定金额')+' · 北京时间 · '+riskSummary(batch.risk_policy)+' · 本实验冻结赔率：'+frozenOddsText(exp)+(exp.legacy_odds?'。旧赔率成绩保留，未按当前赔率重算。':'');
             state.reportExperiment=exp;state.monthly=result.monthly||null;state.detailResult=result;
+            document.dispatchEvent(new CustomEvent('rulelab:detail'));
             $("labDisplayStake").value=String(state.monthly?.capital.stake_amount||batch.stake_amount||1);$("labAmountProjection").hidden=Boolean(batch.staking_policy);
             window.RuleLabStaking?.renderFunds($("labFundingResult"),exp.staking);
             renderAmountEstimate();updateControls();$("labResultRetention").textContent='长期保留累计成绩与日/月结果，当前待结算 '+number(result.pending_count,0)+' 笔。';
@@ -1583,6 +1584,18 @@
     window.RuleLabUI={request,refresh,openDrawer,dismissDrawer,closeActiveDrawer,denyAccess,feedback,createRiskEditor,fillRisk,riskValue,riskError,riskSummary,renderRiskPresets,createOddsEditor,
         getContext:()=>({options:state.options,batch:state.batch,selectedId:state.selectedId,selectedCondition:state.detailContext?.item?.condition,detailBatch:state.detailContext?.batch,detailExperiment:state.detailResult?.experiment,accessDenied:state.accessDenied,loading:state.loading,mutating:state.mutating}),
         setBusy:value=>{state.mutating=Boolean(value);updateControls();},register:handlers=>{const {drawerId,close,reset,...actions}=handlers;if(drawerId)drawerExtensions.set(drawerId,{close,reset});Object.assign(extensions,actions);},selectBatch,openStudy};
-    initializeLayout();initializeObservation();updatePreview(); updateControls(); refresh(true);
+    async function openInitialExperiment() {
+        const query=new URLSearchParams(location.search),batch=query.get('batch_id'),experiment=query.get('experiment_id');
+        if(batch===null&&experiment===null)return;
+        if(!/^[1-9][0-9]*$/.test(batch||'')||!/^[1-9][0-9]*$/.test(experiment||'')||!Number.isSafeInteger(Number(batch))||!Number.isSafeInteger(Number(experiment))){feedback('statusMessage','实验链接无效，请从批次列表选择。',true);return;}
+        if(state.accessDenied)return;
+        try{
+            await selectBatch(Number(batch));
+            const item=state.batch?.id===Number(batch)&&state.experiments.find(x=>x.id===Number(experiment));
+            if(!item){feedback('statusMessage','原实验已不可用或不属于当前账号。',true);return;}
+            await openDetail(item,$('labBatchSelect'));
+        }catch(error){feedback('statusMessage',error.message,true);}
+    }
+    initializeLayout();initializeObservation();updatePreview(); updateControls(); refresh(true).then(openInitialExperiment);
     document.dispatchEvent(new CustomEvent('rulelab:ready'));
 }());

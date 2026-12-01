@@ -47,6 +47,18 @@ class RuleLabService:
         from pc28touzhu.services.rule_lab_staking import preview_staking_study
         return preview_staking_study(self,user_id,payload,now=_now(now))
 
+    def preview_auto_trigger(self,user_id,payload):
+        from pc28touzhu.services.rule_lab_auto_trigger import preview
+        return preview(self,user_id,payload)
+
+    def create_auto_trigger(self,user_id,payload):
+        from pc28touzhu.services.rule_lab_auto_trigger import create
+        return create(self,user_id,payload)
+
+    def auto_trigger_links(self,user_id,payload):
+        from pc28touzhu.services.rule_lab_auto_trigger import links
+        return links(self,user_id,payload)
+
     def preview_staking(self,user_id,payload,*,now=None):
         from pc28touzhu.services.rule_lab_staking import preview_staking
         return preview_staking(self,user_id,payload,now=_now(now))

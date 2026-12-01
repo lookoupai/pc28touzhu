@@ -329,6 +329,7 @@ class PlatformApiApplication:
             "/assets/rule_lab_staking.js": ("rule_lab_staking.js", "application/javascript"),
             "/assets/rule_lab_self_service.js": ("rule_lab_self_service.js", "application/javascript"),
             "/assets/rule_lab_research.js": ("rule_lab_research.js", "application/javascript"),
+            "/assets/rule_lab_auto_trigger.js": ("rule_lab_auto_trigger.js", "application/javascript"),
         }
         if path in shared_assets:
             if method != "GET":
@@ -908,6 +909,21 @@ class PlatformApiApplication:
             return _json_response(start_response, 200, payload)
 
         auto_trigger_rule_prefix = "/api/platform/auto-trigger-rules/"
+        lab_origin_match = re.fullmatch(r'/api/platform/auto-trigger-rules/([1-9][0-9]{0,17})/lab-origin', path)
+        if lab_origin_match:
+            headers = [("Cache-Control", "no-store")]
+            if method != 'GET':
+                return _json_response(start_response,405,{'error':'请求方法不支持','code':'method_not_allowed'},headers)
+            if environ.get('QUERY_STRING'):
+                return _json_response(start_response,400,{'error':'此接口不接受查询参数','code':'invalid_input'},headers)
+            from pc28touzhu.services.rule_lab_auto_trigger import rule_origin
+            from pc28touzhu.services.rule_lab_store import RuleLabError
+            try:
+                payload=rule_origin(self.repository,int(current_user['id']),int(lab_origin_match.group(1)),
+                    store=self.rule_lab_service.store if self.rule_lab_service is not None else None)
+            except RuleLabError as exc:
+                return _json_response(start_response,exc.status,{'error':exc.message,'code':exc.code},headers)
+            return _json_response(start_response,200,payload,headers)
         if path.startswith(auto_trigger_rule_prefix) and path.endswith('/cycle-recoveries'):
             if method != 'GET':
                 return _json_response(start_response,405,{'error':'method not allowed'})
@@ -1466,6 +1482,7 @@ class PlatformApiApplication:
             if suffix in ("", "/options"):
                 expected = "GET"
             elif suffix=='/research/options':expected='GET'
+            elif suffix in ('/auto-trigger-preview','/auto-trigger-create','/auto-trigger-links'):expected='POST'
             elif suffix in ('/research/rankings','/research/data-quality','/management/bulk-preview','/management/bulk'):expected='POST'
             elif suffix=='/favorites':expected=method if method in ('GET','POST') else 'GET'
             elif favorite_match:expected='POST'
@@ -1496,6 +1513,7 @@ class PlatformApiApplication:
                 except (TypeError, ValueError):
                     raise RuleLabError("invalid_input", "请求长度无效")
                 limit=131072 if suffix.startswith(("/templates","/research","/favorites","/management/bulk")) or suffix in ("/batches/preview","/batches/bulk","/studies/preview","/studies","/staking-studies/preview","/staking-studies") else 16384
+                if suffix in ('/auto-trigger-preview','/auto-trigger-create','/auto-trigger-links'):limit=65536
                 if not 0 <= length <= limit:
                     raise RuleLabError("invalid_input", "实验配置请求超过允许大小")
             if self.rule_lab_service is None:
@@ -1506,6 +1524,11 @@ class PlatformApiApplication:
                 payload = service.overview(user_id)
             elif suffix == "/options":
                 payload = service.options(user_id)
+            elif suffix == '/auto-trigger-preview':payload=service.preview_auto_trigger(user_id,_read_json_body(environ))
+            elif suffix == '/auto-trigger-links':payload=service.auto_trigger_links(user_id,_read_json_body(environ))
+            elif suffix == '/auto-trigger-create':
+                payload=service.create_auto_trigger(user_id,_read_json_body(environ))
+                return _json_response(start_response,201 if payload['created'] else 200,payload,headers)
             elif suffix=='/management/bulk-preview':payload=service.preview_bulk_management(user_id,_read_json_body(environ))
             elif suffix=='/management/bulk':
                 payload=service.execute_bulk_management(user_id,_read_json_body(environ))

@@ -1087,8 +1087,67 @@ class DatabaseRepository:
             self._ensure_user_telegram_indexes(conn)
             ensure_profit_reporting(conn)
             self._ensure_auto_trigger_cycle_tables(conn)
+            self._ensure_auto_trigger_lab_origins(conn)
             self._migrate_legacy_cycle_states(conn)
             conn.commit()
+
+    @staticmethod
+    def _ensure_auto_trigger_lab_origins(conn) -> None:
+        # Independent provenance/receipt: deleting a rule or lab never destroys it.
+        conn.execute('''CREATE TABLE IF NOT EXISTS auto_trigger_lab_origins (
+            rule_id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL,
+            request_id TEXT NOT NULL, request_hash TEXT NOT NULL,
+            source_batch_id INTEGER NOT NULL, source_experiment_id INTEGER NOT NULL,
+            source_favorite_id INTEGER, snapshot_json TEXT NOT NULL,
+            receipt_json TEXT NOT NULL, created_at TEXT NOT NULL,
+            UNIQUE(user_id,request_id))''')
+        for field in ('source_batch_id', 'source_experiment_id', 'source_favorite_id'):
+            conn.execute('CREATE INDEX IF NOT EXISTS auto_trigger_lab_' + field +
+                         ' ON auto_trigger_lab_origins(user_id,' + field + ',rule_id)')
+
+    def get_auto_trigger_lab_receipt(self, user_id: int, request_id: str):
+        return self._fetch_one('SELECT * FROM auto_trigger_lab_origins WHERE user_id=? AND request_id=?',
+                               (user_id, request_id))
+
+    def get_auto_trigger_lab_origin(self, user_id: int, rule_id: int):
+        return self._fetch_one('SELECT * FROM auto_trigger_lab_origins WHERE user_id=? AND rule_id=?',
+                               (user_id,rule_id))
+
+    def get_auto_trigger_lab_origins_for_rules(self, user_id: int, rule_ids):
+        rows=[]
+        for offset in range(0,len(rule_ids),400):
+            ids=rule_ids[offset:offset+400]
+            rows.extend(self._fetch_all('SELECT * FROM auto_trigger_lab_origins WHERE user_id=? AND rule_id IN ('+
+                         ','.join('?' for _ in ids)+')',tuple([user_id]+ids)))
+        return rows
+
+    def save_auto_trigger_lab_origin(self, *, rule_id, user_id, request_id, request_hash,
+                                    source_batch_id, source_experiment_id, source_favorite_id,
+                                    snapshot, receipt, created_at):
+        with self._connect() as conn:
+            conn.execute('''INSERT INTO auto_trigger_lab_origins
+                (rule_id,user_id,request_id,request_hash,source_batch_id,source_experiment_id,
+                 source_favorite_id,snapshot_json,receipt_json,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)''',
+                (rule_id,user_id,request_id,request_hash,source_batch_id,source_experiment_id,
+                 source_favorite_id,_safe_json_dumps(snapshot),_safe_json_dumps(receipt),created_at))
+
+    def list_auto_trigger_lab_origins(self, user_id: int, *, experiment_id=None, favorite_id=None,
+                                     before_rule_id=None, limit=None):
+        query = 'SELECT * FROM auto_trigger_lab_origins WHERE user_id=?'
+        params = [user_id]
+        for field, value in (('source_experiment_id',experiment_id),('source_favorite_id',favorite_id)):
+            if value is not None:
+                query += ' AND ' + field + '=?'; params.append(value)
+        if before_rule_id is not None:
+            query += ' AND rule_id<?'; params.append(before_rule_id)
+        query += ' ORDER BY rule_id DESC'
+        if limit is not None:
+            query += ' LIMIT ?'; params.append(limit)
+        return self._fetch_all(query,tuple(params))
+
+    def list_rule_lab_available_sources(self, user_id: int):
+        rows = self._fetch_all("SELECT * FROM signal_sources WHERE owner_user_id=? OR visibility='public' ORDER BY id", (user_id,))
+        return [self._serialize_source_row(row) for row in rows]
 
     def _ensure_subscription_cycle_state_columns(self, conn: sqlite3.Connection) -> None:
         """过关玩法周期状态：补上收工开关需要的列（老库用 ALTER 添加）。"""

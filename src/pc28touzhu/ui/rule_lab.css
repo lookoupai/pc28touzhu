@@ -346,3 +346,21 @@ body.lab-drawer-open { overflow: hidden; }
 #labExperimentDetail > .lab-drawer-heading { flex-wrap: wrap; gap: var(--lab-sm); }
 #labExperimentDetail > .lab-drawer-heading > div { flex: 1 1 100%; }
 #labStakingPreviewResult { margin-block: var(--lab-lg); overflow-wrap: anywhere; }
+
+/* Experiment-to-rule adoption shares the existing drawer and form tokens. */
+.lab-auto-summary { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 3fr); gap: var(--lab-sm) var(--lab-lg); margin: var(--lab-lg) 0; }
+.lab-auto-summary dt { color: var(--muted); }
+.lab-auto-summary dd { margin: 0; overflow-wrap: anywhere; }
+.lab-auto-check { display: flex; align-items: flex-start; gap: var(--lab-sm); min-height: var(--lab-touch); padding: var(--lab-sm) 0; cursor: pointer; }
+.lab-auto-check input { flex: 0 0 auto; width: var(--lab-lg); height: var(--lab-lg); min-height: 0; margin-top: var(--lab-xs); accent-color: var(--primary); }
+.lab-auto-risk { margin: var(--lab-lg) 0; }
+.lab-auto-risk > summary { min-height: var(--lab-touch); cursor: pointer; font-weight: var(--lab-semibold); }
+.lab-auto-risk > .lab-form-grid { margin-top: var(--lab-lg); }
+.lab-auto-link + .lab-auto-link { border-top: thin solid var(--line); margin-top: var(--lab-md); padding-top: var(--lab-md); }
+#labAutoTriggerBody > .lab-actions, #labAutoTriggerForm > .lab-actions { margin-top: var(--lab-lg); }
+#labAutoTriggerBody h3, #labAutoTriggerPreviewResult li, #labAutoTriggerLinks .lab-button { overflow-wrap: anywhere; white-space: normal; }
+#labAutoTriggerBody .lab-field { margin-bottom: var(--lab-md); }
+@media (max-width: 620px) { .lab-auto-summary { grid-template-columns: 1fr; gap: var(--lab-xs); } .lab-auto-summary dd { margin-bottom: var(--lab-sm); } #labAutoTriggerBody .lab-actions .lab-button { width: 100%; white-space: normal; } }
+
+.lab-page.lab-self-service .lab-auto-check input[type=radio], .lab-page.lab-self-service .lab-auto-check input[type=checkbox] { flex: 0 0 var(--lab-lg); width: var(--lab-lg); min-width: var(--lab-lg); height: var(--lab-lg); min-height: var(--lab-lg); padding: 0; margin: var(--lab-xs) 0 0; }
+.lab-auto-check span { min-width: 0; overflow-wrap: anywhere; }
