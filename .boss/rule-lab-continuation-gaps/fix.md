@@ -25,3 +25,5 @@
 05:25 UTC只读核对：3个来源的704期覆盖全部补齐，3条原有追加请求自动建段88/89/90，目标共同截止3512951（11月30日）。三个组均已至少一个子方案完成本段，其余按原队列计算；此时尚未声称全部子方案完成。
 
 60批次、2158实验定义及全部每日续算设置保持；三个组截至11月27日的2538条日账与备份逐行相同。worker active、NRestarts=0，三个series均running且无错误。实际收据为上述备份目录的`deployment.json`与`online-verification.json`。
+
+05:30 UTC最终核对：组4的8/8、组5的7/7、组6的8/8子方案全部完成追加，三个组共同截止为3512951，`calculated_through_date`与`completed_through_date`均为2026-11-30，`comparable=true`。series回到idle、错误为空、每日00:10仍开启；2538条原日账和全部配置再次核对保持。最终在线收据已更新为`append_completion=completed`，初始恢复证据另保留`recovery-started.json`。
