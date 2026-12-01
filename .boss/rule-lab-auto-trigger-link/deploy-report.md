@@ -1,75 +1,78 @@
-# 发布准备：实验创建自动触发规则
+# 发布记录：实验创建自动触发规则
 
 ## 摘要
 
-- **状态：prepared，尚未部署。** 本阶段只读检查生产服务与数据库，编写外置发布/验收脚本，并在临时数据库验证脚本；没有停止服务、迁移生产库或创建规则。
-- 沿用现有 systemd/Python WSGI，平台监听 `35100`；本机 `/api/health` 实测200。功能上线地址沿用 `https://tg.dca.de5.net/rule-lab` 和 `/auto-triggers`。
-- 最小发布范围为平台API与自动触发worker；实验worker、来源同步、结算及执行器保持运行。最终发布前仍需核对实际代码差异、QA和root验收。
-- 生产主库约2.16GB，DELETE journal；实验库约58MB，WAL/schema10。采用分块在线SQLite一致备份，副本先执行两次最小加表迁移；不对实验库迁移或重算。
-- 外置脚本位于 `/tmp/pc28-rule-link-release/`，发布和回退都需要root显式传入 `--execute`；当前尚未执行这两个入口。
+- **已部署并完成线上只读验收。** 功能提交 `a04b9a27c939fa521357a1019f6af929513b6300`，2026-12-01 04:14:55～04:15:01 UTC完成正式代码切换、最小迁移及API核对；之后真实桌面/手机浏览器预览通过。
+- 访问地址沿用 `https://tg.dca.de5.net/rule-lab` 和 `https://tg.dca.de5.net/auto-triggers`。平台及自动触发worker均active，健康接口200；没有创建、启用或发送任何生产投注规则用于验收。
+- 原60批次、2158实验版本、37续算系列及21来源、20跟单、13规则的配置指纹保持；实验库仍schema10，实验worker、来源同步和结算服务PID保持。
+- 主库一致备份采用受控DELETE-journal只读快照，SHARED锁实际5.247秒；实验库使用在线SQLite备份。副本迁移两次通过，旧定义、结果及游标保持。
+- 发布前两次脚本环境错误均在生产迁移和代码切换前恢复旧服务；修复外置脚本后成功。三次API短停伴随执行器连接拒绝与systemd自动重启，最终已恢复，无持续错误；未对执行器执行手动控制。
 
-## 已观测环境
+## 发布收据与备份
 
-2026-12-01 03:32 UTC只读快照：生产main为 `f7073c5dd2a640a6d04f28370528d79cc6a399fd`，git工作树干净；磁盘可用约92GiB。解释器入口为项目 `.venv/bin/python`（底层Python3.12），服务运行用户 `www`，工作目录 `/www/wwwroot/pc28touzhu`。
+正式证据目录：`/var/backups/pc28touzhu/releases/rule-lab-auto-trigger-link-20261201-snapshot/`。
 
-| 服务 | 实际入口 | 本次处理 |
-| --- | --- | --- |
-| platform | `deploy/systemd/pc28-python.sh -m pc28touzhu.main` | 最终发布重载API及静态页面 |
-| auto-trigger | `deploy/systemd/pc28-python.sh platform_auto_trigger.py` | 最终发布重载always及新规则条件支持 |
-| source-sync | `platform_source_sync.py` | 不重启；没有本次条件评估模块依赖 |
-| rule-lab | `-B -u -m pc28touzhu.rule_lab_worker` | 不重启；回测执行及数据结构不变 |
-| settlement / executor | 既有服务入口 | 不重启；运行中的任务继续处理 |
+| 文件 | 实际结果 |
+| --- | --- |
+| `receipt.json` | `deployed_verified`，绑定上述40位提交，记录每次失败与最终服务状态 |
+| `business-before.db` | 2,164,285,440 bytes，完整一致备份，quick_check=ok |
+| `lab-before.db` | 58,507,264 bytes，在线一致备份0.513秒，quick_check=ok |
+| `migration-before.json` / `migration-after.json` | 主库副本两次最小迁移，原业务定义、实验定义/结果/游标保持 |
+| `immediate-before.json` / `after-migration.json` | 正式切换前后配置及schema保持核对 |
+| `online-verification.json` | 10个真实HTTP读取/预览请求通过，0业务变更请求 |
+| `online-browser.json` | 桌面/手机4条真实预览路径通过，64请求、0变更、0JS或console错误 |
+| `executor-observation.json` | 脱敏时间/错误分类与当前执行器健康，不保存日志原文或凭证 |
 
-只读快照记录21个信号来源、20个跟单方案、13条自动规则、13条路由、4个投递目标；实验库60个批次、2158个版本、37个续算系列。新增出处表当前尚不存在。
+备份目录权限0700、数据库与证据0600，位于实验目录及其1GiB预算之外。没有恢复旧数据库覆盖新结算，也没有执行VACUUM或历史回填。
 
-所有观测服务当时均active。执行器已有 `NRestarts=43`，发布工具只记录前后自然变化，不将其既有重启归因于本功能，也不操作执行器服务。该项不是本次发布健康检查通过的替代证据。
+## 备份与迁移事实
 
-## 发布工具与行为
+主业务库使用DELETE journal且有持续写入。最初按1024页在线backup及随后目标OFF/synchronous OFF、32768页的优化在线backup各遇写入重扫，达到180秒deadline后中止并清理partial；没有停止服务或产出不完整备份。这两次失败的收据分别保存在同目录前缀的 `-20261201` 与 `-20261201-fast` 目录。
 
-### `/tmp/pc28-rule-link-release/release.py`
+root授权受控fallback后，先以既有离线2.13GB副本测得cp8.639秒，再对生产主库确认DELETE模式，执行BEGIN与真实SELECT取得SHARED读锁，在10秒硬预算内 `cp --reflink=auto` 复制主文件。实际复制5.246秒、锁持有5.247秒，finally立即回滚/关闭只读连接；fsync与quick_check在锁外完成，总8.936秒。未改变源库pragma或持有无限读锁。该方式只适用于已确认的rollback journal，不用于WAL实验库。
 
-- `inspect`：输出代码HEAD、clean状态、数据库大小、空闲空间和服务状态，不读取/输出凭证。
-- `snapshot --output PATH`：只读记录业务配置、实验定义、续算配置的逐对象SHA256，以及实验进度/结果hash。大体积信号和历史事件表不扫描；原始凭证、URL、模板内容不落报告。
-- `prepare --head COMMIT --run-dir DIR`：要求开发树干净且HEAD等于40位审核提交，生产HEAD是其祖先且干净；在新建0700目录保存主库和实验库一致备份，在主库副本两次调用最小迁移并核对旧定义/表结构。源码和生产数据都不修改。备份按1024页分块复制，busy等待0.05秒、复制最长180秒，未完成则删除partial并停止；无长时间固定读事务。
-- `deploy --head COMMIT --run-dir DIR --execute`：只接受已prepare的精确提交，复核代码与配置未漂移，拒绝依赖/环境/unit等越界文件变更。短暂停平台及自动触发，按www用户调用最小迁移，代码fast-forward，启动两服务，检查健康及只读API。原配置保持检查在平台重新开放前完成，避免把用户正常的新操作误判为迁移破坏。
-- `rollback --run-dir DIR --execute`：仅允许生产仍处于精确发布HEAD且干净时回退代码；保留当前两个数据库和新增兼容表。若发布后已有新功能关联对象，则拒绝自动退回不支持新条件的旧引擎，要求root先审查兼容性；不擅自停用新规则或覆盖成交数据。
+迁移调用精确提交内 `DatabaseRepository._ensure_auto_trigger_lab_origins(conn)` 的纯DDL，仅增加出处表、唯一约束和3个索引，不调用完整旧 `initialize_database()` 迁移路径。副本先执行两次并验证旧表定义及内容；生产迁移按www身份执行，实验库无迁移。
 
-迁移入口是后端提供的 `DatabaseRepository._ensure_auto_trigger_lab_origins(conn)`。它只创建出处空表、3个索引及唯一约束，不调用完整 `initialize_database()`、不回填旧记录。所有失败路径均尝试恢复原有两个服务，不以恢复旧数据库处理代码问题。
+## 正式切换与异常处理
 
-执行前提：W1/W2/W3门禁完成，root完成最终代码和迁移审查并给出执行指令。当前只准备工具，不代替root作发布决定。建议正式 `run-dir` 使用 `/var/backups/pc28touzhu/releases/` 下的新目录，保留备份；不要将备份放进有1GiB预算的实验目录。
+外置脚本 `/tmp/pc28-rule-link-release/release.py` 在启动时检查生产与开发树clean、精确HEAD和fast-forward关系，核对准备期间没有定义变更。仅控制 `pc28touzhu-platform.service` 与 `pc28touzhu-auto-trigger.service`，不改变已有规则/方案状态或后台计划。
 
-### `/tmp/pc28-rule-link-release/verify_readonly.py`
+1. 04:11:40第一次尝试在迁移前因PATH不包含runuser失败；已恢复原平台与自动触发服务，代码仍为基线，出处表尚未创建。
+2. 04:12:28第二次尝试使用runuser绝对路径，但www无法读取0700隔离工作树，解释器回退导入旧安装模块而找不到新增方法；仍在迁移前失败并恢复服务。
+3. 外置脚本改为root从精确源码AST提取唯一纯DDL方法，通过无凭证的 `-c` 参数以www运行；临时www数据库两次迁移验证通过。没有把整个私有工作树开放给www。git fast-forward及代码回退子进程单独umask022，备份/报告仍077；发布后逐一确认产品src文件www可读。
+4. 04:14:55第三次开始，最小迁移、代码快进、服务恢复、健康与只读API核对均通过，04:15:01收据标记deployed_verified。原业务/实验定义保持检查在平台重新开放前完成，避免把用户正常并发修改误判为迁移破坏。
 
-发布后执行 `python3 /tmp/pc28-rule-link-release/verify_readonly.py --output RELEASE_DIR/online-verification.json`：
+平台PID3249372、自动触发PID3249367，均active/running、NRestarts=0。来源同步PID2753047、实验worker PID2987598、结算PID2753051保持。没有push远端或修改unit、依赖、环境配置。
 
-- 在进程内读取已有会话密钥生成临时管理员cookie，只请求本机平台、不写cookie文件、不输出cookie、不跟随重定向。
-- 检查健康、匿名访问拒绝、实验与规则页面、新JS资产、规则列表和出处详情。
-- 选择真实批次72的具体实验，POST只读预览与关联查询；存在同源过关方案时再预览“仅采用条件”的绑定。不调用create、status、run-once、来源启用、订阅启用或任何发送接口。
-- 保存请求状态/耗时和对象数量摘要。请求前后核对配置hash与出处数量；如果期间有其他操作造成变化，报告并要求核查，不宣称必然由该只读请求造成。
-- 桌面/手机截图及交互由Frontend/root另行验收；此脚本不把HTTP成功冒充浏览器验收。
+执行器原NRestarts=43，期间升至46。脱敏日志显示04:11:40、04:12:30、04:14:57三次Connection refused与平台短停同时间，随后systemd自动恢复；工具没有显式重启执行器。最终PID3249386，自04:14:59至04:16:30观察无进一步重启/其他错误，active/running。这是短暂停API带来的恢复行为，不应描述为执行器完全未受影响；本次未扩展修改执行器容错逻辑。
 
-### `/tmp/pc28-rule-link-release/verify_browser.cjs`
+## 线上真实验证
 
-已准备发布后只读真实Chromium验收：`node /tmp/pc28-rule-link-release/verify_browser.cjs --output-dir RELEASE_DIR --execute`。使用真实批次72的预测连错≥7期版本，分别在1440×1000与390×844中打开创建抽屉、选择实际投递目标、预览新建均注及现有同源过关，并截图；不勾差异确认、不点击保存。通过Escape关闭核对焦点、移动无横向溢出、零JS/console错误。cookie仅经Python子进程匿名管道传入Node内存，禁保存认证状态与跟踪文件。网络仅允许本机平台GET及两个明确只读POST（preview/links），其他方法/地址全部阻止并记为失败。验收前后比较业务/实验定义hash和出处数量，截图/摘要不包含cookie。当前仅执行syntax与help检查，尚未请求生产新UI。
+`verify_readonly.py` 的会话cookie在进程内读取本机配置并生成，只请求loopback平台，不打印/保存cookie，不跟随外部重定向。实际核对：
 
-## 已执行验证
+- `/api/health` 200、未登录预览401；实验页、自动规则页、新JS资产200。
+- 批次72、实验1782、预测器15的预览及关联查询200，识别1个同源接入和1个现有跟单。
+- 新建均注和existing过关条件采纳预览均能读取；规则列表及出处详情200。
+- 前后业务及实验定义hash一致，出处数量保持0，0变更请求。统计是单次实际采样，不作为API P99承诺；旧完整规则列表本次约1.99秒。
 
-| 命令/动作 | exit | 结果 |
-| --- | --- | --- |
-| `python3 -m py_compile /tmp/pc28-rule-link-release/release.py /tmp/pc28-rule-link-release/verify_readonly.py` | 0 | 两个脚本语法通过 |
-| `python3 /tmp/pc28-rule-link-release/release.py --help` | 0 | 命令入口可用，未执行变更 |
-| `python3 /tmp/pc28-rule-link-release/release.py inspect` | 0 | 实际环境及服务读取成功 |
-| `python3 /tmp/pc28-rule-link-release/release.py snapshot --output /tmp/pc28-rule-link-release/preparation-baseline.json` | 0 | 生产只读指纹快照成功 |
-| 临时SQLite副本备份→调用最小迁移两次→核对旧行及源库 | 0 | 旧行保持、来源库未变化、出处表为空、3个索引存在 |
-| 本机现有 `/api/health` GET | 0 | HTTP200，`status=ok` |
-| `node --check /tmp/pc28-rule-link-release/verify_browser.cjs` 及 `--help` | 0 | 浏览器只读验收脚本语法/入口通过，未启动浏览器 |
+`verify_browser.cjs` 使用实际Chromium，1440×1000和390×844两种视口，从真实批次72“预测连错≥7期”版本进入：选择实际投递目标，预览普通均注新建，再切换已有同源过关方案，仅预览不确认/保存。检查两条预览的真实API返回、实际策略和差异文案，Escape关闭后焦点回到批次选择。
 
-正式生产备份、生产副本全库迁移演练、服务切换、新API线上验证均**尚未执行**。没有新安装依赖、变更环境、添加监控计划或通知他人。
+- 64个实际请求；网络仅允许本机平台GET以及明确只读preview/links POST。
+- 0被拦截请求、0pageerror、0console error、0变更请求；cookie仅内存、未写认证状态或trace。
+- 页面与抽屉在两种视口均无横向溢出，触控关闭按钮高度≥44。
+- 业务/实验定义hash保持，origin_count从0到0；没有创建“演示规则”。
+- 六张截图：`online-form-1440.png`、`online-new-preview-1440.png`、`online-existing-preview-1440.png`、`online-form-390.png`、`online-new-preview-390.png`、`online-existing-preview-390.png`，均位于正式证据目录。
 
-## 回退边界与观察
+以上线上验证不替代隔离临时数据库的真实创建/幂等/权限/回滚测试；该类写入测试及完整回归证据见qa-report、backend-evidence和frontend-evidence。
 
-发布失败首先恢复代码及服务，数据库保持最新；备份只用于经过单独审查的数据恢复，不能覆盖发布期间的新结算。旧实验定义和续算不受本次表结构影响。发布后观察现有systemd状态、API健康和错误日志即可，不新建告警任务，不发送测试消息或投注。
+## 可复跑工具与回退边界
+
+- `/tmp/pc28-rule-link-release/release.py`：inspect/snapshot/prepare/deploy/rollback；正式发布与回退要求root显式 `--execute` 和精确收据。
+- `/tmp/pc28-rule-link-release/verify_readonly.py`：真实HTTP只读验收。
+- `/tmp/pc28-rule-link-release/verify_browser.cjs`：真实桌面/手机只读预览、截图和前后指纹核对。
+
+代码回退只允许生产处于精确发布HEAD且干净，不覆盖用户文件；两个数据库保持最新，新增兼容表保留。若用户已创建关联新规则，工具拒绝自动退回不支持新条件的旧引擎，需先审查兼容性。备份恢复需要单独审查，不能用旧备份覆盖发布后的真实交易。
 
 **STATUS: DONE**
 
-**REASON:** 发布准备任务已完成，脚本及只读环境证据可审查；实际发布等待QA和root执行指令，未声称上线。
+**REASON:** 精确提交已上线，副本迁移、旧配置保持、真实HTTP与桌面/手机只读预览均有实际通过证据；未创建或启用生产规则。
