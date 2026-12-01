@@ -12,7 +12,7 @@ async function until(check,label,timeout=15000){const end=Date.now()+timeout;whi
  try{
   const info=await new Promise((resolve,reject)=>{let buffer='';const timer=setTimeout(()=>reject(new Error('fixture timeout '+stderr)),20000);server.once('exit',code=>{clearTimeout(timer);reject(new Error('fixture '+code+' '+stderr));});server.stdout.on('data',x=>{buffer+=x;if(buffer.includes('\n')){clearTimeout(timer);resolve(JSON.parse(buffer.split('\n')[0]));}});});
   const requests=[],errors=[],cookie=info.cookie_name+'='+info.cookie;
-  let delayMonths=null,releaseDelay=null,failMonths=null,denyMonths=null,autoWork=false,autoRefreshCallback=null;
+  let delayMonths=null,releaseDelay=null,failMonths=null,denyMonths=null,autoWork=false,autoRefreshCallback=null,pendingLabels=false;
   const api=async(url,options={})=>{
    const target=new URL(url,info.url);assert.equal(target.origin,info.url);assert.equal(options.method||'GET','GET','Observation controls must not write to any API');
    requests.push(target.pathname+target.search);
@@ -21,6 +21,7 @@ async function until(check,label,timeout=15000){const end=Date.now()+timeout;whi
    if(failMonths!==null&&target.searchParams.get('observation_months')===failMonths)return new Response(JSON.stringify({error:'测试读取中断'}),{status:503,headers:{'Content-Type':'application/json'}});
    if(delayMonths!==null&&target.searchParams.get('observation_months')===delayMonths){await new Promise(resolve=>{const previous=releaseDelay;releaseDelay=()=>{if(previous)previous();resolve();};});}
    if(autoWork&&target.pathname==='/api/platform/rule-lab'){const data=await response.json();data.batches.forEach(b=>{b.continuation={...(b.continuation||{}),capture_enabled:true};});return new Response(JSON.stringify(data),{status:200,headers:{'Content-Type':'application/json'}});}
+   if(pendingLabels&&target.pathname.startsWith('/api/platform/rule-lab/batches/')&&target.searchParams.has('observation_months')){const data=await response.json();data.experiments[0].observation.quality.blockers=['window_pending'];data.experiments[0].observation.months[0].pending_count=1;data.experiments[1].observation.quality.blockers=['window_pending','history_mismatch'];return new Response(JSON.stringify(data),{status:200,headers:{'Content-Type':'application/json'}});}
    return response;
   };
   const get=async url=>{const r=await api(url);assert.equal(r.status,200);return r.json();};
@@ -54,6 +55,10 @@ async function until(check,label,timeout=15000){const end=Date.now()+timeout;whi
   assert.equal(dom.window.document.querySelector('#labResultTitle img'),null);
   assert.ok(observationRequests().some(x=>x.includes('/studies/')&&x.includes('observation_months=2')));
   assert.match(el('labStudyRows').textContent,/阶段达标/);
+  pendingLabels=true;el('labRefreshButton').click();await until(()=>!el('labRefreshButton').disabled,'pending states');
+  assert.match(rows()[0].textContent,/待结算/);assert.doesNotMatch(rows()[0].textContent,/数据待核对/);
+  assert.match(rows()[1].textContent,/数据待核对/,'A pending bet must not hide an independent ledger mismatch');
+  pendingLabels=false;el('labRefreshButton').click();await until(()=>!el('labRefreshButton').disabled,'restore observation');
   const localRequests=requests.length;
   check('labObservationMatchesOnly',true);await apply();assert.equal(requests.length,localRequests);
   assert.equal(rows().length,20);assert.match(el('labResultPageInfo').textContent,/共 25/);assert.match(el('labStudyPageInfo').textContent,new RegExp('共 '+25*info.child_ids.length));

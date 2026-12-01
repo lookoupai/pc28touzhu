@@ -978,7 +978,7 @@ class RuleLabStore:
                   'ON CONFLICT(experiment_id,stat_date) DO UPDATE SET '+','.join(k+'=lab_daily.'+k+'+excluded.'+k for k in columns),
                   [experiment_id,day]+values)
 
-    def commit_step(self,batch_id,expected_revision,*,cursor,now,draws=(),predictions=(),decisions=(),outcomes=(),progress=None):
+    def commit_step(self,batch_id,expected_revision,*,cursor,now,draws=(),predictions=(),decisions=(),outcomes=(),progress=None,tail_settlement=None):
         if len(draws)>200 or len(predictions)>200 or len(decisions)>20000 or len(outcomes)>20000:
             raise ValueError('单次处理超过批量限制')
         progress=dict(progress or {})
@@ -994,6 +994,18 @@ class RuleLabStore:
                 return {**result,'reason':'stale_revision'}
             if batch['status']=='deleting':
                 return {**result,'reason':'batch_deleting'}
+            if tail_settlement is not None:
+                from pc28touzhu.services.rule_lab_tail import settlement_plan
+                if batch['status']!='running' or settlement_plan(c,batch)!=tail_settlement:
+                    return {**result,'reason':'tail_frontier_changed'}
+                if decisions or predictions or progress:
+                    raise ValueError('段末补结不能新增决策或改变计算进度')
+                bound=_time(tail_settlement['available_at'])
+                by_issue={str(d['issue_no']):d for d in draws}
+                for outcome in outcomes:
+                    draw=by_issue.get(str(outcome['issue_no']))
+                    if draw is None or max(_time(draw['open_at']),_time(draw['source_created_at']))>bound:
+                        raise ValueError('段末结算超出安全时间边界')
             old_cursor=_load(batch['cursor_json'])
             old_watermark=_issue(old_cursor['last_issue_no']) if old_cursor.get('last_issue_no') else 0
             new_watermark=_issue(cursor['last_issue_no']) if cursor.get('last_issue_no') else old_watermark
@@ -1277,6 +1289,14 @@ class RuleLabStore:
     def complete_segment(self,batch_id,expected_revision,*,cursor,now):
         from pc28touzhu.services.rule_lab_series import complete_segment
         return complete_segment(self,batch_id,expected_revision,cursor=cursor,now=now)
+
+    def tail_settlement_plan(self,batch_id):
+        from pc28touzhu.services.rule_lab_tail import plan
+        return plan(self,batch_id)
+
+    def prepare_tail_settlement(self,user_id,owner_kind,owner_id,*,expected_revision,now):
+        from pc28touzhu.services.rule_lab_tail import prepare
+        return prepare(self,user_id,owner_kind,owner_id,expected_revision=expected_revision,now=now)
 
     def monthly_snapshots(self,user_id,batch_id,experiment_id):
         from pc28touzhu.services.rule_lab_series import monthly_snapshots

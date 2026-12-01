@@ -258,7 +258,10 @@
         const settings=state.observation.settings,o=item.observation;
         const result=(kind,label,reason,matches=false)=>({kind,label,reason,matches});
         if(!o)return result('unready','待读取观察数据','');
-        if(o.quality.blockers.length)return result('blocked','数据待核对',o.quality.blockers.map(key=>observationBlockerNames[key]||'数据状态需核对').join('；'));
+        if(o.quality.blockers.length){
+            if(o.quality.blockers.every(key=>key==='window_pending'))return result('blocked','待结算','观察窗口内有 '+o.months.reduce((sum,m)=>sum+(m.pending_count||0),0)+' 笔尚未结算；结算后重新评估');
+            return result('blocked','数据待核对',o.quality.blockers.map(key=>observationBlockerNames[key]||'数据状态需核对').join('；'));
+        }
         const missing=o.months.some(m=>['missing','not_replayed','not_observed'].includes(m.status));
         if(missing||!settings.includePartial&&o.months.some(m=>!m.complete_month))return result('history','历史不足','已有 '+(settings.includePartial?o.window.available_months:o.window.complete_months)+' / '+settings.months+' 个月');
         if(!o.window.period_reached)return result('unready','数据未就绪','尚未计算至窗口末日');
@@ -1252,7 +1255,7 @@
         if(!view.segments.length){target.append(element('p','尚无计算段。保存续算设置后会保留原成绩作为基线。','lab-empty'));return;}
         view.segments.forEach(segment=>{
             const detail=element('details',null,'lab-segment');detail.dataset.segmentId=String(segment.id);detail.open=openIds.has(String(segment.id));
-            detail.append(element('summary',(segment.kind==='baseline'?'原回测基线':'第 '+segment.sequence+' 段追加')+' · 截至 '+segment.requested_end_date+' · '+(segmentNames[segment.status]||'等待核对')));
+            detail.append(element('summary',(segment.kind==='baseline'?'原回测基线':segment.kind==='settlement'?'第 '+segment.sequence+' 段尾单补结':'第 '+segment.sequence+' 段追加')+' · 截至 '+segment.requested_end_date+' · '+(segmentNames[segment.status]||'等待核对')));
             const batches=Array.isArray(segment.summary?.batches)?segment.summary.batches:[],pending=batches.reduce((sum,b)=>sum+number(b.pending_count,0),0);
             const notes=['截止期 '+(segment.cutoff_issue||'—'),'保存于 '+time(segment.completed_at||segment.created_at)];
             if(pending)notes.push('待结算 '+pending+' 笔，下一段按可见时间继续结算');

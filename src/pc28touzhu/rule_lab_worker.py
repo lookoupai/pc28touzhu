@@ -271,7 +271,9 @@ class RuleLabWorker:
         for _,decisions,draw in ready:
             outcomes.extend(self._outcome(experiments[decision['experiment_id']],decision,draw)
                 for decision in decisions)
-        if not self._commit(work,draws=[draw for _,_,draw in ready],outcomes=outcomes):
+        tail=getattr(self,'_tail_settlement_plan',None)
+        if not self._commit(work,draws=[draw for _,_,draw in ready],outcomes=outcomes,
+                            **({'tail_settlement':tail} if tail else {})):
             return False
         unresolved=self.store.get_pending_decisions(batch_id,limit=1)
         if unresolved and int(unresolved[0]['issue_no'])<=int(ready[-1][0]):
@@ -279,13 +281,31 @@ class RuleLabWorker:
             return False
         return True
 
+    def _settle_continuation_tail(self,batch_id):
+        plan=self.store.tail_settlement_plan(batch_id)
+        if not plan:return True
+        self._tail_settlement_plan=plan
+        try:self._settle_pending(batch_id,available_at=plan['available_at'])
+        finally:self._tail_settlement_plan=None
+        if not self._remaining():return False
+        work=self._work_item(batch_id)
+        if work['batch']['status']!='running':return False
+        pending=self.store.get_pending_decisions(batch_id,limit=1)
+        if pending:
+            draw=self._inputs(work['batch'],'get_draw_by_issue',pending[0]['issue_no'],observed_at=self._now)
+            if draw and max(_time(draw['open_at']),_time(draw['source_created_at']))<=_time(plan['available_at']):
+                return False  # A failed/stale commit must not mark an unsettled tail complete.
+        cursor=dict(work['batch']['cursor'],tail_settlement=plan)
+        return self._commit(work,cursor=cursor,tail_settlement=plan)
+
     def _finish_backtest(self,batch_id):
         work=self._work_item(batch_id)
         if work['batch']['status']!='running':return
         cursor=dict(work['batch']['cursor'])
         if work['batch'].get('continuation'):
-            # The next segment owns the next decision-time event. Keep pending
-            # and active rounds rather than flushing them at the real wallclock.
+            if not self._settle_continuation_tail(batch_id):return
+            work=self._work_item(batch_id)
+            cursor=dict(work['batch']['cursor'])
             self.store.complete_segment(batch_id,work['batch']['revision'],cursor=cursor,now=self._now)
             return
         if not cursor.get('replay_complete'):
@@ -579,6 +599,9 @@ class RuleLabWorker:
             continuous=bool(batch.get('continuation'))
             if continuous and cursor.get('simulation_time') and _time(decision_at)<_time(cursor['simulation_time']):
                 raise RuleLabError('archive_conflict','开奖时间顺序倒退，已保留原进度并停止本段续算',409)
+            settled_frontier=(cursor.get('retention_v1') or {}).get('settled_available_at')
+            if continuous and settled_frontier and _time(decision_at)<_time(settled_frontier):
+                raise RuleLabError('archive_conflict','已结结果晚于本期决策，已停止时间倒退的续算',409)
             if round_mode or continuous:
                 self._settle_pending(batch_id,available_at=decision_at)
                 # If the budget expired before due settlements could finish, retry
