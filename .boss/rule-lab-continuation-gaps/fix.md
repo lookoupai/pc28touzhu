@@ -16,4 +16,12 @@
 - 86项针对归档、续算、保留和API回归：84通过、0失败、2项既有环境skip，50.185秒，退出0。日志`/tmp/pc28-capture-gap-regression-final.log`。
 - 新真实worker比较组测试验证全部子方案续算到共同截止、证据一致、实验ID与每日00:10设置保持。
 - 生产实验库备份副本恢复演练：24页既有采集调度后缺口补齐，补采前后原定义/全部旧成绩/游标/定时设置相同；3条原等待请求均转运行。未创建新计划或替换实验。
-- 备份及演练收据：`/var/backups/pc28touzhu/releases/rule-lab-continuation-gaps-20261201/`，数据库`rule-lab-before.db`。正式发布结果随后补充。
+- 备份及演练收据：`/var/backups/pc28touzhu/releases/rule-lab-continuation-gaps-20261201/`，数据库`rule-lab-before.db`。
+
+## 发布与恢复
+
+2026-12-01 05:23:58～05:23:59 UTC发布`039fa9da7880dc926151ccb1731e8f3c0693d2a9`，仅重启实验室worker，无数据库迁移；代码切换时实验库全部校验字段保持。平台、实盘自动触发及执行器未重启。
+
+05:25 UTC只读核对：3个来源的704期覆盖全部补齐，3条原有追加请求自动建段88/89/90，目标共同截止3512951（11月30日）。三个组均已至少一个子方案完成本段，其余按原队列计算；此时尚未声称全部子方案完成。
+
+60批次、2158实验定义及全部每日续算设置保持；三个组截至11月27日的2538条日账与备份逐行相同。worker active、NRestarts=0，三个series均running且无错误。实际收据为上述备份目录的`deployment.json`与`online-verification.json`。
