@@ -504,6 +504,43 @@ def reconcile_corrected_streams(store, source, stream_ids, *, correction_id,
         return dict(correction_id=correction_id,correction_revision=correction_revision,streams=results)
 
 
+def _unrecorded_consumer_gap(c, stream):
+    """Find absent coverage still needed by a consumer of an advanced stream.
+
+    Retention can remove already consumed input before an older batch/study
+    joins the same source. Stream high watermarks prove forward capture only;
+    they do not prove that every new consumer's earlier interval is retained.
+    Discover holes from current consumers, without rewinding shared watermarks
+    or fetching completed history that no consumer needs anymore.
+    """
+    consumers = c.execute('''SELECT b.cursor_json FROM lab_series s
+        JOIN lab_batches b ON s.owner_kind='batch' AND b.id=s.owner_id
+        WHERE s.stream_id=? AND s.capture_enabled=1 AND s.state!='deleting' AND b.status!='deleting'
+        UNION ALL
+        SELECT b.cursor_json FROM lab_series s
+        JOIN lab_study_batches sb ON s.owner_kind='study' AND sb.study_id=s.owner_id
+        JOIN lab_batches b ON b.id=sb.batch_id
+        WHERE s.stream_id=? AND s.capture_enabled=1 AND s.state!='deleting' AND b.status!='deleting' ''',
+        (stream['id'], stream['id'])).fetchall()
+    frontiers = []
+    for row in consumers:
+        last = str(json.loads(row['cursor_json']).get('last_issue_no') or '')
+        if last.isascii() and last.isdigit() and 0 < int(last) < stream['after_issue']:
+            frontiers.append(int(last))
+    if not frontiers:
+        return None
+    first = min(frontiers) + 1
+    if not c.execute('SELECT 1 FROM lab_input_coverage WHERE stream_id=? AND issue_key=? LIMIT 1',
+                     (stream['id'], first)).fetchone():
+        return first
+    missing = c.execute('''SELECT v.issue_key+1 FROM lab_input_coverage v
+        WHERE v.stream_id=? AND v.issue_key>=? AND v.issue_key<?
+        AND NOT EXISTS (SELECT 1 FROM lab_input_coverage n
+            WHERE n.stream_id=v.stream_id AND n.issue_key=v.issue_key+1)
+        ORDER BY v.issue_key LIMIT 1''', (stream['id'], first, stream['after_issue'])).fetchone()
+    return missing[0] if missing else None
+
+
 def capture_work_items(store, *, now, limit=10):
     limit = _limit(limit,50)
     with store._connect() as c:
@@ -521,6 +558,11 @@ def capture_work_items(store, *, now, limit=10):
             missing=c.execute('''SELECT x.issue_key FROM lab_input_coverage x WHERE stream_id=?
                 AND revision=(SELECT MAX(p.revision) FROM lab_input_coverage p WHERE p.stream_id=x.stream_id AND p.issue_key=x.issue_key)
                 AND class IN ('waiting','archive_gap') ORDER BY issue_key LIMIT 1''',(row['id'],)).fetchone()
+            repair = missing[0] if missing else None
+            if row['revision'] % 2 == 0:
+                absent = _unrecorded_consumer_gap(c, row)
+                if absent is not None:
+                    repair = min(repair, absent) if repair is not None else absent
             # Recheck a small overlap even after catching up, to observe status/revisions.
             # Forward capture must progress even at the supported page_size=1.
             # Recheck an overlap only after catching the current source horizon.
@@ -529,8 +571,8 @@ def capture_work_items(store, *, now, limit=10):
             # does not prevent preserving newly available source inputs.
             if pending and row['revision']%3==1:
                 item['capture_after_issue']=max(0,pending[0]-1)
-            elif missing and row['revision']%2==0:
-                item['capture_after_issue']=max(0,missing[0]-1)
+            elif repair is not None and row['revision']%2==0:
+                item['capture_after_issue']=max(0,repair-1)
             elif forward:item['capture_after_issue']=row['after_issue']
             else:item['capture_after_issue']=max(0,row['after_issue']-20,min(row['recheck_after_issue'],row['after_issue']))
             result.append(item)
