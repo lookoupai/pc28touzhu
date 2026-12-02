@@ -98,6 +98,8 @@ function visible(node){for(let current=node;current;current=current.parentElemen
   choose('labMonthlyMetricSelect','drawdown');
   assert.match(textOf(rows('labResultsBody')[0].children[octoberColumn]),new RegExp((month.daily_close_drawdown_cents/100).toFixed(2).replace('.','\\.')));
   el('labViewRisk').click();assert.ok(el('labResultsTable').querySelectorAll('thead th').length<=6);
+  assert.equal(textOf(el('labResultsTable').querySelectorAll('thead th')[2]),'最大回撤金额（逐笔）');
+  assert.equal(textOf(rows('labResultsBody')[0].children[2]),first.max_drawdown.toFixed(2));
   assert.match(textOf(rows('labResultsBody')[0]),new RegExp((observed.summary.net_without_best_three_days_cents/100).toFixed(2).replace('.','\\.')));
   el('labViewOverview').click();assertFiveColumns('labResultsTable','labResultsBody');assert.equal(requests.length,baseRequests,'Three views and month metric switch are purely local');
 
@@ -141,6 +143,7 @@ function visible(node){for(let current=node;current;current=current.parentElemen
   el('labViewRisk').click();const studyFilter=el('labStudyVariant').value,selectedBatch=el('labBatchSelect').value;
   const selectedStudyRow=rows('labStudyRows')[0],childId=selectedStudyRow.dataset.experimentId;
   const expectedChild=rawStudy.rows.find(item=>String(item.experiment_id)===childId);assert.ok(expectedChild);assert.equal(expectedChild.risk_policy.round.profit_target,5);
+  assert.equal(textOf(selectedStudyRow.children[2]),expectedChild.max_drawdown.toFixed(2));
   const childEntry=selectedStudyRow.querySelector('button[data-experiment-id]');childEntry.focus();childEntry.click();
   await until(()=>visible(el('labExperimentDetail'))&&el('labDetailFeedback').textContent===''&&!el('labAmountEstimateResults').hidden,'study detail');
   assert.ok(requests.some(x=>x.path==='/api/platform/rule-lab/batches/'+expectedChild.batch_id+'/experiments/'+childId));

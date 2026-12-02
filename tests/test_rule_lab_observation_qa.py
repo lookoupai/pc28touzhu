@@ -214,6 +214,18 @@ class ObservationAdversarialTests(unittest.TestCase):
         self.assertEqual(observed['trend']['previous']['end_date'], '2026-10-18')
         self.assertEqual(observed['recent']['end_date'], '2026-10-31')
 
+    def test_midmonth_experiment_reports_recovery_through_last_closed_day(self):
+        bid = self.fixture([day('2026-10-18', 100), day('2026-10-19', -200),
+                            day('2026-10-21', 200)], start='2026-10-18',
+                           through='2026-10-21', status='running')
+        observed = self.observed(bid)
+        summary = observed['summary']
+        self.assertFalse(observed['window']['period_reached'])
+        self.assertEqual(summary['recovery_start_date'], '2026-10-18')
+        self.assertEqual(summary['recovery_end_date'], '2026-10-20')
+        self.assertEqual(summary['longest_underwater_days'], 2)
+        self.assertEqual(summary['current_underwater_days'], 2)
+
     def test_cross_month_trade_path_and_legacy_day_coverage(self):
         bid = self.fixture([day('2026-09-15', -5000)], start='2026-09-01', count=1)
         eid = self.eid(bid)

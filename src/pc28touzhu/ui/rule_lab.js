@@ -213,8 +213,6 @@
             const summary=o.summary;
             if(!summary||!integer(summary.net_cents)||!integer(summary.stake_cents)||!integer(summary.settled_count)||!integer(summary.min_month_count)||!integer(summary.min_month_days)||!nullable(summary.min_month_drawdown_cents)||!nullable(summary.max_month_drawdown_cents)||!nullable(summary.net_without_best_three_days_cents)||!nullable(summary.best_three_days_cents)||!nullable(summary.longest_underwater_days)||!nullable(summary.current_underwater_days)||typeof summary.recovery_left_censored!=='boolean')fail();
             if(!o.quality||!Array.isArray(o.quality.blockers)||!Array.isArray(o.quality.warnings)||o.quality.blockers.some(x=>typeof x!=='string')||o.quality.warnings.some(x=>typeof x!=='string'))fail();
-            if(!['available','incomplete','no_samples','missing_path'].includes(summary.trade_drawdown_status)
-                ||!nullable(summary.trade_drawdown_cents)||(summary.trade_drawdown_status==='available')!==(summary.trade_drawdown_cents!==null))fail();
             const p=o.progress_month;
             if(p!==null&&(!p||!/^\d{4}-(?:0[1-9]|1[0-2])$/.test(p.month)||p.through_date!==null&&!date(p.through_date)
                 ||![p.settled_count,p.betting_days,p.pending_count,p.stake_cents,p.net_cents].every(integer)))fail();
@@ -414,11 +412,11 @@
         const observation=(rows[0]||(study?state.studyRows[0]:state.experiments[0]))?.observation;
         const metric=state.layout.monthlyMetric,months=observation?.months||[];
         const headings=view==='overview'?['条件 / 赔率','观察状态','最低月 ROI','最高月回撤（日结）','窗口净利']:
-            view==='risk'?['条件 / 赔率','观察状态','窗口内最大回撤金额（逐笔）','回撤天数（日结）','去掉最佳3天净利','近14天 / 此前14天 ROI']:
+            view==='risk'?['条件 / 赔率','观察状态','最大回撤金额（逐笔）','回撤天数（日结）','去掉最佳3天净利','近14天 / 此前14天 ROI']:
             ['条件 / 赔率','观察状态',...months.map(month=>month.month+(metric==='roi'?' ROI':' 日结回撤'))];
         const head=element('tr');headings.forEach(text=>{const th=element('th',text);th.scope='col';head.append(th);});table.querySelector('thead').replaceChildren(head);
         const trend=observation?.trend;
-        const riskCaption=trend?'近期 ROI：'+trend.recent.start_date+' 至 '+trend.recent.end_date+'，对比 '+trend.previous.start_date+' 至 '+trend.previous.end_date+'。回撤按所选观察窗口计算。':'回撤按所选观察窗口计算。';
+        const riskCaption='逐笔金额取实验详情的累计成绩。回撤天数取观察窗口内已有日结。'+(trend?'近期 ROI：'+trend.recent.start_date+' 至 '+trend.recent.end_date+'，对比 '+trend.previous.start_date+' 至 '+trend.previous.end_date+'。':'');
         table.querySelector('caption').textContent=view==='overview'?'观察窗口内统计；点选条件查看详情。':view==='risk'?riskCaption:'* 未完整月；— 无可用数据。';
         body.replaceChildren();
         for(const item of rows){
@@ -435,12 +433,13 @@
             }else if(view==='monthly'){
                 for(const month of o?.months||[]){const value=metric==='roi'?(month.stake_cents>0?percent(month.net_cents/month.stake_cents*100):'—'):(month.daily_close_drawdown_cents===null?'—':money(month.daily_close_drawdown_cents/100));row.append(compactValue(value+(month.complete_month?'':' *'),month.month));}
             }else{
-                const summary=o?.summary,amount=summary?.trade_drawdown_cents,days=summary?.longest_underwater_days,current=summary?.current_underwater_days;
-                const unavailable={incomplete:'覆盖不足或数据待核对',missing_path:'历史缺少逐笔记录',no_samples:'窗口内无结算'};
-                const drawdown=compactValue(amount==null?'—':money(amount/100),'窗口最大回撤（逐笔）');
-                if(amount==null&&summary)drawdown.append(element('small',unavailable[summary.trade_drawdown_status],'lab-stat-note'));
-                const recovery=compactValue(days==null?'—':'最长 '+days+' 天','回撤天数（日结）');
+                const summary=o?.summary,days=summary?.longest_underwater_days,current=summary?.current_underwater_days;
+                const drawdown=compactValue(money(item.max_drawdown),'最大回撤金额（逐笔）');
+                const recovery=compactValue(days!=null?'最长 '+days+' 天':summary?.settled_count===0?'窗口内无结算':'暂无已完成日结','回撤天数（日结）');
                 if(current!=null)recovery.append(element('small',current?'期末未恢复 '+current+' 天':'期末已在高点','lab-stat-note'));
+                if(summary?.recovery_start_date&&(summary.recovery_start_date!==o.window.start_date||summary.recovery_end_date!==o.window.end_date)){
+                    recovery.append(element('small',summary.recovery_start_date+' 至 '+summary.recovery_end_date,'lab-stat-note'));
+                }
                 const roi=compactValue('','近14天 / 此前14天 ROI');
                 for(const [key,label] of [['recent','近14天'],['previous','此前14天']]){
                     const p=o?.trend?.[key];

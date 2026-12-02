@@ -175,8 +175,12 @@ def build_observation(batch, stats, daily, *, window, now, observed_at=None, cut
     positive = sorted((row['net_cents'] for row in selected if row['net_cents'] > 0), reverse=True)
     best_three = sum(positive[:3])
     longest = current = None
-    if count and period_reached and start >= actual_start:
-        longest, current = _underwater(selected, start, end)
+    recovery_end = min(covered, end) if covered else None
+    recovery_until = recovery_end.isoformat() if recovery_end else None
+    recovery_start = min((row['stat_date'] for row in selected if row['settled_count']
+                          and recovery_until and row['stat_date'] <= recovery_until), default=None)
+    if recovery_start:
+        longest, current = _underwater(selected, date.fromisoformat(recovery_start), recovery_end)
     left_censored = actual_start < start
     history_totals = history_totals or {}
     consistent = all(history_totals.get(key, 0) == stats.get(key, 0)
@@ -232,7 +236,8 @@ def build_observation(batch, stats, daily, *, window, now, observed_at=None, cut
             max_month_drawdown_cents=max(drawdowns) if drawdowns else None,
             worst_day_cents=min((row['net_cents'] for row in selected if row['settled_count'] > 0), default=None),
             best_three_days_cents=best_three, net_without_best_three_days_cents=net-best_three,
-            longest_underwater_days=longest, current_underwater_days=current, recovery_left_censored=left_censored),
+            longest_underwater_days=longest, current_underwater_days=current, recovery_left_censored=left_censored,
+            recovery_start_date=recovery_start, recovery_end_date=recovery_until if recovery_start else None),
         recent=fortnight(end), previous=fortnight(end-timedelta(days=14)),
         quality=dict(blockers=blockers, warnings=warnings, input_warnings=skips,
                      history_consistent=consistent, study_comparable=bool(study_comparable)))
