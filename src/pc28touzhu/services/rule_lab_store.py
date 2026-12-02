@@ -224,6 +224,11 @@ class RuleLabStore:
                 # or recreate the retired finished-record indexes.
                 c.execute("CREATE INDEX IF NOT EXISTS lab_decisions_pending ON lab_decisions(status,issue_key) WHERE status='pending'")
             additions={
+                'lab_daily': [('trade_count','INTEGER NOT NULL DEFAULT 0'),
+                              ('trade_peak','INTEGER NOT NULL DEFAULT 0'),
+                              ('trade_trough','INTEGER NOT NULL DEFAULT 0'),
+                              ('trade_drawdown','INTEGER NOT NULL DEFAULT 0'),
+                              ('first_trade_issue','INTEGER'), ('last_trade_issue','INTEGER')],
                 'lab_batches': [('risk_policy_json',"TEXT NOT NULL DEFAULT '{\"version\":1,\"mode\":\"legacy\"}'")],
                 'lab_experiments':[('risk_runtime_json',"TEXT NOT NULL DEFAULT '{}'" )],
                 'lab_decisions':[('round_no','INTEGER'),('risk_date','TEXT')],
@@ -1022,11 +1027,24 @@ class RuleLabStore:
                     row.get('external_fetched_at'),int(bool(row.get('timing_invalid') or row.get('timing_conflict')))))
 
     @staticmethod
-    def _daily(c,experiment_id,day,**counts):
+    def _daily(c,experiment_id,day,*,trade_issue=None,**counts):
         columns=('settled_count','hit_count','refund_count','miss_count','direction_hit_count','stake_cents','net_cents','trigger_count','skipped_count')
         values=[counts.get(k,0) for k in columns]
-        c.execute('INSERT INTO lab_daily(experiment_id,stat_date,'+','.join(columns)+') VALUES('+','.join('?' for _ in range(11))+') '
-                  'ON CONFLICT(experiment_id,stat_date) DO UPDATE SET '+','.join(k+'=lab_daily.'+k+'+excluded.'+k for k in columns),
+        updates=[k+'=lab_daily.'+k+'+excluded.'+k for k in columns]
+        if trade_issue is not None:
+            # SQLite evaluates every RHS against the day before this settlement.
+            net=counts['net_cents']
+            columns+=('trade_count','trade_peak','trade_trough','trade_drawdown','first_trade_issue','last_trade_issue')
+            values.extend([1,max(0,net),min(0,net),max(0,-net),trade_issue,trade_issue])
+            closing='(lab_daily.net_cents + excluded.net_cents)'
+            updates.extend(['trade_count=lab_daily.trade_count+1',
+                            'trade_peak=MAX(lab_daily.trade_peak,'+closing+')',
+                            'trade_trough=MIN(lab_daily.trade_trough,'+closing+')',
+                            'trade_drawdown=MAX(lab_daily.trade_drawdown,lab_daily.trade_peak-'+closing+')',
+                            'first_trade_issue=COALESCE(lab_daily.first_trade_issue,excluded.first_trade_issue)',
+                            'last_trade_issue=excluded.last_trade_issue'])
+        c.execute('INSERT INTO lab_daily(experiment_id,stat_date,'+','.join(columns)+') VALUES('+','.join('?' for _ in range(2+len(columns)))+') '
+                  'ON CONFLICT(experiment_id,stat_date) DO UPDATE SET '+','.join(updates),
                   [experiment_id,day]+values)
 
     def commit_step(self,batch_id,expected_revision,*,cursor,now,draws=(),predictions=(),decisions=(),outcomes=(),progress=None,tail_settlement=None):
@@ -1228,7 +1246,7 @@ class RuleLabStore:
                     experiments[eid]['last_settled_issue']=issue
                     counts=dict(settled_count=1,stake_cents=pending['stake_cents'],net_cents=outcome['net_cents'],direction_hit_count=int(bool(outcome.get('direction_hit'))))
                     counts[outcome['result_type']+'_count']=1
-                    self._daily(c,eid,_day(outcome['settled_at']),**counts)
+                    self._daily(c,eid,_day(outcome['settled_at']),trade_issue=issue,**counts)
                     result['settled']+=1
                 else:
                     if outcome.get('result_type') is not None or outcome.get('net_cents') is not None:

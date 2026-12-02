@@ -107,7 +107,7 @@ __APP_SHELL__
             <p class="lab-muted">同时作用于实验与风控比较列表；仅保存本浏览器的展示偏好。达标表示符合所设条件，历史表现仍需后续数据验证。</p>
             <div class="lab-form-grid">
                 <div class="lab-field"><label for="labObservationMonths">连续自然月数</label><input id="labObservationMonths" type="number" min="1" max="12" step="1" required><div class="lab-observation-presets" aria-label="常用观察月数"><button class="lab-button" type="button" data-observation-months="2">2个月</button><button class="lab-button" type="button" data-observation-months="3">3个月</button><button class="lab-button" type="button" data-observation-months="6">6个月</button></div></div>
-                <div class="lab-field"><label for="labObservationPartial">月份口径</label><select id="labObservationPartial"><option value="true">包含未完整月（阶段观察）</option><option value="false">仅完整自然月</option></select></div>
+                <div class="lab-field"><label for="labObservationPartial">月份口径</label><select id="labObservationPartial"><option value="false">仅完整自然月</option><option value="true">包含未完整月（阶段观察）</option></select><small>选择完整月时，进行中月份的样本进度单独显示。</small></div>
                 <div class="lab-field"><label for="labObservationMinimumRoi">每月最低投注收益率（%）</label><input id="labObservationMinimumRoi" type="number" min="-100" max="1000" step="1" required></div>
                 <div class="lab-field"><label for="labObservationMinimumCount">每月最少结算笔数</label><input id="labObservationMinimumCount" type="number" min="1" max="1000000000" step="1" required></div>
                 <div class="lab-field"><label for="labObservationMinimumDays">每月最少投注日</label><input id="labObservationMinimumDays" type="number" min="1" max="31" step="1" required></div>

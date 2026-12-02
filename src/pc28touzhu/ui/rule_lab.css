@@ -250,7 +250,11 @@
 .lab-condition-button:hover { color: var(--primary); }
 .lab-identity-secondary { display: block; margin-top: 4px; color: var(--muted); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .lab-compact-value { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.lab-stat-note,.lab-period-value { display: block; white-space: normal; line-height: 1.4; }
+.lab-stat-note { margin-top: 3px; font-size: 11px; color: var(--muted); }
+.lab-period-value + .lab-period-value { margin-top: 4px; }
 .lab-compact-status .lab-observation-tag { display: inline-block; max-width: 100%; font-size: 11px; padding: 2px 6px; border: 0; background: transparent; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.lab-compact-status .lab-observation-history { white-space: normal; }
 .lab-compact-status .lab-observation-stage { background: #fff6e8; color: #865012; }
 .lab-compact-status .lab-observation-blocked,.lab-compact-status .lab-observation-risk { color: #865012; }
 .lab-results-table[data-result-view=monthly] { width: max-content; min-width: 100%; table-layout: auto; }
@@ -280,11 +284,10 @@ body.lab-drawer-open { overflow: hidden; }
     .lab-results-table:not([data-result-view=monthly]),.lab-results-table:not([data-result-view=monthly]) tbody { display: block; width: 100%; }
     .lab-results-table:not([data-result-view=monthly]) tr[data-experiment-id] { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 10px 12px; padding: 14px 0; border-bottom: 1px solid var(--line); }
     .lab-results-table:not([data-result-view=monthly]) td { display: block; border: 0; padding: 0; min-width: 0; }
-    .lab-results-table:not([data-result-view=monthly]) .lab-compact-identity { grid-column: span 2; }
-    .lab-results-table:not([data-result-view=monthly]) .lab-compact-status { justify-self: end; align-self: start; }
+    .lab-results-table:not([data-result-view=monthly]) .lab-compact-identity { grid-column: 1 / -1; }
+    .lab-results-table:not([data-result-view=monthly]) .lab-compact-status { grid-column: 1 / -1; align-self: start; }
     .lab-results-table:not([data-result-view=monthly]) .lab-compact-value::before { content: attr(data-label); display: block; margin-bottom: 4px; font-size: 10px; color: var(--muted); }
     .lab-results-table[data-result-view=risk] tr[data-experiment-id] { grid-template-columns: repeat(4,minmax(0,1fr)); }
-    .lab-results-table[data-result-view=risk] .lab-compact-identity { grid-column: span 3; }
     .lab-results-table[data-result-view=risk] .lab-compact-value { font-size: 11px; white-space: normal; }
     .lab-drawer { width: 100vw; padding: 16px; }
     .lab-drawer > .lab-drawer-heading,.lab-drawer > .lab-section-heading:first-child { top: -16px; margin: -16px -16px 16px; padding: 14px 16px; flex-direction: row; }

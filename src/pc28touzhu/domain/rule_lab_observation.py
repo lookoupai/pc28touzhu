@@ -33,7 +33,7 @@ def _roi(net, stake):
     return round(net / stake * 100, 6) if stake else None
 
 
-def _coverage(batch, *, now, observed_at, cutoff_at, first_observed_at):
+def observation_coverage(batch, *, now, observed_at, cutoff_at, first_observed_at):
     start, end, _ = report_window(batch, now=now)
     observed = local_time(observed_at)
     cutoff = local_time(cutoff_at)
@@ -96,13 +96,35 @@ def _underwater(daily, start, end):
     return longest, current
 
 
+def _trade_drawdown(days, stats, count, consistent, covered):
+    if not consistent or not covered:
+        return None, 'incomplete'
+    if not count:
+        return None, 'no_samples'
+    if count == stats['settled_count']:
+        return stats['max_drawdown_cents'], 'available'
+    equity = peak = maximum = last_issue = 0
+    for day in sorted(days, key=lambda row: row['stat_date']):
+        if not day['settled_count']:
+            continue
+        if (day.get('trade_count') != day['settled_count'] or not day.get('first_trade_issue')
+                or day['first_trade_issue'] <= last_issue):
+            return None, 'missing_path'
+        # A drawdown either stays inside this day or starts at an earlier peak.
+        maximum = max(maximum, day['trade_drawdown'], peak - (equity + day['trade_trough']))
+        peak = max(peak, equity + day['trade_peak'])
+        equity += day['net_cents']
+        last_issue = day['last_trade_issue']
+    return maximum, 'available'
+
+
 def build_observation(batch, stats, daily, *, window, now, observed_at=None, cutoff_at=None,
                       first_observed_at=None, pending_days=None, history_totals=None,
-                      legacy_engine=False, study_comparable=True):
+                      legacy_engine=False, study_comparable=True, progress_end=None, trend_end=None):
     """Return one compact view; supplied batch/window/daily objects are never mutated."""
     start = date.fromisoformat(window['start_date'])
     end = date.fromisoformat(window['end_date'])
-    actual_start, actual, covered = _coverage(batch, now=now, observed_at=observed_at,
+    actual_start, actual, covered = observation_coverage(batch, now=now, observed_at=observed_at,
         cutoff_at=cutoff_at, first_observed_at=first_observed_at)
     pending_days = pending_days or {}
     selected = [row for row in daily if window['start_date'] <= row['stat_date'] <= window['end_date']]
@@ -159,6 +181,17 @@ def build_observation(batch, stats, daily, *, window, now, observed_at=None, cut
     history_totals = history_totals or {}
     consistent = all(history_totals.get(key, 0) == stats.get(key, 0)
                      for key in ('settled_count', 'stake_cents', 'net_cents'))
+    progress = None
+    if progress_end:
+        month_start = progress_end.replace(day=1)
+        through = min(actual, progress_end) if actual and actual >= month_start else None
+        days = [row for row in daily if through and month_start.isoformat() <= row['stat_date'] <= through.isoformat()
+                and row['settled_count']]
+        progress = dict(month=month_start.strftime('%Y-%m'), through_date=through.isoformat() if through else None,
+                        settled_count=sum(row['settled_count'] for row in days), betting_days=len(days),
+                        net_cents=sum(row['net_cents'] for row in days), stake_cents=sum(row['stake_cents'] for row in days),
+                        pending_count=sum(n for stamp,n in pending_days.items()
+                                          if month_start.isoformat() <= stamp <= progress_end.isoformat()))
     skips = {key: value for key, value in (batch.get('skip_counts') or {}).items() if value}
     cursor = batch.get('cursor') or {}
     continuation = batch.get('continuation') or {}
@@ -182,8 +215,15 @@ def build_observation(batch, stats, daily, *, window, now, observed_at=None, cut
         available_months=sum(bool(row['settled_count'] and actual and row['month'] <= actual.strftime('%Y-%m')) for row in months),
         complete_months=sum(bool(row['complete_month'] and row['settled_count']) for row in months),
         has_partial=has_partial, period_reached=period_reached)
+    trade_amount, trade_status = _trade_drawdown(selected, stats, count, consistent,
+        period_reached and start >= actual_start and not blockers)
+    trend_end = trend_end or end
+    def fortnight(last):
+        return _period(daily, pending_days, last-timedelta(days=13), last, actual_start=actual_start, covered=covered)
     return dict(version=1, original_stake_cents=batch['stake_cents'], window=result_window, months=months,
+        progress_month=progress, trend=dict(recent=fortnight(trend_end), previous=fortnight(trend_end-timedelta(days=14))),
         summary=dict(net_cents=net, stake_cents=sum(row['stake_cents'] for row in selected), settled_count=count,
+            trade_drawdown_cents=trade_amount, trade_drawdown_status=trade_status,
             min_month_roi_percent=round(min(rois), 6) if rois else None,
             roi_spread_pp=round(max(rois)-min(rois), 6) if len(rois) >= 2 else None,
             min_month_count=min(row['settled_count'] for row in months),
@@ -193,7 +233,6 @@ def build_observation(batch, stats, daily, *, window, now, observed_at=None, cut
             worst_day_cents=min((row['net_cents'] for row in selected if row['settled_count'] > 0), default=None),
             best_three_days_cents=best_three, net_without_best_three_days_cents=net-best_three,
             longest_underwater_days=longest, current_underwater_days=current, recovery_left_censored=left_censored),
-        recent=_period(daily, pending_days, end-timedelta(days=13), end, actual_start=actual_start, covered=covered),
-        previous=_period(daily, pending_days, end-timedelta(days=27), end-timedelta(days=14), actual_start=actual_start, covered=covered),
+        recent=fortnight(end), previous=fortnight(end-timedelta(days=14)),
         quality=dict(blockers=blockers, warnings=warnings, input_warnings=skips,
                      history_consistent=consistent, study_comparable=bool(study_comparable)))

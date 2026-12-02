@@ -23,6 +23,7 @@ from pc28touzhu.services.rule_lab_service import RuleLabService
 from pc28touzhu.services.rule_lab_source import RuleLabSource
 from pc28touzhu.services.rule_lab_store import RuleLabStore
 from tests.rule_lab_ui_server import QuietHandler
+from tests.test_rule_lab_comparison import existing_legacy_group
 from tests.test_rule_lab_resources import FakeResources
 from tests.test_rule_lab_risk import policy
 from tests.test_rule_lab_source import SourceFixture
@@ -84,6 +85,8 @@ def main():
         batch = store.create_batch(1, config, '本地测试来源', build_experiments('big_small'), now=NOW)
         study = service.create_study(1, dict(source_batch_id=batch['id'], name='五方案观察列表', request_id='observation-dom-study'), now=NOW)['study']
         children = [child['batch_id'] for child in study['children']]
+        # The fixture seeds retained results from before comparison manifests.
+        existing_legacy_group(store, study['id'])
         seed_reports(store, [batch['id']] + children)
         repo = DatabaseRepository(str(root / 'main.db')); repo.initialize_database()
         admin = repo.create_user_record(username='observation-admin', role='admin')

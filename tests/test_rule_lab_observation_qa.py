@@ -199,6 +199,44 @@ class ObservationAdversarialTests(unittest.TestCase):
         self.assertTrue(observed['summary']['recovery_left_censored'])
         self.assertEqual(observed['months'][0]['daily_close_drawdown_cents'], 100)
 
+    def test_month_start_keeps_history_progress_and_latest_complete_day_separate(self):
+        bid = self.fixture([day('2026-09-11', 90), day('2026-10-11', 200),
+                            day('2026-10-31', -100), day('2026-11-01', 50)],
+                           start='2026-09-01', end='2026-11-02', through='2026-11-02', status='running')
+        observed = self.observed(bid, months=2, partial=False)
+        self.assertEqual(observed['window']['complete_months'], 2)
+        self.assertEqual(observed['summary']['net_cents'], 190)
+        self.assertEqual(observed['progress_month']['settled_count'], 1)
+        self.assertEqual(observed['progress_month']['through_date'], '2026-11-02')
+        self.assertEqual(observed['progress_month']['betting_days'], 1)
+        self.assertEqual(observed['trend']['recent']['end_date'], '2026-11-01')
+        self.assertEqual(observed['trend']['recent']['settled_count'], 2)
+        self.assertEqual(observed['trend']['previous']['end_date'], '2026-10-18')
+        self.assertEqual(observed['recent']['end_date'], '2026-10-31')
+
+    def test_cross_month_trade_path_and_legacy_day_coverage(self):
+        bid = self.fixture([day('2026-09-15', -5000)], start='2026-09-01', count=1)
+        eid = self.eid(bid)
+        with sqlite3.connect(self.store.db_path) as c:
+            stats=json.loads(c.execute('SELECT stats_json FROM lab_experiments WHERE id=?',(eid,)).fetchone()[0])
+            for issue,(stamp,net) in enumerate([('2026-10-31',400),('2026-10-31',-150),
+                                                ('2026-11-01',-200),('2026-11-01',300)],1):
+                self.store._daily(c,eid,stamp,trade_issue=issue,settled_count=1,stake_cents=500,net_cents=net)
+                stats['stake_cents']+=500
+                stats['settled_count']+=1
+                stats['net_cents']+=net
+            c.execute('UPDATE lab_experiments SET stats_json=? WHERE id=?',(json.dumps(stats),eid))
+        observed = self.observed(bid)
+        self.assertEqual(observed['summary']['max_month_drawdown_cents'], 0)
+        self.assertEqual(observed['summary']['trade_drawdown_cents'], 350)
+        self.assertEqual(self.observed(bid,months=1)['summary']['trade_drawdown_cents'], 200)
+        with sqlite3.connect(self.store.db_path) as c:
+            c.execute("UPDATE lab_daily SET trade_count=1 WHERE stat_date='2026-10-31'")
+        partial = self.observed(bid)['summary']
+        self.assertEqual(partial['trade_drawdown_status'], 'missing_path')
+        self.assertIsNone(partial['trade_drawdown_cents'])
+        self.assertEqual(self.observed(bid,months=3)['summary']['trade_drawdown_cents'], 5000)
+
     def test_incomplete_last_target_day_is_not_a_completed_fourteen_day_interval(self):
         bid = self.fixture([day('2026-10-01', 100), day('2026-11-27', 100)], status='running')
         with sqlite3.connect(self.store.db_path) as c:

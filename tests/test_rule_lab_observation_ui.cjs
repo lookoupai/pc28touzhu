@@ -48,7 +48,10 @@ async function until(check,label,timeout=15000){const end=Date.now()+timeout;whi
   assert.ok(el('labObservationPanel'));
   assert.equal(el('labObservationMonths').value,'2');assert.equal(el('labObservationMinimumRoi').value,'3');
   assert.equal(el('labObservationMinimumCount').value,'200');assert.equal(el('labObservationMinimumDays').value,'10');
-  assert.equal(el('labObservationPartial').value,'true');
+  assert.equal(el('labObservationPartial').value,'false');
+  assert.match(rows()[0].textContent,/9月–10月 历史不足/);
+  assert.match(rows()[0].textContent,/11月ROI .*暂达线.*300\/200 笔/);
+  fill('labObservationPartial','true');await apply();
   assert.equal(rows().length,20);assert.match(rows()[0].textContent,/阶段达标/);assert.match(el('labResultMeta').textContent,/2026-11-27/);
   assert.match(rows()[1].textContent,/3\.00%/);assert.match(rows()[1].textContent,/未达标/,'2.995% rounded display must not satisfy 3%');
   assert.match(rows()[2].textContent,/样本不足/);assert.match(rows()[3].textContent,/样本不足/);
@@ -78,7 +81,7 @@ async function until(check,label,timeout=15000){const end=Date.now()+timeout;whi
   const settingsBefore=dom.window.localStorage.getItem(preferenceKey),invalidRequests=requests.length;
   fill('labObservationMonths',13);fire('labObservationForm','submit');assert.match(el('labObservationFeedback').textContent,/月份|月数/);assert.equal(el('labObservationMonths').getAttribute('aria-invalid'),'true');assert.equal(requests.length,invalidRequests);assert.equal(dom.window.localStorage.getItem(preferenceKey),settingsBefore);
   fill('labObservationMonths',2);fill('labObservationMinimumRoi','1e300');fire('labObservationForm','submit');assert.match(el('labObservationFeedback').textContent,/收益率/);assert.equal(requests.length,invalidRequests);
-  el('labObservationReset').click();await until(()=>!el('labObservationApply').disabled&&!el('labRefreshButton').disabled,'reset');assert.equal(el('labObservationMonths').value,'2');assert.equal(el('labObservationMatchesOnly').checked,false);assert.equal(el('labObservationHighlight').value,'red');assert.match(rows()[0].textContent,/阶段达标/);
+  el('labObservationReset').click();await until(()=>!el('labObservationApply').disabled&&!el('labRefreshButton').disabled,'reset');assert.equal(el('labObservationMonths').value,'2');assert.equal(el('labObservationMatchesOnly').checked,false);assert.equal(el('labObservationHighlight').value,'red');assert.match(rows()[0].textContent,/历史不足/);
   // Responses for an earlier window must never win a race with a newer apply.
   delayMonths='3';fill('labObservationMonths',3);fire('labObservationForm','submit');await until(()=>releaseDelay,'held first window response');
   delayMonths=null;fill('labObservationMonths',1);fill('labObservationPartial','false');fire('labObservationForm','submit');
@@ -87,6 +90,7 @@ async function until(check,label,timeout=15000){const end=Date.now()+timeout;whi
   // Failed window reads retain and label the prior actual display settings.
   failMonths='6';fill('labObservationMonths',6);fire('labObservationForm','submit');await until(()=>!el('labObservationApply').disabled,'failed read');assert.match(el('labObservationFeedback').textContent,/读取|失败|中断/);assert.match(el('labObservationActiveSummary').textContent,/1个月/);assert.match(rows()[0].textContent,/完整月达标/);failMonths=null;
   el('labObservationReset').click();await until(()=>!el('labObservationApply').disabled&&!el('labRefreshButton').disabled,'reset after failure');
+  fill('labObservationPartial','true');await apply();
   const optionalRequests=requests.length;
   fill('labObservationMaximumMonthlyDrawdownUnits',0);await apply();assert.match(rows()[0].textContent,/收益达标.*需关注/);assert.match(rows()[0].querySelector('.lab-observation-tag').title,/月回撤超限/);assert.match(el('labObservationActiveSummary').textContent,/回撤.*0\.00.*注/);
   fill('labObservationMaximumMonthlyDrawdownUnits','');fill('labObservationMaximumUnderwaterDays',0);await apply();assert.match(rows()[0].querySelector('.lab-observation-tag').title,/回撤持续超限/);assert.match(el('labObservationActiveSummary').textContent,/持续.*0.*天/);

@@ -12,7 +12,7 @@
     const riskEditors={};
     const extensions={};const drawerExtensions=new Map();let templateCatalog=[];
     const pageSize = 20;
-    const observationDefaults=Object.freeze({version:1,months:2,includePartial:true,minimumRoi:3,minimumCount:200,minimumDays:10,
+    const observationDefaults=Object.freeze({version:1,months:2,includePartial:false,minimumRoi:3,minimumCount:200,minimumDays:10,
         maximumSpread:null,maximumMonthlyDrawdownUnits:null,maximumUnderwaterDays:null,highlight:'red',matchesOnly:false,showRuntime:false});
     const observationPreferenceKey='ruleLabObservation:v1';
     const observationFields={months:'labObservationMonths',includePartial:'labObservationPartial',minimumRoi:'labObservationMinimumRoi',
@@ -178,7 +178,8 @@
     }
     function renderObservationSettings() {
         $('labObservationActiveSummary').textContent='当前显示：'+observationRuleText(state.observation.settings);
-        $('labQuickObservationSummary').textContent='近'+state.observation.settings.months+'个月 · 每月 ≥ '+money(state.observation.settings.minimumRoi)+'%';
+        const settings=state.observation.settings;
+        $('labQuickObservationSummary').textContent='近'+settings.months+'个月'+(settings.includePartial?'（含未完整月）':'（仅完整月）')+' · 每月 ≥ '+money(settings.minimumRoi)+'%';
         $('labQuickMatchesOnly').checked=state.observation.settings.matchesOnly;
     }
     function initializeObservation() {
@@ -212,7 +213,12 @@
             const summary=o.summary;
             if(!summary||!integer(summary.net_cents)||!integer(summary.stake_cents)||!integer(summary.settled_count)||!integer(summary.min_month_count)||!integer(summary.min_month_days)||!nullable(summary.min_month_drawdown_cents)||!nullable(summary.max_month_drawdown_cents)||!nullable(summary.net_without_best_three_days_cents)||!nullable(summary.best_three_days_cents)||!nullable(summary.longest_underwater_days)||!nullable(summary.current_underwater_days)||typeof summary.recovery_left_censored!=='boolean')fail();
             if(!o.quality||!Array.isArray(o.quality.blockers)||!Array.isArray(o.quality.warnings)||o.quality.blockers.some(x=>typeof x!=='string')||o.quality.warnings.some(x=>typeof x!=='string'))fail();
-            for(const period of [o.recent,o.previous])if(!period||typeof period.available!=='boolean'||!date(period.start_date)||!date(period.end_date)||!nullable(period.stake_cents)||!nullable(period.net_cents)||!nullable(period.settled_count))fail();
+            if(!['available','incomplete','no_samples','missing_path'].includes(summary.trade_drawdown_status)
+                ||!nullable(summary.trade_drawdown_cents)||(summary.trade_drawdown_status==='available')!==(summary.trade_drawdown_cents!==null))fail();
+            const p=o.progress_month;
+            if(p!==null&&(!p||!/^\d{4}-(?:0[1-9]|1[0-2])$/.test(p.month)||p.through_date!==null&&!date(p.through_date)
+                ||![p.settled_count,p.betting_days,p.pending_count,p.stake_cents,p.net_cents].every(integer)))fail();
+            for(const period of [o.recent,o.previous,o.trend?.recent,o.trend?.previous])if(!period||typeof period.available!=='boolean'||!date(period.start_date)||!date(period.end_date)||!nullable(period.stake_cents)||!nullable(period.net_cents)||!nullable(period.settled_count))fail();
         }
     }
     async function applyObservation() {
@@ -355,11 +361,40 @@
         state.layout.view=view;renderResults();renderStudyResults();renderLayout();updateControls();
     }
     function compactColumnCount(rows) {return state.layout.view==='overview'?5:state.layout.view==='risk'?6:2+(rows[0]?.observation?.months.length||state.observation.settings.months);}
+    function monthRange(w) {
+        const label=month=>Number(month.slice(5))+'月';
+        if(w.start_month===w.end_month)return label(w.end_month);
+        if(w.start_month.slice(0,4)!==w.end_month.slice(0,4))return w.start_month+'–'+w.end_month;
+        return label(w.start_month)+'–'+label(w.end_month);
+    }
+    function progressText(o) {
+        const p=o?.progress_month,s=state.observation.settings;
+        if(!p)return '';
+        const month=Number(p.month.slice(5))+'月';
+        if(!p.through_date)return month+'尚未观察';
+        const sample=p.settled_count+'/'+s.minimumCount+' 笔 · '+p.betting_days+'/'+s.minimumDays+' 个投注日';
+        let status='样本积累中';
+        if(o.quality.blockers.some(code=>code!=='window_pending'))status='数据待核对';
+        else if(p.pending_count)status='待结算';
+        else if(p.settled_count>=s.minimumCount&&p.betting_days>=s.minimumDays&&p.stake_cents>0){
+            const meets=BigInt(p.net_cents)*10000n>=BigInt(Math.round(s.minimumRoi*100))*BigInt(p.stake_cents);
+            status='ROI '+percent(100*p.net_cents/p.stake_cents)+(meets?' 暂达线':' 暂低于门槛');
+        }
+        return month+status+' · '+sample;
+    }
     function compactStatus(item) {
         const assessment=assessObservation(item),cell=element('td',null,'lab-compact-status');
-        cell.dataset.label='观察状态';const tag=element('span',assessment.label,'lab-observation-tag lab-observation-'+assessment.kind);
+        const o=item.observation,history=assessment.kind==='history'?' · '+assessment.reason:'';
+        const label=o?monthRange(o.window)+' '+assessment.label+history:assessment.label;
+        cell.dataset.label='观察状态';const tag=element('span',label,'lab-observation-tag lab-observation-'+assessment.kind);
         if(assessment.kind==='match')tag.dataset.highlight=state.observation.settings.highlight;
-        tag.title=assessment.reason;tag.setAttribute('aria-label',assessment.label+(assessment.reason?'：'+assessment.reason:''));cell.append(tag);return cell;
+        tag.title=assessment.reason;tag.setAttribute('aria-label',label+(assessment.reason?'：'+assessment.reason:''));cell.append(tag);
+        if(o?.progress_month){
+            const progress=element('small',progressText(o),'lab-stat-note');
+            progress.title=o.progress_month.through_date?'已处理至 '+o.progress_month.through_date:'尚未处理到该月';
+            cell.append(progress);
+        }
+        return cell;
     }
     function compactValue(value,label,className='') {const cell=element('td',value,'lab-compact-value '+className);cell.dataset.label=label;return cell;}
     function favoriteBadge(identity,item) {
@@ -376,12 +411,15 @@
     }
     function renderCompactTable(tableId,body,rows,study) {
         const table=$(tableId),view=state.layout.view;table.dataset.resultView=view;
-        const metric=state.layout.monthlyMetric,months=(rows[0]||(study?state.studyRows[0]:state.experiments[0]))?.observation?.months||[];
+        const observation=(rows[0]||(study?state.studyRows[0]:state.experiments[0]))?.observation;
+        const metric=state.layout.monthlyMetric,months=observation?.months||[];
         const headings=view==='overview'?['条件 / 赔率','观察状态','最低月 ROI','最高月回撤（日结）','窗口净利']:
-            view==='risk'?['条件 / 赔率','观察状态','最大月回撤（日结）','回撤持续 / 未恢复','去掉最佳3天净利','末14天 / 前14天 ROI']:
+            view==='risk'?['条件 / 赔率','观察状态','窗口内最大回撤金额（逐笔）','回撤天数（日结）','去掉最佳3天净利','近14天 / 此前14天 ROI']:
             ['条件 / 赔率','观察状态',...months.map(month=>month.month+(metric==='roi'?' ROI':' 日结回撤'))];
         const head=element('tr');headings.forEach(text=>{const th=element('th',text);th.scope='col';head.append(th);});table.querySelector('thead').replaceChildren(head);
-        table.querySelector('caption').textContent=view==='overview'?'观察窗口内统计；点选条件查看详情。':view==='risk'?'窗口内日结统计；回撤持续含尚未恢复时段。':'* 未完整月；— 无可用数据。';
+        const trend=observation?.trend;
+        const riskCaption=trend?'近期 ROI：'+trend.recent.start_date+' 至 '+trend.recent.end_date+'，对比 '+trend.previous.start_date+' 至 '+trend.previous.end_date+'。回撤按所选观察窗口计算。':'回撤按所选观察窗口计算。';
+        table.querySelector('caption').textContent=view==='overview'?'观察窗口内统计；点选条件查看详情。':view==='risk'?riskCaption:'* 未完整月；— 无可用数据。';
         body.replaceChildren();
         for(const item of rows){
             const row=element('tr'),id=item.id||item.experiment_id,o=item.observation,assessment=assessObservation(item);
@@ -397,11 +435,21 @@
             }else if(view==='monthly'){
                 for(const month of o?.months||[]){const value=metric==='roi'?(month.stake_cents>0?percent(month.net_cents/month.stake_cents*100):'—'):(month.daily_close_drawdown_cents===null?'—':money(month.daily_close_drawdown_cents/100));row.append(compactValue(value+(month.complete_month?'':' *'),month.month));}
             }else{
-                const max=o?.summary.max_month_drawdown_cents,days=o?.summary.longest_underwater_days,current=o?.summary.current_underwater_days;
-                row.append(compactValue(max===null||max===undefined?'—':money(max/100),'月回撤'),
-                    compactValue(days===null||days===undefined?'—':days+' / '+(current??'—')+'天','持续 / 未恢复'),
+                const summary=o?.summary,amount=summary?.trade_drawdown_cents,days=summary?.longest_underwater_days,current=summary?.current_underwater_days;
+                const unavailable={incomplete:'覆盖不足或数据待核对',missing_path:'历史缺少逐笔记录',no_samples:'窗口内无结算'};
+                const drawdown=compactValue(amount==null?'—':money(amount/100),'窗口最大回撤（逐笔）');
+                if(amount==null&&summary)drawdown.append(element('small',unavailable[summary.trade_drawdown_status],'lab-stat-note'));
+                const recovery=compactValue(days==null?'—':'最长 '+days+' 天','回撤天数（日结）');
+                if(current!=null)recovery.append(element('small',current?'期末未恢复 '+current+' 天':'期末已在高点','lab-stat-note'));
+                const roi=compactValue('','近14天 / 此前14天 ROI');
+                for(const [key,label] of [['recent','近14天'],['previous','此前14天']]){
+                    const p=o?.trend?.[key];
+                    const value=p?.available?(p.stake_cents?percent(100*p.net_cents/p.stake_cents):'—')+' · '+p.settled_count+' 笔':'— 数据未齐';
+                    roi.append(element('span',label+' '+value,'lab-period-value'));
+                }
+                row.append(drawdown,recovery,
                     compactValue(o?.summary.net_without_best_three_days_cents===null||!o?'—':money(o.summary.net_without_best_three_days_cents/100,true),'去掉最佳3天'),
-                    compactValue([o?.recent,o?.previous].map(period=>period?.available&&period.stake_cents>0?percent(period.net_cents/period.stake_cents*100):'—').join(' / '),'末14 / 前14天'));
+                    roi);
             }
             row.addEventListener('click',event=>{if(!event.target.closest('button,a,input,select,summary'))button.click();});
             row.addEventListener('keydown',event=>{if(event.target===row&&(event.key==='Enter'||event.key===' ')){event.preventDefault();button.click();}});
@@ -921,6 +969,7 @@
         $("labDetailTitle").textContent=conditionName(item.condition)+' · '+settlementName(item);
         const assessment=assessObservation(item),o=item.observation;
         $("labDetailObservation").textContent=assessment.label+(assessment.reason?' · '+assessment.reason:'')+(o?' · 观察窗口 '+o.window.start_date+'～'+o.window.end_date+'；实际至 '+(o.window.actual_through_date||'尚未处理')+(o.summary.recovery_left_censored?'。窗口内回撤持续按日结计算，窗口前高点未纳入。':''):'');
+        if(o?.progress_month)$('labDetailObservation').append(element('span',progressText(o)+(o.progress_month.through_date?'（截至 '+o.progress_month.through_date+'）':''),'lab-period-value'));
         $("labDetailRuntime").replaceChildren(observationRuntime(item,known));
         $("labDetailComparison").hidden=!item.variant_key;$("labDetailComparison").replaceChildren();
         if(item.variant_key)putSummary($("labDetailComparison"),[['累计 · Δ净利',money(item.delta_net_profit,true)],['累计 · ΔROI',item.delta_roi_pp===null?'—':money(item.delta_roi_pp,true)+'pp'],['累计 · Δ回撤',money(item.delta_drawdown,true)]]);

@@ -87,6 +87,10 @@ class ResultsOnlyStoreTests(unittest.TestCase):
         self.assertEqual(detail.get('detail_policy'), 'results_only')
         self.assertEqual(detail.get('retention_version'), 1)
         self.assertEqual(detail.get('pending_count'), 0)
+        with sqlite3.connect(self.path) as c:
+            path=c.execute('SELECT trade_count,trade_peak,trade_trough,trade_drawdown,'
+                           'first_trade_issue,last_trade_issue FROM lab_daily WHERE experiment_id=?',(eid,)).fetchone()
+        self.assertEqual(path,(3,200,0,200,1000,1002))
 
     def test_restart_repeated_decision_and_outcome_cannot_recreate_profit(self):
         bid, eid = self.create()
