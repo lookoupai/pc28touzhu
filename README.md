@@ -212,7 +212,7 @@ TG_REPORT_TIMEZONE=Asia/Shanghai
 
 说明：
 
-- 不传 `executor_id` 时，默认管理 `platform + source-sync + auto-trigger + auto-settlement + alert + telegram-bot + telegram-report` 七个服务
+- 不传 `executor_id` 时，默认管理 `platform + source-sync + auto-trigger + auto-settlement + alert + telegram-bot + telegram-report + rule-lab` 八个服务
 - 传入 `executor_id` 时，会额外管理对应执行器实例
 - `./pc28 executor executor-001` 会以常驻模式运行真实执行器
 

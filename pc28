@@ -56,7 +56,7 @@ usage() {
   ./pc28 test
 
 说明:
-  - systemd 命令默认管理 platform + source-sync + auto-trigger + auto-settlement + alert + telegram-bot + telegram-report
+  - systemd 命令默认管理 platform + source-sync + auto-trigger + auto-settlement + alert + telegram-bot + telegram-report + rule-lab
   - 传入 executor_id 后会额外管理执行器实例
   - 本地运行默认 executor_id: ${default_executor_id}
 

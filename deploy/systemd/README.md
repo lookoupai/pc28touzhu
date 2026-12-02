@@ -26,7 +26,7 @@
 ./pc28 settlement
 ```
 
-不传 `executor-001` 时，默认管理 `platform + source-sync + auto-trigger + auto-settlement + alert + telegram-bot + telegram-report` 七个服务。
+默认管理 `platform + source-sync + auto-trigger + auto-settlement + alert + telegram-bot + telegram-report + rule-lab` 八个服务。传入 `executor-001` 时额外管理该执行器。规则实验室的源库路径见[部署配置](../../docs/RULE_LAB.md#部署配置)。
 
 ## 手动安装
 

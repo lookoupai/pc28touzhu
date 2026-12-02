@@ -7,13 +7,16 @@ SYSTEMD_SOURCE_DIR="${PROJECT_ROOT}/deploy/systemd"
 SYSTEMD_TARGET_DIR="/etc/systemd/system"
 ENV_FILE="${PROJECT_ROOT}/.env"
 
-PLATFORM_SERVICE="pc28touzhu-platform.service"
-SOURCE_SYNC_SERVICE="pc28touzhu-source-sync.service"
-AUTO_TRIGGER_SERVICE="pc28touzhu-auto-trigger.service"
-ALERT_SERVICE="pc28touzhu-alert-notifier.service"
-BOT_SERVICE="pc28touzhu-telegram-bot.service"
-REPORT_SERVICE="pc28touzhu-telegram-report.service"
-AUTO_SETTLEMENT_SERVICE="pc28touzhu-pc28-auto-settlement.service"
+BASE_SERVICES=(
+    pc28touzhu-platform.service
+    pc28touzhu-source-sync.service
+    pc28touzhu-auto-trigger.service
+    pc28touzhu-pc28-auto-settlement.service
+    pc28touzhu-alert-notifier.service
+    pc28touzhu-telegram-bot.service
+    pc28touzhu-telegram-report.service
+    pc28touzhu-rule-lab.service
+)
 EXECUTOR_TEMPLATE="pc28touzhu-telegram-executor@.service"
 
 usage() {
@@ -27,7 +30,7 @@ usage() {
   "${PROJECT_ROOT}/deploy/systemd/pc28ctl.sh" logs [executor_id]
 
 说明:
-  - 默认管理 platform + source-sync + auto-trigger + auto-settlement + alert + telegram-bot + telegram-report 七个服务
+  - 默认管理 platform + source-sync + auto-trigger + auto-settlement + alert + telegram-bot + telegram-report + rule-lab 八个服务
   - 传入 executor_id 后会额外管理对应执行器实例
   - 例如: sudo "${PROJECT_ROOT}/deploy/systemd/pc28ctl.sh" up "executor-001"
 EOF
@@ -57,13 +60,7 @@ executor_service_name() {
 
 collect_services() {
     local executor_id="${1:-}"
-    printf "%s\n" "${PLATFORM_SERVICE}"
-    printf "%s\n" "${SOURCE_SYNC_SERVICE}"
-    printf "%s\n" "${AUTO_TRIGGER_SERVICE}"
-    printf "%s\n" "${AUTO_SETTLEMENT_SERVICE}"
-    printf "%s\n" "${ALERT_SERVICE}"
-    printf "%s\n" "${BOT_SERVICE}"
-    printf "%s\n" "${REPORT_SERVICE}"
+    printf "%s\n" "${BASE_SERVICES[@]}"
     if [[ -n "${executor_id}" ]]; then
         executor_service_name "${executor_id}"
     fi
@@ -72,14 +69,13 @@ collect_services() {
 sync_units() {
     require_root
     require_env_file
-    cp -f "${SYSTEMD_SOURCE_DIR}/${PLATFORM_SERVICE}" "${SYSTEMD_TARGET_DIR}/${PLATFORM_SERVICE}"
-    cp -f "${SYSTEMD_SOURCE_DIR}/${SOURCE_SYNC_SERVICE}" "${SYSTEMD_TARGET_DIR}/${SOURCE_SYNC_SERVICE}"
-    cp -f "${SYSTEMD_SOURCE_DIR}/${AUTO_TRIGGER_SERVICE}" "${SYSTEMD_TARGET_DIR}/${AUTO_TRIGGER_SERVICE}"
-    cp -f "${SYSTEMD_SOURCE_DIR}/${AUTO_SETTLEMENT_SERVICE}" "${SYSTEMD_TARGET_DIR}/${AUTO_SETTLEMENT_SERVICE}"
-    cp -f "${SYSTEMD_SOURCE_DIR}/${ALERT_SERVICE}" "${SYSTEMD_TARGET_DIR}/${ALERT_SERVICE}"
-    cp -f "${SYSTEMD_SOURCE_DIR}/${BOT_SERVICE}" "${SYSTEMD_TARGET_DIR}/${BOT_SERVICE}"
-    cp -f "${SYSTEMD_SOURCE_DIR}/${REPORT_SERVICE}" "${SYSTEMD_TARGET_DIR}/${REPORT_SERVICE}"
-    cp -f "${SYSTEMD_SOURCE_DIR}/${EXECUTOR_TEMPLATE}" "${SYSTEMD_TARGET_DIR}/${EXECUTOR_TEMPLATE}"
+    if [[ ! -d "${PROJECT_ROOT}/data/rule_lab" ]]; then
+        install -d -o www -g www -m 0750 "${PROJECT_ROOT}/data/rule_lab"
+    fi
+    local unit
+    for unit in "${BASE_SERVICES[@]}" "${EXECUTOR_TEMPLATE}"; do
+        cp -f "${SYSTEMD_SOURCE_DIR}/${unit}" "${SYSTEMD_TARGET_DIR}/${unit}"
+    done
     systemctl daemon-reload
 }
 
