@@ -407,16 +407,37 @@
         }
         updateControls();
     }
+    function returnChangeCell(trend) {
+        const cell=compactValue('暂无法比较','近两周投注收益率变化');
+        if(!trend)return cell;
+        const {previous,recent}=trend;
+        const rate=p=>p.available&&p.stake_cents>0?100*(p.net_cents/p.stake_cents):null;
+        const earlier=rate(previous),later=rate(recent);
+        if(earlier!==null&&later!==null){
+            const difference=later-earlier;
+            const magnitude=Math.abs(difference);
+            cell.textContent=difference===0?'持平':(difference>0?'上升':'下降')+
+                (magnitude<0.005?'不足 0.01':' '+money(magnitude))+' 个百分点';
+        }
+        const crossYear=previous.start_date.slice(0,4)!==recent.end_date.slice(0,4);
+        for(const p of [previous,recent]){
+            const dates=crossYear?p.start_date+' 至 '+p.end_date:p.start_date.slice(5)+' 至 '+p.end_date.slice(5);
+            let value='数据未齐';
+            if(p.available)value=p.settled_count===0?'无结算':percent(rate(p))+' · '+p.settled_count+' 笔';
+            cell.append(element('small',dates+'　'+value,'lab-stat-note'));
+        }
+        return cell;
+    }
     function renderCompactTable(tableId,body,rows,study) {
         const table=$(tableId),view=state.layout.view;table.dataset.resultView=view;
         const observation=(rows[0]||(study?state.studyRows[0]:state.experiments[0]))?.observation;
         const metric=state.layout.monthlyMetric,months=observation?.months||[];
         const headings=view==='overview'?['条件 / 赔率','观察状态','最低月 ROI','最高月回撤（日结）','窗口净利']:
-            view==='risk'?['条件 / 赔率','观察状态','最大回撤金额（逐笔）','回撤天数（日结）','去掉最佳3天净利','近14天 / 此前14天 ROI']:
+            view==='risk'?['条件 / 赔率','观察状态','最大回撤金额（逐笔）','回撤天数（日结）','去掉最佳3天净利','近两周投注收益率变化']:
             ['条件 / 赔率','观察状态',...months.map(month=>month.month+(metric==='roi'?' ROI':' 日结回撤'))];
         const head=element('tr');headings.forEach(text=>{const th=element('th',text);th.scope='col';head.append(th);});table.querySelector('thead').replaceChildren(head);
         const trend=observation?.trend;
-        const riskCaption='逐笔金额取实验详情的累计成绩。回撤天数取观察窗口内已有日结。'+(trend?'近期 ROI：'+trend.recent.start_date+' 至 '+trend.recent.end_date+'，对比 '+trend.previous.start_date+' 至 '+trend.previous.end_date+'。':'');
+        const riskCaption='逐笔金额取实验详情的累计成绩。回撤天数取观察窗口内已有日结。'+(trend?'收益率比较截至 '+trend.recent.end_date+'，每段 14 天。':'');
         table.querySelector('caption').textContent=view==='overview'?'观察窗口内统计；点选条件查看详情。':view==='risk'?riskCaption:'* 未完整月；— 无可用数据。';
         body.replaceChildren();
         for(const item of rows){
@@ -440,15 +461,9 @@
                 if(summary?.recovery_start_date&&(summary.recovery_start_date!==o.window.start_date||summary.recovery_end_date!==o.window.end_date)){
                     recovery.append(element('small',summary.recovery_start_date+' 至 '+summary.recovery_end_date,'lab-stat-note'));
                 }
-                const roi=compactValue('','近14天 / 此前14天 ROI');
-                for(const [key,label] of [['recent','近14天'],['previous','此前14天']]){
-                    const p=o?.trend?.[key];
-                    const value=p?.available?(p.stake_cents?percent(100*p.net_cents/p.stake_cents):'—')+' · '+p.settled_count+' 笔':'— 数据未齐';
-                    roi.append(element('span',label+' '+value,'lab-period-value'));
-                }
                 row.append(drawdown,recovery,
                     compactValue(o?.summary.net_without_best_three_days_cents===null||!o?'—':money(o.summary.net_without_best_three_days_cents/100,true),'去掉最佳3天'),
-                    roi);
+                    returnChangeCell(o?.trend));
             }
             row.addEventListener('click',event=>{if(!event.target.closest('button,a,input,select,summary'))button.click();});
             row.addEventListener('keydown',event=>{if(event.target===row&&(event.key==='Enter'||event.key===' ')){event.preventDefault();button.click();}});

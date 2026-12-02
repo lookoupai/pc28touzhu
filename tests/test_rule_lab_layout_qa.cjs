@@ -100,6 +100,14 @@ function visible(node){for(let current=node;current;current=current.parentElemen
   el('labViewRisk').click();assert.ok(el('labResultsTable').querySelectorAll('thead th').length<=6);
   assert.equal(textOf(el('labResultsTable').querySelectorAll('thead th')[2]),'最大回撤金额（逐笔）');
   assert.equal(textOf(rows('labResultsBody')[0].children[2]),first.max_drawdown.toFixed(2));
+  const change=rows('labResultsBody')[0].children[5],{previous,recent}=observed.trend;
+  const difference=100*(recent.net_cents/recent.stake_cents-previous.net_cents/previous.stake_cents);
+  assert.equal(change.dataset.label,'近两周投注收益率变化');
+  assert.equal(change.firstChild.textContent,(difference>0?'上升 ':'下降 ')+Math.abs(difference).toFixed(2)+' 个百分点');
+  for(const [i,p] of [previous,recent].entries()){
+   assert.ok(change.children[i].textContent.includes(p.start_date.slice(5)+' 至 '+p.end_date.slice(5)));
+   assert.ok(change.children[i].textContent.includes(p.settled_count+' 笔'));
+  }
   assert.match(textOf(rows('labResultsBody')[0]),new RegExp((observed.summary.net_without_best_three_days_cents/100).toFixed(2).replace('.','\\.')));
   el('labViewOverview').click();assertFiveColumns('labResultsTable','labResultsBody');assert.equal(requests.length,baseRequests,'Three views and month metric switch are purely local');
 
