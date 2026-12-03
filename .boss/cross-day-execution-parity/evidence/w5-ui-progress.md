@@ -1,0 +1,26 @@
+# W5 UI checkpoint
+Agent /root/lab, window01a23a46-b2d0-7cb0-af1e-06e48e47e9d6. Isolatedworktree /tmp/pc28-cross-day-parity-20261203. Backendcommitted9677e6a beforeUIassignment. Rootapprovedscopeextension services/rule_lab_bulk.py,ui/rule_lab_self_service.js andexistingtests/test_execution_conversion.py; laterauthorizedmappingroundtripfix rule_lab_auto_trigger.py. Nootherbackendchanges. No commits/deploy/production/networkexceptlocalhost/subagents.
+
+## Implementation
+- auto_triggers.js/html: newmanualrule usesexplicitv2draw/decision andfinancialbasis. Existingeditorstoresmetadata separately; absentv1staysabsent,explicit1stays1,v2allthreepreserved. V2datechoicefixed/disabled; routesinheritv2orcarrymatchingmetadata, finitebudget andbasisretained. Friendlyexecution_contract_locked409 message. Listshowscurrentrulevsselectedhistoricaldayandcutoverday separately. Originfrozenversionlabels.
+- Statistics: dailyRiskText namesfinancialvs predictionbasis accurately. dailySettlementText showspredictionlegcounts separatelyfrom completedfinanciallogicalgroups. Financialdenominatoronlyfinancial_hit+financial_miss; zerocompletedgroupsstillzeroevenrawhit1; unavailablev1financialdataexplicitlyunavailable, nofabricatedratio.
+- rule_lab.js: riskeditors preserveexactexecutionmetadata acrosslegacy/roundmodes. Newcreate andexplicitfork optcurrent; ordinaryedit/replayretainversionandnoflag. Risk summaries showversion/dates; currenteditorcopyexplainsdecisionday/startday/drawday, oldretainsoldmeaning. Newforkrequiresrerun andpreservesoriginalscores.
+- rule_lab_self_service.js visiblebulknewexperiment sendscurrentflag and currentExecution editorcontext evenwhenreadingoldpolicy/template; storedtemplate refs remainselected and backendresolves/freezeprovenance. Introexplainsthatoldresultsnotnewversionresults.
+- rule_lab_bulk.py optionalstrictboolean current_execution_contract passedintoexisting_resolve_definitionforbothpreview/create; absentkeepslegacyAPI. NewPythonbehaviorred/greenprovesfrozenlegacytemplate reference/versionkeptbutnewbatchv2 andinvalidflagtypesreject.
+- rule_lab_auto_trigger.js everypreview/create/retrypayloadincludescurrentflag. Sourceandtargetversionrows, oldfullblockedwithrealmanagementforkinstructions; conditionsonlyclear. Frozenoriginshowsexperiment/ruleversions.
+- Browserfixturemain/otherexperimentsnowv2; separatelegacybatch andlegacyrisktemplate added. Existingadoptionbrowseraddsassertionscurrentflagpreservedbylostresponseretry.
+
+## Validation completed
+- evidence/w5-ui-red.log: meaningfulDOMnewmanualrulemissingallthreefields.
+- newDOMnode tests/test_execution_contract_ui.cjs passed; tests existing test_rule_lab_auto_trigger_ui.cjs and test_rule_lab_auto_trigger_parity_ui.cjs passed (output capturedtool, notlogyet).
+- evidence/w5-browser.log node tests/test_execution_contract_browser.cjs passed afterfinalUIchanges: visiblebulkmanual/templatecreate, currentfullconversion, inactivecreate, realruleedit/readback, legacyblock/conditionsonly/newfork/originalpreserved, ordinaryv2definitioneditwithoutflag, mobile, zerodispatch.
+- evidence/w5-adoption-browser.log existing test_rule_lab_auto_trigger_browser.cjs passed: fulloriginalflowincludingreuse,twolegconditiononly,exactlostresponseretry,editor,origin,freeze,390mobile.
+- evidence/w5-cycle-ui.log node tests/test_cycle_ui.cjs passed all5groupsincludingrealWSGI+SQLite persistedfieldsandzerotasks.
+- evidence/w5-bulk-green.log PYTHONPATH=src python3 -m unittest tests.test_execution_conversion tests.test_rule_lab_self_service_api tests.test_rule_lab_self_service_qa -q =>31tests17.548sOK.
+- Actualscreenshot /tmp/pc28-execution-contract-ui-evidence/current-adoption.png visuallyinspected: cleanfitexistingdrawer. Other artifacts current-rule-editor.png,legacy-blocker.png,current-rule-mobile.png. Rootalsoinspectedadoptionandfoundfalseeditdifferencebelow.
+
+## Final freeze
+Rootnoticedunchangedfinancialbasisroundtripfalselyshows edited_risk/day_risk. Addedmeaningfulred test_current_preview_roundtrip_does_not_claim_required_financial_basis_was_edited in evidence/w5-preview-roundtrip-red.log. Fixedmappingexpectedanddraftfinancialbasisbeforecomparison forfullnew/reuse; conditiononlyunchanged. Targetedcommand tests.test_execution_conversion tests.test_rule_lab_auto_trigger_reuse tests.test_rule_lab_auto_trigger_qa -q passed41tests23.545s; evidence/w5-preview-roundtrip-green.log.
+New Chromium test rerun afterthischange passedandregeneratedscreenshots withoutfalsedifference. Finalartifactcapture explicitlyscrollsPreviewResultintoview; thatbrowserrunalsopassed. Nootherbroadtestsrepeated. All12touchedimplementation/testfiles0644; gitdiffcheckexit0. Sourcefrozennow, readyforrootindependentgate/commit. No commitsorproductionactions.
+
+Root-next/W6 note: Roothasindependent /tmp/pc28-cross-day-dual-probe.py and -state.jsonl findings martingaleretriggercooldown/rollroundprofitlifecycle needingW6fixes. UIownerhasnotmodifiedruntime; donotclaimwholeparitytaskcompleteuntilrootfinishesW6. CurrentturnhandoffisW5UIonly.

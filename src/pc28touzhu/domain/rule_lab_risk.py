@@ -4,7 +4,10 @@ from __future__ import annotations
 import copy
 from decimal import Decimal
 
+from pc28touzhu.domain.execution_calendar import EXECUTION_CONTRACT_FIELDS, normalize_execution_contract
 from pc28touzhu.domain.subscription_strategy import hit_rate_gate_stop_reason
+from pc28touzhu.domain.execution_calendar import contract_version
+from pc28touzhu.domain.execution_risk import daily_stop_reason
 
 
 def allows_funded_exit(policy):
@@ -56,13 +59,14 @@ def _control(value, *, day=False):
 def normalize_risk_policy(value, *, allow_natural_exit=False):
     if value is None:
         return dict(version=1,mode='legacy')
-    p=_object(value,('version','mode','round','day','additional_day_guards','cooldown_issues','source'),'风控')
+    p=_object(value,('version','mode','round','day','additional_day_guards','cooldown_issues','source')+EXECUTION_CONTRACT_FIELDS,'风控')
+    execution_contract=normalize_execution_contract(p,allow_legacy_bases=False)
     if type(p.get('version',1)) is not int or p.get('version',1)!=1 or p.get('mode') not in ('legacy','round'):
         raise ValueError('风控版本或模式无效')
     if p['mode']=='legacy':
-        if set(p)-{'version','mode'}:
+        if set(p)-{'version','mode',*EXECUTION_CONTRACT_FIELDS}:
             raise ValueError('逐期对照模式不能混入按轮风控')
-        return dict(version=1,mode='legacy')
+        return dict(version=1,mode='legacy',**execution_contract)
     guards=p.get('additional_day_guards',[])
     if not isinstance(guards,list) or len(guards)>1:
         raise ValueError('最多保留一套附加规则日保护')
@@ -81,6 +85,7 @@ def normalize_risk_policy(value, *, allow_natural_exit=False):
     controls=[result['round'],result['day']]+result['additional_day_guards']
     if not allow_natural_exit and not any(c['enabled'] and any(c[k]>0 for k in ('profit_target','loss_limit','max_bets')) for c in controls):
         raise ValueError('尚未设置退出条件：请启用至少一项单轮或日止盈、止损、最多下注')
+    result.update(execution_contract)
     return result
 
 
@@ -98,6 +103,15 @@ def _day_reason(policy,day,*,starting=False,pending_count=0):
     if day.get('stop_reason'):
         return day['stop_reason']
     for control in [policy['day']]+policy.get('additional_day_guards',[]):
+        if contract_version(policy)==2:
+            financial={**control,'hit_rate_gate':{**control['hit_rate_gate'],'basis':'financial'}}
+            reason=daily_stop_reason(financial,net_cents=day['net_cents'],
+                hit_count=day['hit_count'],miss_count=day['miss_count'],
+                financial_hit_count=day['hit_count'],financial_miss_count=day['miss_count'],
+                settled_count=day['bet_count'],starts_count=day['round_count'],
+                pending_count=pending_count,starting=starting)
+            if reason:return reason
+            continue
         if not control['enabled']:continue
         if control['profit_target'] and day['net_cents']>=round(control['profit_target']*100):return 'day_profit_target'
         if control['loss_limit'] and day['net_cents']<=-round(control['loss_limit']*100):return 'day_loss_limit'

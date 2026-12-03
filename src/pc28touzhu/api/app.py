@@ -20,6 +20,7 @@ from pc28touzhu.auth import (
     verify_password,
 )
 from pc28touzhu.services.job_service import heartbeat_executor, pull_jobs, report_job
+from pc28touzhu.executor.db_repository import ExecutionContractError
 from pc28touzhu.services.auto_trigger_service import (
     create_auto_trigger_rule,
     delete_auto_trigger_rule,
@@ -287,6 +288,8 @@ class PlatformApiApplication:
         except PermissionError as exc:
             status_code = int(getattr(exc, "status_code", 401) or 401)
             return _json_response(start_response, status_code, {"error": str(exc)})
+        except ExecutionContractError as exc:
+            return _json_response(start_response,exc.status_code,{'error':str(exc),'code':exc.code})
         except ValueError as exc:
             payload = getattr(exc, "payload", None)
             if isinstance(payload, dict) and payload.get("error"):

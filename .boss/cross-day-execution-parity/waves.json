@@ -1,0 +1,528 @@
+{
+  "workdir": "/tmp/pc28-cross-day-parity-20261203",
+  "baseline": "3f124aedd2742ec85d7b5948e9febb67c957a0e1",
+  "maxConcurrentCodeAgents": 1,
+  "waves": [
+    {
+      "id": "W1",
+      "title": "纯时间与风险契约",
+      "scope": "纯时间与风险契约",
+      "dependsOn": [],
+      "tasks": [
+        "T01"
+      ],
+      "writeSet": [
+        "src/pc28touzhu/domain/execution_calendar.py",
+        "src/pc28touzhu/domain/execution_risk.py",
+        "src/pc28touzhu/domain/rule_lab_risk.py",
+        "src/pc28touzhu/services/auto_trigger_service.py",
+        "tests/test_execution_contract.py"
+      ],
+      "redTests": [
+        [
+          "env",
+          "PYTHONPATH=src",
+          "python3",
+          "-m",
+          "unittest",
+          "tests.test_execution_contract",
+          "-q"
+        ]
+      ],
+      "greenGates": [
+        [
+          "env",
+          "PYTHONPATH=src",
+          "python3",
+          "-m",
+          "unittest",
+          "tests.test_execution_contract",
+          "tests.test_rule_lab_risk",
+          "tests.test_win_streak_roll",
+          "-q"
+        ],
+        [
+          "git",
+          "diff",
+          "--check"
+        ]
+      ],
+      "contractRows": [
+        "CM1"
+      ],
+      "stopCondition": "任何红测仅导入失败、绿门禁失败、日期/金额/状态差分、未声明写集或生产写入/真实发送时停止本波并修复；不得宣布上线。",
+      "status": "passed",
+      "rootVerification": {
+        "commit": "41822f9",
+        "command": [
+          "env",
+          "PYTHONPATH=src",
+          "python3",
+          "-m",
+          "unittest",
+          "tests.test_execution_contract",
+          "tests.test_rule_lab_risk",
+          "tests.test_win_streak_roll",
+          "-q"
+        ],
+        "tests": 63,
+        "exitCode": 0
+      },
+      "evidence": [
+        "evidence/w1-red-normalization.log",
+        "evidence/w1-red-financial-validation.log",
+        "evidence/w1-green.log"
+      ]
+    },
+    {
+      "id": "W2",
+      "title": "版本账本与历史读取",
+      "scope": "版本账本与历史读取",
+      "dependsOn": [
+        "W1"
+      ],
+      "tasks": [
+        "T02"
+      ],
+      "writeSet": [
+        "src/pc28touzhu/executor/db_repository.py",
+        "tests/test_execution_risk_ledger.py",
+        "tests/test_execution_contract_migration.py"
+      ],
+      "redTests": [
+        [
+          "env",
+          "PYTHONPATH=src",
+          "python3",
+          "-m",
+          "unittest",
+          "tests.test_execution_risk_ledger",
+          "tests.test_execution_contract_migration",
+          "-q"
+        ]
+      ],
+      "greenGates": [
+        [
+          "env",
+          "PYTHONPATH=src",
+          "python3",
+          "-m",
+          "unittest",
+          "tests.test_execution_contract",
+          "tests.test_execution_risk_ledger",
+          "tests.test_execution_contract_migration",
+          "tests.test_auto_trigger_funded_ledger",
+          "-q"
+        ],
+        [
+          "git",
+          "diff",
+          "--check"
+        ]
+      ],
+      "contractRows": [
+        "CM2",
+        "CM6"
+      ],
+      "stopCondition": "任何红测仅导入失败、绿门禁失败、日期/金额/状态差分、未声明写集或生产写入/真实发送时停止本波并修复；不得宣布上线。",
+      "status": "passed",
+      "rootVerification": {
+        "commit": "80fdde2",
+        "tests": 57,
+        "exitCode": 0,
+        "command": [
+          "env",
+          "PYTHONPATH=src",
+          "python3",
+          "-m",
+          "unittest",
+          "tests.test_execution_contract",
+          "tests.test_execution_risk_ledger",
+          "tests.test_execution_contract_migration",
+          "tests.test_auto_trigger_funded_ledger",
+          "-q"
+        ]
+      },
+      "evidence": [
+        "evidence/w2-red.log",
+        "evidence/w2-green.log"
+      ]
+    },
+    {
+      "id": "W3",
+      "title": "结算派单与周期贯穿",
+      "scope": "结算派单与周期贯穿",
+      "dependsOn": [
+        "W2"
+      ],
+      "tasks": [
+        "T03",
+        "T04",
+        "T05"
+      ],
+      "writeSet": [
+        "src/pc28touzhu/services/platform_service.py",
+        "src/pc28touzhu/services/pc28_draw_service.py",
+        "src/pc28touzhu/services/pc28_auto_settlement_service.py",
+        "tests/test_execution_settlement_dates.py",
+        "src/pc28touzhu/executor/db_repository.py",
+        "src/pc28touzhu/services/dispatch_service.py",
+        "src/pc28touzhu/services/auto_trigger_service.py",
+        "tests/test_execution_admission.py",
+        "src/pc28touzhu/services/auto_trigger_cycle_service.py",
+        "src/pc28touzhu/domain/win_streak_roll.py",
+        "tests/test_execution_cycle_dates.py",
+        "src/pc28touzhu/executor/profit_reporting.py",
+        "tests/test_execution_profit_reporting.py",
+        "tests/execution_runtime_fixture.py",
+        "tests/test_execution_contract_migration.py"
+      ],
+      "redTests": [
+        [
+          "env",
+          "PYTHONPATH=src",
+          "python3",
+          "-m",
+          "unittest",
+          "tests.test_execution_settlement_dates",
+          "tests.test_execution_admission",
+          "tests.test_execution_cycle_dates",
+          "tests.test_execution_profit_reporting",
+          "-q"
+        ]
+      ],
+      "greenGates": [
+        [
+          "env",
+          "PYTHONPATH=src",
+          "python3",
+          "-m",
+          "unittest",
+          "tests.test_execution_settlement_dates",
+          "tests.test_execution_admission",
+          "tests.test_execution_cycle_dates",
+          "tests.test_cycle_runtime",
+          "tests.test_cycle_qa",
+          "tests.test_cycle_recovery_qa",
+          "tests.test_group_dispatch",
+          "tests.test_execution_acceptance",
+          "tests.test_execution_profit_reporting",
+          "-q"
+        ],
+        [
+          "git",
+          "diff",
+          "--check"
+        ]
+      ],
+      "contractRows": [
+        "CM2",
+        "CM3"
+      ],
+      "stopCondition": "任何红测仅导入失败、绿门禁失败、日期/金额/状态差分、未声明写集或生产写入/真实发送时停止本波并修复；不得宣布上线。",
+      "status": "passed",
+      "rootVerification": {
+        "commit": "03384a0",
+        "tests": 107,
+        "exitCode": 0,
+        "seconds": 57.157
+      },
+      "evidence": [
+        "evidence/w3-red-settlement.log",
+        "evidence/w3-green.log",
+        "evidence/w3-legacy-green.log"
+      ]
+    },
+    {
+      "id": "W4",
+      "title": "实验可见机会与版本",
+      "scope": "实验可见机会与版本",
+      "dependsOn": [
+        "W3"
+      ],
+      "tasks": [
+        "T06",
+        "T07"
+      ],
+      "writeSet": [
+        "src/pc28touzhu/rule_lab_worker.py",
+        "src/pc28touzhu/domain/rule_lab_risk.py",
+        "src/pc28touzhu/domain/rule_lab_staking.py",
+        "tests/test_execution_lab_calendar.py",
+        "src/pc28touzhu/services/rule_lab_store.py",
+        "src/pc28touzhu/domain/rule_lab.py",
+        "src/pc28touzhu/services/rule_lab_service.py",
+        "tests/test_execution_lab_version.py",
+        "src/pc28touzhu/domain/rule_lab_entry.py"
+      ],
+      "redTests": [
+        [
+          "env",
+          "PYTHONPATH=src",
+          "python3",
+          "-m",
+          "unittest",
+          "tests.test_execution_lab_calendar",
+          "tests.test_execution_lab_version",
+          "-q"
+        ]
+      ],
+      "greenGates": [
+        [
+          "env",
+          "PYTHONPATH=src",
+          "python3",
+          "-m",
+          "unittest",
+          "tests.test_execution_lab_calendar",
+          "tests.test_execution_lab_version",
+          "tests.test_rule_lab_risk",
+          "tests.test_rule_lab_worker",
+          "tests.test_rule_lab_results_store",
+          "tests.test_rule_lab_results_replay",
+          "tests.test_rule_lab_staking_worker",
+          "-q"
+        ],
+        [
+          "git",
+          "diff",
+          "--check"
+        ]
+      ],
+      "contractRows": [
+        "CM1",
+        "CM4"
+      ],
+      "stopCondition": "任何红测仅导入失败、绿门禁失败、日期/金额/状态差分、未声明写集或生产写入/真实发送时停止本波并修复；不得宣布上线。",
+      "status": "passed",
+      "rootVerification": {
+        "tests": 90,
+        "exitCode": 0,
+        "seconds": 16.332
+      },
+      "evidence": [
+        "evidence/w4-red.log",
+        "evidence/w4-green.log"
+      ]
+    },
+    {
+      "id": "W5",
+      "title": "转换保存与受控切换",
+      "scope": "转换保存与受控切换",
+      "dependsOn": [
+        "W4"
+      ],
+      "tasks": [
+        "T08",
+        "T09",
+        "T10"
+      ],
+      "writeSet": [
+        "src/pc28touzhu/services/rule_lab_auto_trigger.py",
+        "src/pc28touzhu/services/rule_lab_favorites.py",
+        "src/pc28touzhu/services/rule_lab_management.py",
+        "src/pc28touzhu/services/rule_lab_templates.py",
+        "tests/test_execution_conversion.py",
+        "src/pc28touzhu/executor/db_repository.py",
+        "src/pc28touzhu/services/auto_trigger_service.py",
+        "scripts/maintenance/switch_execution_contract.py",
+        "tests/test_execution_contract_switch.py",
+        "src/pc28touzhu/ui/auto_triggers.js",
+        "src/pc28touzhu/ui/rule_lab_auto_trigger.js",
+        "src/pc28touzhu/ui/rule_lab.js",
+        "tests/test_execution_contract_ui.cjs",
+        "src/pc28touzhu/api/app.py",
+        "src/pc28touzhu/services/rule_lab_service.py",
+        "src/pc28touzhu/ui/auto_triggers.html",
+        "tests/rule_lab_auto_trigger_ui_server.py",
+        "tests/test_rule_lab_auto_trigger_browser.cjs",
+        "tests/test_execution_contract_browser.cjs",
+        "tests/test_cycle_ui.cjs",
+        "src/pc28touzhu/ui/rule_lab_self_service.js",
+        "src/pc28touzhu/services/rule_lab_bulk.py"
+      ],
+      "redTests": [
+        [
+          "env",
+          "PYTHONPATH=src",
+          "python3",
+          "-m",
+          "unittest",
+          "tests.test_execution_conversion",
+          "tests.test_execution_contract_switch",
+          "-q"
+        ]
+      ],
+      "greenGates": [
+        [
+          "env",
+          "PYTHONPATH=src",
+          "python3",
+          "-m",
+          "unittest",
+          "tests.test_execution_conversion",
+          "tests.test_execution_contract_switch",
+          "tests.test_rule_lab_auto_trigger",
+          "tests.test_rule_lab_auto_trigger_reuse",
+          "tests.test_rule_lab_auto_trigger_api",
+          "tests.test_rule_lab_auto_trigger_qa",
+          "-q"
+        ],
+        [
+          "node",
+          "tests/test_execution_contract_ui.cjs"
+        ],
+        [
+          "node",
+          "tests/test_rule_lab_auto_trigger_ui.cjs"
+        ],
+        [
+          "node",
+          "tests/test_cycle_ui.cjs"
+        ],
+        [
+          "git",
+          "diff",
+          "--check"
+        ]
+      ],
+      "contractRows": [
+        "CM5",
+        "CM6"
+      ],
+      "stopCondition": "任何红测仅导入失败、绿门禁失败、日期/金额/状态差分、未声明写集或生产写入/真实发送时停止本波并修复；不得宣布上线。",
+      "status": "passed",
+      "rootBackendVerification": {
+        "tests": 97,
+        "exitCode": 0,
+        "seconds": 53.189,
+        "finalReviewTests": 17,
+        "finalReviewSeconds": 8.886
+      },
+      "evidence": [
+        "evidence/w5-backend-red.log",
+        "evidence/w5-switch-red.log",
+        "evidence/w5-preset-red.log",
+        "evidence/w5-backend-green.log",
+        "evidence/w5-backend-regression.log",
+        "evidence/w5-switch-final.log",
+        "evidence/w5-ui-red.log",
+        "evidence/w5-bulk-red.log",
+        "evidence/w5-bulk-green.log",
+        "evidence/w5-browser.log",
+        "evidence/w5-adoption-browser.log",
+        "evidence/w5-cycle-ui.log",
+        "evidence/w5-preview-roundtrip-red.log",
+        "evidence/w5-preview-roundtrip-green.log"
+      ],
+      "rootFrontendVerification": {
+        "dom": "node tests/test_execution_contract_ui.cjs",
+        "browser": "node tests/test_execution_contract_browser.cjs",
+        "exitCode": 0,
+        "pythonTests": 32,
+        "pythonSeconds": 8.105,
+        "pythonCommand": "PYTHONPATH=src python3 -m unittest tests.test_execution_conversion tests.test_rule_lab_self_service_api tests.test_rule_lab_self_service_qa -q"
+      }
+    },
+    {
+      "id": "W6",
+      "title": "双跑和审计验收",
+      "scope": "双跑和审计验收",
+      "dependsOn": [
+        "W5"
+      ],
+      "tasks": [
+        "T11",
+        "T12"
+      ],
+      "writeSet": [
+        "src/pc28touzhu/services/execution_parity_audit.py",
+        "scripts/maintenance/audit_execution_parity.py",
+        "tests/test_execution_parity_audit.py",
+        "tests/test_cross_day_execution_parity.py",
+        "tests/cross_day_execution_fixture.py",
+        ".boss/cross-day-execution-parity/qa-report.md",
+        ".boss/cross-day-execution-parity/release-preparation.md",
+        "src/pc28touzhu/services/auto_trigger_service.py",
+        "src/pc28touzhu/services/pc28_auto_settlement_service.py",
+        "src/pc28touzhu/executor/db_repository.py",
+        "tests/test_execution_admission.py",
+        "tests/test_execution_cycle_dates.py"
+      ],
+      "redTests": [
+        [
+          "env",
+          "PYTHONPATH=src",
+          "python3",
+          "-m",
+          "unittest",
+          "tests.test_execution_parity_audit",
+          "tests.test_cross_day_execution_parity",
+          "-q"
+        ]
+      ],
+      "greenGates": [
+        [
+          "env",
+          "PYTHONPATH=src",
+          "python3",
+          "-m",
+          "unittest",
+          "tests.test_execution_parity_audit",
+          "tests.test_cross_day_execution_parity",
+          "-q"
+        ],
+        [
+          "node",
+          "tests/test_rule_lab_auto_trigger_browser.cjs"
+        ],
+        [
+          "git",
+          "diff",
+          "--check"
+        ]
+      ],
+      "contractRows": [
+        "CM1",
+        "CM2",
+        "CM3",
+        "CM4",
+        "CM5",
+        "CM6",
+        "CM7"
+      ],
+      "stopCondition": "任何红测仅导入失败、绿门禁失败、日期/金额/状态差分、未声明写集或生产写入/真实发送时停止本波并修复；不得宣布上线。",
+      "status": "passed",
+      "confirmedIntegrationFindings": [
+        "持续运行的普通轮次被重新记触发，刷新冷却导致闭轮后入场差异",
+        "单轮金额风控关闭 v2 route runtime 后未同步过关 cycle 状态",
+        "超时void后合法迟到回执须重开整期风险组",
+        "比较必须包含真实玩法、方向与各腿金额"
+      ],
+      "rootVerification": {
+        "codeCommit": "6b70ae7",
+        "fullTests": 1881,
+        "fullPassed": 1879,
+        "fullSkipped": 2,
+        "fullFailed": 0,
+        "fullExitCode": 0,
+        "fullSeconds": 696.08,
+        "newTests": 19,
+        "sevenDayCandidates": 5760,
+        "sevenDayDifferences": 0,
+        "sevenDaySeconds": 399.915,
+        "changedLineCoverage": 90.93,
+        "newCoreCoverage": 94.94
+      },
+      "independentReview": "evidence/independent-final-review.md",
+      "evidence": [
+        "evidence/w6a-red.log",
+        "evidence/w6a-root-green.log",
+        "evidence/w6-full-final.log",
+        "evidence/w6-supplement-final.log",
+        "evidence/w6-seven-day-final.log",
+        "evidence/pc28-cross-day-final-coverage-summary.json"
+      ]
+    }
+  ]
+}

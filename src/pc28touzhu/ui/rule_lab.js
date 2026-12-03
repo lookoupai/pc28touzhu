@@ -10,6 +10,7 @@
     Object.assign(reasonNames,{round_profit_target:"单轮止盈",round_loss_limit:"单轮止损",round_max_bets:"单轮下注上限",day_profit_target:"日止盈",day_loss_limit:"日止损",day_max_bets:"日下注上限",day_max_rounds:"当日开轮次数已达上限",daily_hit_rate_low:"日命中率熔断",cooldown:"等待开轮间隔",no_valid_bets:"无有效投注"});
     const riskStates={legacy:"逐期对照",active:"轮内跟随",unfinished:"区间结束·轮未完结",waiting:"等待条件 / 冷却",day_stopped:"统计日已停止"};
     const riskEditors={};
+    const currentExecutionContract={execution_contract_version:2,stat_date_basis:'draw',admission_date_basis:'decision'};
     const extensions={};const drawerExtensions=new Map();let templateCatalog=[];
     const pageSize = 20;
     const observationDefaults=Object.freeze({version:1,months:2,includePartial:false,minimumRoi:3,minimumCount:200,minimumDays:10,
@@ -38,8 +39,10 @@
         return node;
     }
     function blankRisk() {return {version:1,mode:"round",round:{enabled:true,profit_target:0,loss_limit:0,max_bets:0},day:{enabled:false,profit_target:0,loss_limit:0,max_bets:0,max_rounds:0,hit_rate_gate:{enabled:false,threshold:0,min_settled_count:20}},additional_day_guards:[],cooldown_issues:0,source:{}};}
-    function createRiskEditor(prefix, target) {
-        const editor={prefix,root:target,source:{},guards:[],selectedPreset:"",fields:{}};riskEditors[prefix]=editor;
+    function executionContract(policy={}) {return Object.fromEntries(['execution_contract_version','stat_date_basis','admission_date_basis'].filter(key=>Object.hasOwn(policy,key)).map(key=>[key,policy[key]]));}
+    function executionContractText(policy={}) {return policy.execution_contract_version===2?'当前口径 v2：开奖日记账，决策日准入，开轮日计次':'旧版口径 v1：保留原研究调度与日期口径';}
+    function createRiskEditor(prefix, target, {currentExecution=false}={}) {
+        const editor={prefix,root:target,source:{},guards:[],selectedPreset:"",fields:{},currentExecution};riskEditors[prefix]=editor;
         const grid=element("div",null,"lab-form-grid");
         function field(key,label,type,choices) {
             const wrap=element("div",null,"lab-field"),id=prefix+key,input=element(type==="select"?"select":"input");input.id=id;
@@ -70,6 +73,7 @@
     }
     function fillRisk(prefix,policy) {
         const editor=riskEditors[prefix],f=editor.fields,p=policy?.mode==="round"?policy:blankRisk();
+        editor.executionContract=editor.currentExecution?{...currentExecutionContract}:executionContract(policy||{});
         f.Mode.value=policy?.mode||"round";
         f.RoundEnabled.checked=p.round.enabled;f.RoundProfit.value=p.round.profit_target;f.RoundLoss.value=p.round.loss_limit;f.RoundMax.value=p.round.max_bets;
         f.DayEnabled.checked=p.day.enabled;f.DayProfit.value=p.day.profit_target;f.DayLoss.value=p.day.loss_limit;f.DayMax.value=p.day.max_bets;f.DayRounds.value=p.day.max_rounds;
@@ -82,8 +86,8 @@
     }
     function riskValue(prefix) {
         const editor=riskEditors[prefix],f=editor.fields;
-        if(f.Mode.value==="legacy")return {version:1,mode:"legacy"};
-        return {version:1,mode:"round",round:{enabled:f.RoundEnabled.checked,profit_target:Number(f.RoundProfit.value),loss_limit:Number(f.RoundLoss.value),max_bets:Number(f.RoundMax.value)},
+        if(f.Mode.value==="legacy")return {version:1,mode:"legacy",...editor.executionContract};
+        return {version:1,mode:"round",...editor.executionContract,round:{enabled:f.RoundEnabled.checked,profit_target:Number(f.RoundProfit.value),loss_limit:Number(f.RoundLoss.value),max_bets:Number(f.RoundMax.value)},
             day:{enabled:f.DayEnabled.checked,profit_target:Number(f.DayProfit.value),loss_limit:Number(f.DayLoss.value),max_bets:Number(f.DayMax.value),max_rounds:Number(f.DayRounds.value),
                 hit_rate_gate:{enabled:f.GateEnabled.checked,threshold:Number(f.Threshold.value),min_settled_count:Number(f.Minimum.value)}},
             cooldown_issues:Number(f.Cooldown.value),additional_day_guards:f.ExtraPresent.checked?[{enabled:f.ExtraEnabled.checked,profit_target:Number(f.ExtraProfit.value),loss_limit:Number(f.ExtraLoss.value),max_bets:Number(f.ExtraMax.value),max_rounds:Number(f.ExtraRounds.value),hit_rate_gate:{enabled:f.ExtraGate.checked,threshold:Number(f.ExtraThreshold.value),min_settled_count:Number(f.ExtraMinimum.value)}}]:[],source:structuredClone(editor.source)};
@@ -98,13 +102,15 @@
         return "";
     }
     function riskSummary(p) {
-        if(!p||p.mode!=="round")return "逐期条件对照：每期重新判断触发条件，无按轮止盈止损。";
+        if(!p||p.mode!=="round")return executionContractText(p||{})+' · '+"逐期条件对照：每期重新判断触发条件，无按轮止盈止损。";
         const n=v=>v?String(v):"不限",r=p.round,d=p.day,g=d.hit_rate_gate;
-        return "按轮模拟 · 单轮"+(r.enabled?"止盈 "+n(r.profit_target)+" / 止损 "+n(r.loss_limit)+" / 最多下注 "+n(r.max_bets):"退出关闭")+" · 日"+(d.enabled?"止盈 "+n(d.profit_target)+" / 止损 "+n(d.loss_limit)+" / 最多下注 "+n(d.max_bets)+" / 最多开轮 "+n(d.max_rounds):"风控关闭")+(d.enabled&&g.enabled?" · 实赔命中率 < "+g.threshold+"%，至少 "+g.min_settled_count+" 单":"")+" · 距上次开轮 ≥ "+p.cooldown_issues+" 期"+(p.additional_day_guards?.length?" · 另有一套独立规则日保护":"");
+        return executionContractText(p)+' · '+"按轮模拟 · 单轮"+(r.enabled?"止盈 "+n(r.profit_target)+" / 止损 "+n(r.loss_limit)+" / 最多下注 "+n(r.max_bets):"退出关闭")+" · 日"+(d.enabled?"止盈 "+n(d.profit_target)+" / 止损 "+n(d.loss_limit)+" / 最多下注 "+n(d.max_bets)+" / 最多开轮 "+n(d.max_rounds):"风控关闭")+(d.enabled&&g.enabled?" · 整期盈利率 < "+g.threshold+"%，至少 "+g.min_settled_count+" 期":"")+" · 距上次开轮 ≥ "+p.cooldown_issues+" 期"+(p.additional_day_guards?.length?" · 另有一套独立规则日保护":"");
     }
     function updateRiskEditor(prefix) {
         const editor=riskEditors[prefix];if(!editor)return;
         const p=riskValue(prefix),f=editor.fields,legacy=p.mode==="legacy",busy=state.mutating||state.accessDenied||Boolean(editor.root.closest('[data-readonly=true]'))||(prefix==='labDefinitionRisk'&&Boolean(state.management?.pending));
+        editor.explanation.textContent=(editor.metric==='kill_group'?'整期盈利率 = 整组盈利期数 ÷（盈利期数＋亏损期数），持平不计分母；部分退本仍可能亏损。一期三笔仅计一次。':'整期盈利率 = 盈利期数 ÷（盈利期数＋亏损期数），净额为零不计分母。')+
+            (p.execution_contract_version===2?'按可见信号和已知结果决定是否准入；日风控查决策日，次数记开轮日，盈亏记实际开奖日。':editor.metric==='kill_group'?'旧版杀组保留原时段调度；开轮配额按决策日，盈亏按实际开奖日结算。':'旧版按原研究调度执行；普通玩法按目标开奖日预占日次数，盈亏按实际开奖日结算。')+'冷却从上次开轮期号计算。';
         Object.entries(f).forEach(([key,input])=>{input.disabled=busy||(legacy&&!['Mode'].includes(key));});
         if(!legacy){['RoundProfit','RoundLoss','RoundMax'].forEach(k=>f[k].disabled=busy||!f.RoundEnabled.checked);['DayProfit','DayLoss','DayMax','DayRounds','GateEnabled'].forEach(k=>f[k].disabled=busy||!f.DayEnabled.checked);['Threshold','Minimum'].forEach(k=>f[k].disabled=busy||!f.DayEnabled.checked||!f.GateEnabled.checked);}
         if(!legacy){['ExtraEnabled','ExtraProfit','ExtraLoss','ExtraMax','ExtraRounds','ExtraGate','ExtraThreshold','ExtraMinimum'].forEach(k=>{f[k].closest('.lab-field').hidden=!f.ExtraPresent.checked;f[k].disabled=busy||!f.ExtraPresent.checked||(k!=='ExtraEnabled'&&!f.ExtraEnabled.checked)||(['ExtraThreshold','ExtraMinimum'].includes(k)&&!f.ExtraGate.checked);});}
@@ -116,7 +122,7 @@
     }
     function renderRiskPresets(prefix,metric) {
         const editor=riskEditors[prefix],select=editor.fields.Preset,selected=select.value;
-        const grouped=metric==='kill_group';editor.explanation.textContent=grouped?'盈利率 = 整组盈利期数 ÷（盈利期数＋亏损期数），持平不计分母；部分退本仍可能计为亏损。一期三笔仅计一次下注。开轮配额按决策日期，盈亏按实际开奖日结算；冷却从上次开轮期号计算。':editor.originalExplanation;
+        const grouped=metric==='kill_group';editor.metric=metric;
         [['Minimum','最少盈利＋亏损期数','最少实赔＋全亏单数'],['ExtraMinimum','附加最少盈利＋亏损期数','附加最少实赔＋全亏单数'],['GateEnabled','启用日整组盈利率熔断','启用日命中率熔断'],['ExtraGate','附加整组盈利率熔断','附加实赔命中率熔断']].forEach(([key,groupLabel,original])=>{const label=editor.root.querySelector('label[for="'+prefix+key+'"]');if(label)label.textContent=grouped?groupLabel:original});
         select.replaceChildren();const manual=element('option','手动设置（不自动选择预设）');manual.value='';select.append(manual);
         (state.options?.risk_presets||[]).filter(p=>p.metric===metric).forEach(p=>{const option=element('option',p.label);option.value=p.id;select.append(option);});
@@ -754,7 +760,7 @@
         clearFieldErrors();
         const fields = $("labBatchForm").elements;
         const payload = {name:fields.name.value.trim(), predictor_id:Number(fields.predictor_id.value), metric:fields.metric.value,
-            mode:fields.mode.value, stake_amount:Number(fields.stake_amount.value), template_pack:fields.template_pack.value};
+            mode:fields.mode.value, stake_amount:Number(fields.stake_amount.value), template_pack:fields.template_pack.value,current_execution_contract:true};
         const failures = [];
         function invalid(id, message) {$(id).setAttribute("aria-invalid", "true"); $(id + "Error").textContent = message; failures.push(id);}
         if (!payload.name || payload.name.length > 80) invalid("labName", "请填写 1～80 字符的批次名称");
@@ -1475,7 +1481,7 @@
         view.mode=mode;view.dirty=false;view.oddsKey=null;view.oddsEditor=null;view.oddsChoices=new Map();const config=view.preview.config;
         $("labDeleteForm").hidden=true;$("labDefinitionForm").hidden=false;
         $("labDefinitionTitle").textContent=mode==='fork'?'修改并新建版本':'编辑未启动实验';
-        $("labDefinitionNote").textContent=mode==='fork'?'新版本默认保留原实验冻结条件及赔率；显式选择新模板时才重新生成。保存后为草稿，成绩从零开始。原实验及历史成绩保持。仅按比例调整金额时，可直接在详情中修改“展示每注金额”查看估算。':'保存后按新配置重新生成实验版本，仍保持暂停，并退出当前自动排队；请检查后手动启动。';
+        $("labDefinitionNote").textContent=mode==='fork'?'新版本采用当前执行口径：开奖日记账、决策日准入。默认保留冻结条件及赔率，成绩从零开始，需要重新运行后再比较或转换。原实验及历史成绩保留。':'保存后按新配置重新生成实验版本，保留原执行口径，仍保持暂停，并退出当前自动排队；请检查后手动启动。';
         $("labDefinitionSave").textContent=mode==='fork'?'保存为新版本（暂停）':'保存修改（保持暂停）';
         $("labDefinitionName").value=(mode==='fork'?config.name+' · 修改版':config.name).slice(0,80);
         const select=$("labDefinitionPredictor");select.replaceChildren();(state.options?.predictors||[]).forEach(p=>{const option=element('option',p.name);option.value=p.id;select.append(option);});
@@ -1485,6 +1491,7 @@
         $("labDefinitionRiskTemplate").value='manual';definitionOptions();$("labDefinitionTemplate").value="__snapshot__";
         request(base+"/templates").then(data=>{if(state.management!==view)return;templateCatalog=data.templates;definitionOptions();}).catch(error=>feedback("labManagementFeedback",error.message,true));
         $("labDefinitionFunding").replaceChildren();state.definitionFunding=window.RuleLabStaking?.createEditor($("labDefinitionFunding"),{prefix:'labDefinitionFunding',version:2,policy:config.staking_policy,metrics:()=>[$("labDefinitionMetric").value],base:()=>Number($("labDefinitionStake").value),baseInput:$("labDefinitionStake")});
+        riskEditors.labDefinitionRisk.currentExecution=mode==='fork';
         fillRisk('labDefinitionRisk',config.risk_policy);definitionOptions();$("labDefinitionName").focus();
         let preview=$('labDefinitionFundingPreview');if(!preview){preview=element('div');preview.id='labDefinitionFundingPreview';$('labDefinitionCount').before(preview);}preview.replaceChildren();
         const output=element('div'),control=actionButton('预览新配置的资金路径',async()=>{
@@ -1500,6 +1507,7 @@
         const config={name:$("labDefinitionName").value.trim(),mode,predictor_id:Number($("labDefinitionPredictor").value),metric,
             stake_amount:Number($("labDefinitionStake").value),start_date:mode==='backtest'?$("labDefinitionStart").value:null,
             end_date:mode==='backtest'?$("labDefinitionEnd").value:null,risk_policy:riskValue('labDefinitionRisk')};
+        if(state.management?.mode==='fork')config.current_execution_contract=true;
         if(state.definitionFunding)config.staking_policy=state.definitionFunding.value();
         config.settlement_rule_ids=state.management.oddsEditor.value();
         if(value!=='__snapshot__'){
@@ -1678,11 +1686,11 @@
         finally{state.mutating=false;updateControls();}
     }
     $("labBatchForm").addEventListener("submit", createBatch);
-    createRiskEditor('labRisk',$("labRiskEditor"));createRiskEditor('labEditRisk',$("labEditRiskEditor"));createRiskEditor('labDefinitionRisk',$("labDefinitionRiskEditor"));
+    createRiskEditor('labRisk',$("labRiskEditor"),{currentExecution:true});createRiskEditor('labEditRisk',$("labEditRiskEditor"));createRiskEditor('labDefinitionRisk',$("labDefinitionRiskEditor"));
     $("labEditRiskButton").addEventListener('click',()=>{
         if(!state.batch?.risk_editable)return;renderRiskPresets('labEditRisk',state.batch.metric);
         state.riskEditingId=state.batch.id;
-        fillRisk('labEditRisk',state.batch.risk_policy?.mode==='round'?state.batch.risk_policy:blankRisk());
+        fillRisk('labEditRisk',state.batch.risk_policy||blankRisk());
         riskEditors.labEditRisk.fields.Preset.value='';$("labEditRiskForm").hidden=false;feedback('labEditRiskFeedback','',false);
     });
     $("labEditRiskForm").addEventListener('submit',saveRisk);

@@ -20,7 +20,7 @@ TERMINAL_CYCLE_LEG_STATUSES = ("settled", "void")
 
 
 def _apply_auto_cycle_stop_evidence(repository: Any, row: dict, state: dict,
-                                   settlement_stat_date: str = '') -> dict:
+                                   settlement_stat_date: str = '', leg_events=None) -> dict:
     """Close an automatic roll state from its owning financial/day ledger.
 
     The roll algorithm owns streak/balance stops. Automatic route/rule risk owns
@@ -34,29 +34,51 @@ def _apply_auto_cycle_stop_evidence(repository: Any, row: dict, state: dict,
     stat_date = str(run.get("stat_date") or row.get("stat_date") or "")
     rule = repository.get_auto_trigger_rule(owner["rule_id"]) or {}
     daily_control = rule.get("daily_risk_control") if isinstance(rule.get("daily_risk_control"), dict) else {}
-    if daily_control.get("stat_date_basis") == "settlement" and settlement_stat_date:
+    v2=daily_control.get('execution_contract_version')==2
+    if run.get('stop_reason')=='manual_stop':
+        state.update(status='stopped',stop_reason='manual_stop',stop_scope='manual');return state
+    if daily_control.get("stat_date_basis") in ('settlement','draw') and settlement_stat_date:
         stat_date = settlement_stat_date
     if stat_date:
         rule_day = repository.get_auto_trigger_rule_daily_stat(
-            rule_id=owner["rule_id"], user_id=owner["user_id"], stat_date=stat_date)
+            rule_id=owner["rule_id"], user_id=owner["user_id"], stat_date=stat_date,
+            **({'contract_version':2} if v2 else {}))
         if rule_day.get("status") == "stopped":
             reason = str(rule_day.get("stopped_reason") or "daily_risk_stopped")
+            if (not v2 and state.get('status')=='stopped' and
+                    {'win_streak_target':'cycle_target_hit','balance_depleted':'cycle_balance_depleted'}.get(state.get('stop_reason'))==reason):
+                return state  # Preserve the cycle cause when its own close-day marker is mirrored back.
             if reason in {"profit_target_hit", "loss_limit_hit"}:
                 reason += "_day"
-            state.update(status="stopped", stop_reason=reason)
+            state.update(status="stopped", stop_reason=reason,
+                         **({'blocked_stat_date':stat_date,'stop_scope':'rule'} if v2 else {}))
             return state
         if route_id:
             route_day = repository.get_auto_trigger_route_daily_stat(
-                route_id=route_id, user_id=owner["user_id"], stat_date=stat_date)
+                route_id=route_id, user_id=owner["user_id"], stat_date=stat_date,
+                **({'contract_version':2} if v2 else {}))
             if route_day.get("status") == "stopped":
                 reason = str(route_day.get("stopped_reason") or "daily_risk_stopped")
+                if (not v2 and state.get('status')=='stopped' and
+                        {'win_streak_target':'cycle_target_hit','balance_depleted':'cycle_balance_depleted'}.get(state.get('stop_reason'))==reason):
+                    return state
                 if reason in {"profit_target_hit", "loss_limit_hit"}:
                     reason += "_day"
-                state.update(status="stopped", stop_reason=reason)
+                state.update(status="stopped", stop_reason=reason,
+                             **({'blocked_stat_date':stat_date,'stop_scope':'route'} if v2 else {}))
                 return state
     if state.get("status") == "stopped":
         return state
-    if route_id and hasattr(repository, "get_auto_trigger_route_subscription_financial_state"):
+    if v2 and leg_events:
+        runtime = repository.get_execution_runtime_for_event(
+            user_id=owner['user_id'], progression_event_id=leg_events[0]['id'])
+        if (runtime and runtime.get('stop_scope') == 'round' and
+                runtime.get('end_reason') in ('profit_target_hit', 'loss_limit_hit')):
+            suffix = 'profit_target' if runtime['end_reason'] == 'profit_target_hit' else 'loss_limit'
+            state.update(status='stopped', stop_reason=('route_round_' if route_id else 'round_') + suffix,
+                         stop_scope='round', cause_event_id=runtime.get('cause_event_id'))
+            return state
+    if not v2 and route_id and hasattr(repository, "get_auto_trigger_route_subscription_financial_state"):
         financial = repository.get_auto_trigger_route_subscription_financial_state(
             route_id=route_id, subscription_id=owner["subscription_id"], user_id=owner["user_id"])
         threshold = str(financial.get("threshold_status") or "")
@@ -164,6 +186,9 @@ def _resolve_pending_win_streak_cycles(repository: Any) -> Dict[str, Any]:
             if automatic:
                 settlement_dates = []
                 for event in leg_events:
+                    if (event or {}).get('execution_contract_version')==2:
+                        if event.get('accounting_stat_date'):settlement_dates.append(event['accounting_stat_date'])
+                        continue
                     value = (event or {}).get("settled_at")
                     if value:
                         from pc28touzhu.services import auto_trigger_service as ats
@@ -172,7 +197,9 @@ def _resolve_pending_win_streak_cycles(repository: Any) -> Dict[str, Any]:
                             settlement_dates.append(resolved_day)
                 settlement_stat_date = max(settlement_dates) if settlement_dates else ""
                 new_state = _apply_auto_cycle_stop_evidence(
-                    unit, row, new_state, settlement_stat_date=settlement_stat_date)
+                    unit, row, new_state, settlement_stat_date=settlement_stat_date, leg_events=leg_events)
+                if any(event.get('execution_contract_version')==2 for event in leg_events):
+                    new_state['last_accounting_stat_date']=settlement_stat_date
                 unit.upsert_auto_trigger_cycle_state(**owner, rule_run_id=row.get("rule_run_id"),
                     state=new_state, policy=policy, pending_plan=None)
                 from pc28touzhu.services.auto_trigger_cycle_service import finish_roll_session
@@ -280,6 +307,7 @@ def run_pc28_auto_settlement_cycle(
             user_id=int(user["id"]),
             draw_items=draw_items,
             draw_source=draw_source,
+            observed_at=fetch_result.get('observed_at'),
         )
         result_summary = resolved.get("summary") if isinstance(resolved.get("summary"), dict) else {}
         summary["resolved_count"] += int(result_summary.get("resolved_count") or 0)
