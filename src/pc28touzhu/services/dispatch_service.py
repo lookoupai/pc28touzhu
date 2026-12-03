@@ -153,6 +153,8 @@ def _resolve_auto_trigger_context(repository: Any, candidate: Dict[str, Any], ex
         owning_rule = repository.get_auto_trigger_rule(int(context["rule_id"]))
         if not owning_rule or owning_rule.get("status") != "active":
             return {**context, "stopped": True, "stopped_reason": "rule_not_active"}
+        if owning_rule.get('daily_risk_control',{}).get('execution_contract_version')==2:
+            return {**context,'stopped':False,'execution_contract_version':2}
     stat = repository.get_auto_trigger_rule_daily_stat(
         rule_id=int(context["rule_id"]),
         user_id=int(candidate["user_id"]),
@@ -493,6 +495,13 @@ def _dispatch_signal_for_auto_trigger_routes(
             route = {**route, **current_route}
         route_stat_date = str(route.get("_auto_trigger_stat_date") or stat_date).strip()
         route_rule_run_id = route.get("_auto_trigger_rule_run_id") or auto_trigger_context.get("rule_run_id")
+        owning_rule=repository.get_auto_trigger_rule(int(auto_trigger_context['rule_id'])) or {}
+        v2=owning_rule.get('daily_risk_control',{}).get('execution_contract_version')==2
+        if v2:
+            admission=repository.execution_admission(user_id=user_id,rule_id=int(auto_trigger_context['rule_id']),
+                route_id=route_id,subscription_id=int(subscription_id),issue_no=str(signal['issue_no']),decision_at=_utc_now(),rule_run_id=route_rule_run_id)
+            if not admission['allowed']:
+                _skip_route(route,admission['reason'],stat_date=admission.get('admission_day'));continue
         delivery_target_id = int(route["delivery_target_id"])
         if not _target_allows_dispatch(repository, delivery_target_id, from_rule=True):
             _skip_route(route, "target_not_dispatchable", delivery_target_id=delivery_target_id)
@@ -515,7 +524,7 @@ def _dispatch_signal_for_auto_trigger_routes(
                     run_status=str((owning_run or {}).get("status") or ""),
                 )
                 continue
-        if auto_trigger_context.get("rule_id") and _auto_trigger_rule_day_is_stopped(
+        if not v2 and auto_trigger_context.get("rule_id") and _auto_trigger_rule_day_is_stopped(
             repository,
             rule_id=int(auto_trigger_context["rule_id"]),
             user_id=user_id,
@@ -523,7 +532,7 @@ def _dispatch_signal_for_auto_trigger_routes(
         ):
             _skip_route(route, "rule_day_stopped", stat_date=route_stat_date or stat_date)
             continue
-        if auto_trigger_context.get("rule_id") and route_stat_date != _shanghai_today() and _auto_trigger_rule_day_is_stopped(
+        if not v2 and auto_trigger_context.get("rule_id") and route_stat_date != _shanghai_today() and _auto_trigger_rule_day_is_stopped(
             repository, rule_id=int(auto_trigger_context["rule_id"]), user_id=user_id, stat_date=_shanghai_today(),
         ):
             _skip_route(route, "rule_day_stopped", stat_date=_shanghai_today())
@@ -535,7 +544,7 @@ def _dispatch_signal_for_auto_trigger_routes(
         if route.get("telegram_account_id") is not None and account_status != "active":
             _skip_route(route, "telegram_account_not_active", account_status=account_status)
             continue
-        if route_stat_date and _route_is_stopped(
+        if not v2 and route_stat_date and _route_is_stopped(
             repository,
             route=route,
             user_id=user_id,
@@ -752,6 +761,9 @@ def _dispatch_signal_for_auto_trigger_routes(
             delivery_target_id,
         )
 
+        if v2:
+            idempotency_key += ':subscription:%s' % subscription_id
+
         created = repository.create_execution_job_record(
             user_id=user_id,
             signal_id=int(route_signal["id"]),
@@ -771,6 +783,8 @@ def _dispatch_signal_for_auto_trigger_routes(
             leg_key="group" if stake_plan.get("group_play") else "",
         )
         jobs.append(created["job"])
+        if v2:
+            repository.seal_auto_trigger_risk_group(user_id=user_id,event_ids=[int(progression_event['id'])])
         if created["created"]:
             created_count += 1
         else:
@@ -1189,6 +1203,9 @@ def _dispatch_win_streak_roll_legs(
         repository.combine_roll_execution_jobs([int(job["id"]) for job in jobs])
         jobs[1]["send_with_job_id"] = int(jobs[0]["id"])
 
+    if automatic and leg_event_ids and owning_rule.get('daily_risk_control',{}).get('execution_contract_version')==2:
+        repository.seal_auto_trigger_risk_group(user_id=user_id,event_ids=leg_event_ids)
+
     pending_plan = {
         "signal_id": int(signal["id"]),
         "issue_no": str(signal.get("issue_no") or ""),
@@ -1375,6 +1392,12 @@ def _dispatch_signal(
         if resolved_auto_trigger_context and resolved_auto_trigger_context.get("stopped"):
             skipped_count += 1
             continue
+        if resolved_auto_trigger_context and resolved_auto_trigger_context.get('execution_contract_version')==2:
+            admission=repository.execution_admission(user_id=int(candidate['user_id']),rule_id=int(resolved_auto_trigger_context['rule_id']),
+                subscription_id=subscription_id,issue_no=str(signal['issue_no']),decision_at=now,
+                rule_run_id=resolved_auto_trigger_context.get('rule_run_id'))
+            if not admission['allowed']:
+                skipped_count+=1;continue
         if not resolved_auto_trigger_context and _subscription_hit_rate_gate_blocked(
             repository, strategy=strategy, subscription_id=subscription_id, user_id=int(candidate["user_id"]),
         ):
@@ -1483,6 +1506,8 @@ def _dispatch_signal(
         execute_after = base_execute_after
         expire_at = _job_expire_at(execute_after, strategy, stake_plan, issue_window)
         idempotency_key = "signal:%s:target:%s" % (signal_id, candidate["delivery_target_id"])
+        if progression_event and progression_event.get('execution_contract_version')==2:
+            idempotency_key += ':subscription:%s:rule:%s' % (subscription_id,resolved_auto_trigger_context['rule_id'])
 
         created = repository.create_execution_job_record(
             user_id=int(candidate["user_id"]),

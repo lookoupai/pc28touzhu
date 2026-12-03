@@ -99,7 +99,7 @@ def _session_gate(repository, rule, sub, session, day):
         run = repository.get_auto_trigger_rule_run(int(session['active_run_id'])) or {}
         if run.get('status') == 'active':
             return 'cycle_running'
-    if session.get('status') == 'day_closed' and session.get('start_stat_date') == day:
+    if session.get('status') == 'day_closed' and (session.get('blocked_stat_date') or session.get('start_stat_date')) == day:
         return session.get('stop_reason') or 'cycle_day_closed'
     return ''
 
@@ -112,6 +112,11 @@ def _stopped_run_session_status(repository: Any, rule: dict, sub: dict, run: dic
     Unknown terminal reasons remain blocked for safety.
     """
     reason = str(run.get('stop_reason') or 'rule_run_stopped')
+    if rule.get('daily_risk_control',{}).get('execution_contract_version')==2:
+        if run.get('stop_scope') in ('rule','route') and run.get('blocked_stat_date'):
+            return 'day_closed',reason
+        if run.get('stop_scope')=='round':return 'waiting',reason
+        if reason=='manual_stop':return 'blocked',reason
     if reason in CYCLE_DAY_STOP_REASONS:
         return 'day_closed', reason
     if reason in {'daily_hit_rate_low', 'profit_target_hit_day', 'loss_limit_hit_day',
@@ -160,7 +165,10 @@ def evaluate_roll_rule(repository: Any, rule: dict, subscriptions: list[dict], *
                     stopped_status, stopped_reason = _stopped_run_session_status(
                         repository, rule, sub, active_run)
                     session = repository.upsert_auto_trigger_cycle_session(**owner, values={
-                        'status': stopped_status, 'stop_reason': stopped_reason})
+                        'status': stopped_status, 'stop_reason': stopped_reason,
+                        **({'blocked_stat_date':active_run.get('blocked_stat_date') or '',
+                            'stop_scope':active_run.get('stop_scope') or ''}
+                           if rule.get('daily_risk_control',{}).get('execution_contract_version')==2 else {})})
             reason = _session_gate(repository, rule, sub, session, day)
             if reason:
                 raise StartSkipped(str(reason))
@@ -331,11 +339,16 @@ def finish_roll_session(repository: Any, row: dict, *, completed_issue_no: str) 
     if not states or any(not state for state in states):
         return {'completed': False, 'reason': 'cycle_routes_unfinished'}
     policy = session.get('policy') or {'mode': 'legacy'}
+    rule=repository.get_auto_trigger_rule(owner['rule_id']) or {}
+    v2=rule.get('daily_risk_control',{}).get('execution_contract_version')==2
     statuses = []
     unresolved_stop = ''
     for state in states:
         if state.get('status') == 'stopped':
             reason = str(state.get('stop_reason') or '')
+            if v2 and state.get('stop_scope')=='route':
+                # A route's daily stop cannot turn into a rule-wide close-day action.
+                continue
             if reason == 'win_streak_target':
                 field = 'on_target'
             elif reason == 'balance_depleted':
@@ -358,9 +371,22 @@ def finish_roll_session(repository: Any, row: dict, *, completed_issue_no: str) 
                                 else policy.get(field) or 'wait_condition' if field != 'close_day'
                                 else 'close_day')
     close_requested = 'close_day' in statuses or session.get('status') == 'day_closed'
+    blocked_day=str(row.get('blocked_stat_date') or row.get('last_accounting_stat_date') or session.get('blocked_stat_date') or '')
+    if v2 and close_requested and session.get('status')!='blocked' and blocked_day:
+        stopped_state=next((state for state in states if state.get('status')=='stopped'),row)
+        reason=str(stopped_state.get('stop_reason') or 'cycle_day_closed')
+        reason={'win_streak_target':'cycle_target_hit','balance_depleted':'cycle_balance_depleted'}.get(reason,reason)
+        with repository.transaction() as unit:
+            # Preserve the actual completion day independently of the run's start date.
+            unit.stop_auto_trigger_execution_day(user_id=owner['user_id'],rule_id=owner['rule_id'],
+                stat_date=blocked_day,reason=reason,cancel_pending_jobs=True)
+            session=unit.upsert_auto_trigger_cycle_session(**owner,values={'blocked_stat_date':blocked_day,
+                'stop_scope':'rule','stop_reason':reason})
     if close_requested:
         if session.get('status') != 'blocked':
-            repository.upsert_auto_trigger_cycle_session(**owner, values={'status': 'day_closed', 'stop_reason': str(row.get('last_cycle_stop_reason') or 'cycle_day_closed')})
+            repository.upsert_auto_trigger_cycle_session(**owner, values={'status': 'day_closed',
+                'stop_reason':str(session.get('stop_reason') or row.get('last_cycle_stop_reason') or 'cycle_day_closed'),
+                **({'blocked_stat_date':blocked_day} if v2 else {})})
         for state in states:
             if state.get('pending_plan'):
                 continue  # 已发送腿仍按原轮结算，不再投下一期。
@@ -379,6 +405,7 @@ def finish_roll_session(repository: Any, row: dict, *, completed_issue_no: str) 
     limit = int(policy.get('max_starts_per_day', 1))
     if policy.get('mode') == 'rule' and limit and int(daily['starts_count']) >= limit:
         status, reason = 'day_closed', 'cycle_daily_limit'
+        if v2 and not close_requested:blocked_day=str(session.get('start_stat_date') or row['stat_date'])
     run = repository.get_auto_trigger_rule_run(run_id) or {}
     if session.get('status') == 'blocked':
         reason = str(session.get('stop_reason') or 'manual_stop')
@@ -400,6 +427,8 @@ def finish_roll_session(repository: Any, row: dict, *, completed_issue_no: str) 
             else:
                 status = 'day_closed'
     last_issue = max([str(completed_issue_no), str(session.get('last_completed_issue') or '')], key=lambda value: int(value or 0))
+    if v2 and status=='day_closed':
+        repository.upsert_auto_trigger_cycle_session(**owner,values={'blocked_stat_date':blocked_day or str(run.get('blocked_stat_date') or ''),'stop_scope':'rule'})
     return repository.complete_auto_trigger_cycle_session(**owner, rule_run_id=run_id, completed_issue_no=last_issue, status=status, stop_reason=reason)
 
 
@@ -448,12 +477,15 @@ def resume_rule_cycle(repository: Any, *, rule_id: int, user_id: int, subscripti
         if limit and int(daily['starts_count']) >= limit:
             raise ValueError('今日启动次数已用完，请先明确提高每日上限')
         for route_id in session.get('participating_route_ids') or []:
-            route_day = unit.get_auto_trigger_route_daily_stat(route_id=int(route_id), user_id=user_id, stat_date=day)
+            route_day = unit.get_auto_trigger_route_daily_stat(route_id=int(route_id), user_id=user_id, stat_date=day,
+                **({'contract_version':2} if rule.get('daily_risk_control',{}).get('execution_contract_version')==2 else {}))
             if route_day.get('status') == 'stopped':
                 if route_day.get('stopped_reason') not in CYCLE_DAY_STOP_REASONS:
                     raise ValueError('投递路由当日风控尚未解除')
                 route = unit.get_auto_trigger_rule_route(int(route_id)) or {}
                 risk = dict(route.get('route_risk_control') or rule.get('daily_risk_control') or {})
+                if rule.get('daily_risk_control',{}).get('execution_contract_version')==2:
+                    risk.update({key:rule['daily_risk_control'][key] for key in ('execution_contract_version','stat_date_basis','admission_date_basis')})
                 risk.setdefault('stat_date_basis',
                     (rule.get('daily_risk_control') or {}).get('stat_date_basis', 'trigger'))
                 if ats._rule_day_stop_reason(risk, stat={**route_day, 'stopped_reason': ''},

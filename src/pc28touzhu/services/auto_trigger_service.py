@@ -5,6 +5,7 @@ import copy
 import json
 import math
 import re
+import secrets
 import time
 from contextlib import nullcontext
 from datetime import datetime, timedelta, timezone
@@ -646,6 +647,9 @@ def _gate_financial_counts(repository, control, *, rule_id, user_id, stat_date, 
     gate = control.get("hit_rate_gate") if isinstance(control, dict) else {}
     if not isinstance(gate, dict) or gate.get("basis") != "financial":
         return {}
+    if control.get('execution_contract_version')==2:
+        stat=repository.get_auto_trigger_risk_day(user_id=user_id,rule_id=rule_id,route_id=int(route_id or 0),stat_date=stat_date)
+        return {key:stat[key] for key in ('financial_hit_count','financial_miss_count')}
     reader = getattr(repository, "get_auto_trigger_financial_hit_counts", None)
     if not callable(reader):
         raise RuntimeError("financial hit-rate circuit breaker requires financial ledger")
@@ -663,6 +667,13 @@ def _rule_day_stop_reason(daily_risk_control: Dict[str, Any], *, stat: Dict[str,
     这类停止当天只能等下一天自然翻页，保存一次规则配置不该把它解掉。
     """
     sticky_reason = str((stat or {}).get("stopped_reason") or "")
+    if daily_risk_control.get('execution_contract_version')==2:
+        from pc28touzhu.domain.execution_risk import daily_stop_reason
+        return daily_stop_reason(daily_risk_control,net_cents=int(stat.get('financial_net_cents',stat.get('net_cents',0))),
+            hit_count=int(stat.get('hit_count') or 0),miss_count=int(stat.get('miss_count') or 0),
+            financial_hit_count=int(stat.get('financial_hit_count') or 0),financial_miss_count=int(stat.get('financial_miss_count') or 0),
+            settled_count=int(stat.get('financial_settled_count') or 0),
+            stopped_reason=sticky_reason if sticky_reason in CYCLE_DAY_STOP_REASONS else '')
     if sticky_reason in CYCLE_DAY_STOP_REASONS:
         return sticky_reason
     reason = _daily_risk_stop_reason(daily_risk_control, net_profit=(stat or {}).get("net_profit"))
@@ -697,18 +708,22 @@ def _route_day_gate_stop_reason(repository: Any, *, rule: Dict[str, Any], stat_d
         )
         route_control = dict(route_control)
         route_control.setdefault("stat_date_basis", rule_control.get("stat_date_basis", "trigger"))
+        if rule_control.get('execution_contract_version')==2:
+            route_control.update({key:rule_control[key] for key in
+                ('execution_contract_version','stat_date_basis','admission_date_basis')})
         stat = repository.get_auto_trigger_route_daily_stat(
             route_id=route_id,
             user_id=int(rule["user_id"]),
             stat_date=stat_date,
+            **({'contract_version':2} if rule.get('daily_risk_control',{}).get('execution_contract_version')==2 else {}),
         )
-        reason = hit_rate_gate_stop_reason(
-            route_control,
-            hit_count=stat.get("hit_count"),
-            miss_count=stat.get("miss_count"),
-            **_gate_financial_counts(repository, route_control, rule_id=int(rule["id"]),
-                user_id=int(rule["user_id"]), stat_date=stat_date, route_id=route_id),
-        )
+        if rule_control.get('execution_contract_version')==2:
+            reason = _rule_day_stop_reason(route_control, stat=stat, repository=repository,
+                rule_id=int(rule['id']), user_id=int(rule['user_id']),stat_date=stat_date,route_id=route_id)
+        else:
+            reason = hit_rate_gate_stop_reason(route_control,hit_count=stat.get('hit_count'),miss_count=stat.get('miss_count'),
+                **_gate_financial_counts(repository,route_control,rule_id=int(rule['id']),
+                    user_id=int(rule['user_id']),stat_date=stat_date,route_id=route_id))
         if reason:
             return reason
     return ""
@@ -723,6 +738,7 @@ def _has_stopped_route_days(repository: Any, *, rule: Dict[str, Any], stat_date:
             route_id=route_id,
             user_id=int(rule["user_id"]),
             stat_date=stat_date,
+            **({'contract_version':2} if rule.get('daily_risk_control',{}).get('execution_contract_version')==2 else {}),
         )
         if str(stat.get("status") or "") == "stopped":
             return True
@@ -776,6 +792,7 @@ def resume_auto_trigger_rule_day(repository: Any, *, rule_id: Any, user_id: Any,
         rule_id=normalized_rule_id,
         user_id=normalized_user_id,
         stat_date=resolved_stat_date,
+        **({'contract_version':2} if daily_risk_control.get('execution_contract_version')==2 else {}),
     )
     stop_reason = _rule_day_stop_reason(daily_risk_control, stat=stat, repository=repository,
         rule_id=normalized_rule_id, user_id=normalized_user_id, stat_date=resolved_stat_date)
@@ -885,6 +902,7 @@ def list_auto_trigger_rules(repository: Any, *, user_id: Any, stat_date: Any = N
             rule_id=int(rule["id"]),
             user_id=int(rule["user_id"]),
             stat_date=resolved_stat_date,
+            **({'contract_version':2} if daily_risk_control.get('execution_contract_version')==2 else {}),
         )
         active_runs = (
             repository.list_active_auto_trigger_rule_runs(
@@ -902,6 +920,7 @@ def list_auto_trigger_rules(repository: Any, *, user_id: Any, stat_date: Any = N
                         route_id=int(route["id"]),
                         user_id=int(rule["user_id"]),
                         stat_date=resolved_stat_date,
+                        **({'contract_version':2} if daily_risk_control.get('execution_contract_version')==2 else {}),
                     ),
                 }
             )
@@ -1618,6 +1637,12 @@ def _condition_dispatch_gate(
         time_gate = _scheduled_signal_gate(rule, signal, now=now, draw_clock=draw_clock)
         if not time_gate["allowed"]:
             return time_gate
+    if rule.get('daily_risk_control',{}).get('execution_contract_version')==2:
+        routes=[route for route in rule.get('routes',[]) if route.get('status')=='active'] or [None]
+        checks=[repository.execution_admission(user_id=int(rule['user_id']),rule_id=int(rule['id']),
+            subscription_id=int(subscription['id']),route_id=int(route['id']) if route else 0,
+            issue_no=str(signal['issue_no']),decision_at=now or datetime.now(timezone.utc)) for route in routes]
+        if not any(check['allowed'] for check in checks):return checks[0]
     verdict = evaluate_pc28_issue_dispatch_window(
         issue_no=str(signal.get("issue_no") or ""),
         draw_clock=draw_clock,
@@ -1810,6 +1835,13 @@ def _pick_signal_for_subscription_on_rule(
 
 def _is_rule_day_stopped(repository: Any, rule: Dict[str, Any], *, stat_date: str) -> Dict[str, Any]:
     daily_risk_control = rule.get("daily_risk_control") if isinstance(rule.get("daily_risk_control"), dict) else {}
+    if daily_risk_control.get('execution_contract_version')==2:
+        from pc28touzhu.domain.execution_risk import daily_stop_reason
+        stat=repository.get_auto_trigger_risk_day(rule_id=int(rule['id']),user_id=int(rule['user_id']),stat_date=stat_date)
+        reason=daily_stop_reason(daily_risk_control,net_cents=stat['financial_net_cents'],hit_count=stat['hit_count'],miss_count=stat['miss_count'],
+            financial_hit_count=stat['financial_hit_count'],financial_miss_count=stat['financial_miss_count'],
+            settled_count=stat['financial_settled_count'],stopped_reason=stat['stopped_reason'])
+        return {'stopped':bool(reason),'stat':stat,'reason':reason}
     # 当日 stopped 标记优先于风控开关：过关玩法收工、日风控止盈止损都落这个标记，
     # 关掉风控开关的规则同样要被挡住，否则定时窗口 / 条件命中还会新开一轮。
     stat = repository.get_auto_trigger_rule_daily_stat(
@@ -2017,10 +2049,12 @@ def _active_routes_for_subscription(
             timezone_name=timezone_name,
         )
         route_stat_date = str(cycle_context.get("stat_date") or stat_date)
+        v2=daily_risk_control.get('execution_contract_version')==2
         stat = repository.get_auto_trigger_route_daily_stat(
             route_id=route_id,
             user_id=int(rule["user_id"]),
-            stat_date=route_stat_date,
+            stat_date=stat_date if v2 else route_stat_date,
+            **({'contract_version':2} if v2 else {}),
         )
         if str(stat.get("status") or "") == "stopped":
             skipped_routes.append(
@@ -2028,7 +2062,7 @@ def _active_routes_for_subscription(
             )
             continue
         # 触发前兜底：路由当日账本已跌破熔断但尚未落标记（当天中途才开启/调阈值）时当场收口。
-        if hasattr(repository, "mark_auto_trigger_route_day_stopped_if_hit_rate_low"):
+        if not v2 and hasattr(repository, "mark_auto_trigger_route_day_stopped_if_hit_rate_low"):
             repository.mark_auto_trigger_route_day_stopped_if_hit_rate_low(
                 route_id=route_id, user_id=int(rule["user_id"]), stat_date=route_stat_date,
             )
@@ -2491,6 +2525,12 @@ def evaluate_auto_trigger_rule(
     draw_clock: Optional[Dict[str, Any]] = None,
     draw_fetcher=None, _draw_data_cache: Optional[dict] = None, _skip_roll: bool = False,
 ) -> Dict[str, Any]:
+    # One evaluation may create several independent subscription runtimes.
+    # Its private repository copy carries a fresh batch proof through nested
+    # transactions; persisted events retain it for executor revalidation.
+    if rule.get('daily_risk_control',{}).get('execution_contract_version')==2 and not getattr(repository,'_execution_dispatch_batch',None):
+        repository=copy.copy(repository)
+        repository._execution_dispatch_batch=secrets.token_hex(16)
     # 新自动模式的均注/倍投也使用独立路由，避免旧无路由流程将待命改为直接启用。
     if not rule.get('routes') and not rule.get('_implicit_launch_dispatch'):
         candidates = repository.list_auto_trigger_candidate_subscriptions(user_id=int(rule['user_id']),

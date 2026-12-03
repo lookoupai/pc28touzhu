@@ -1813,6 +1813,9 @@ def resolve_subscription_progression(repository: Any, *, subscription_id: Any, u
         "actual_value": resolved.get("actual_value"),
         "draw_snapshot": resolved.get("draw_snapshot"),
     }
+    if current_event.get('execution_contract_version') == 2:
+        settle_context['result_available_at'] = current_event.get('result_available_at') or payload.get('observed_at')
+        settle_context['draw_conflict'] = bool(draw_context.get('conflict'))
     if "group_settlement" in resolved:
         settle_context.update(prediction_hit=resolved["prediction_hit"], group_settlement=resolved["group_settlement"])
     if leg_bet.get("bet_type") and leg_bet.get("bet_value"):
@@ -1902,7 +1905,8 @@ def collect_pending_pc28_progressions(repository: Any, *, user_id: int) -> list[
         )
     pending_entries.sort(
         key=lambda item: (
-            int(item["subscription"]["id"]),
+            (0,int(item['event']['auto_trigger_rule_id'])) if item['event'].get('execution_contract_version')==2
+                else (1,int(item["subscription"]["id"])),
             _issue_sort_key((item.get("event") or {}).get("issue_no")),
             int((item.get("event") or {}).get("id") or 0),
         )
@@ -1916,6 +1920,7 @@ def resolve_pending_pc28_progressions_from_draws(
     user_id: int,
     draw_items: list[Dict[str, Any]],
     draw_source: str = "",
+    observed_at: Optional[str] = None,
 ) -> Dict[str, Any]:
     pending_entries = collect_pending_pc28_progressions(repository, user_id=int(user_id))
     if not pending_entries:
@@ -1933,6 +1938,7 @@ def resolve_pending_pc28_progressions_from_draws(
     hit_count = 0
     refund_count = 0
     miss_count = 0
+    observation = observed_at or _utc_now_iso()
     for entry in pending_entries:
         issue_no = str((entry.get("event") or {}).get("issue_no") or "").strip()
         draw = draw_map.get(issue_no)
@@ -1952,8 +1958,14 @@ def resolve_pending_pc28_progressions_from_draws(
             payload={
                 "progression_event_id": entry["event"]["id"],
                 "draw_context": dict(draw.get("draw_context") or {}),
+                "observed_at": draw.get('observed_at') or observation,
             },
         )
+        if (resolved.get('progression') or {}).get('waiting'):
+            unmatched.append(dict(subscription_id=int(entry['subscription']['id']),
+                progression_event_id=int(entry['event']['id']),issue_no=issue_no,
+                reason=resolved['progression'].get('reason') or 'waiting_settlement_evidence'))
+            continue
         result_type = str(((resolved.get("resolved") or {}).get("result_type")) or "").strip().lower()
         prediction_hit = (resolved.get("resolved") or {}).get("prediction_hit")
         stat_result = ("hit" if prediction_hit else "miss") if isinstance(prediction_hit, bool) else result_type
@@ -2004,6 +2016,7 @@ def resolve_pending_subscription_progressions(repository: Any, *, user_id: Any, 
         user_id=normalized_user_id,
         draw_items=list(fetch_result.get("items") or []),
         draw_source=str(fetch_result.get("source") or ""),
+        observed_at=fetch_result.get('observed_at'),
     )
 
 

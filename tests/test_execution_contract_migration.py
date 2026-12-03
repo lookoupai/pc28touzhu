@@ -34,6 +34,8 @@ class ExecutionContractMigrationTests(ExecutionLedgerFixture):
             self.assertTrue(EVENT_COLUMNS<=columns, 'Execution metadata has not been added')
         # Remove only the newly added empty structures to represent a pre-v2 database.
         with sqlite3.connect(self.path) as conn:
+            for trigger in ('profit_report_settlement_insert','profit_report_settlement_update'):
+                conn.execute('DROP TRIGGER IF EXISTS '+trigger)
             for row in conn.execute("SELECT name,sql FROM sqlite_master WHERE type='index' AND tbl_name='subscription_progression_events'").fetchall():
                 if row[1] and any(column in row[1] for column in EVENT_COLUMNS):conn.execute('DROP INDEX '+row[0])
             conn.execute('DROP TABLE auto_trigger_risk_groups');conn.execute('DROP TABLE auto_trigger_risk_days')

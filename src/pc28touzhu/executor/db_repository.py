@@ -17,6 +17,7 @@ from typing import Any, Dict, Optional
 from pc28touzhu.domain.pc28_play_filter import resolve_signal_play_filter_key
 from pc28touzhu.domain.auto_trigger_cycle import schedule_window_start_counts
 from pc28touzhu.domain.execution_calendar import contract_version, normalize_execution_contract, resolve_execution_dates
+from pc28touzhu.domain.execution_risk import daily_stop_reason
 from pc28touzhu.domain.pc28_group_play import GROUP_PLAY_TYPES, normalize_group_selection
 from pc28touzhu.domain.pc28_profit_rules import coerce_odds_overrides
 from pc28touzhu.domain.settlement_rules import build_settlement_snapshot, resolve_pc28_group_settlement, resolve_pc28_settled_hit_detail
@@ -1087,10 +1088,10 @@ class DatabaseRepository:
             self._ensure_normalized_signal_columns(conn)
             self._ensure_dispatch_lookup_indexes(conn)
             self._ensure_user_telegram_indexes(conn)
-            ensure_profit_reporting(conn)
             self._ensure_auto_trigger_cycle_tables(conn)
             self._ensure_auto_trigger_lab_origins(conn)
             self._ensure_execution_contract_tables(conn)
+            ensure_profit_reporting(conn)
             self._migrate_legacy_cycle_states(conn)
             conn.commit()
 
@@ -1106,6 +1107,7 @@ class DatabaseRepository:
             'execution_snapshot_json': "TEXT NOT NULL DEFAULT '{}'",
             'risk_accounted_version': 'INTEGER NOT NULL DEFAULT 0',
             'risk_group_id': 'INTEGER',
+            'execution_permission_json': "TEXT NOT NULL DEFAULT '{}'",
         }
         for column, definition in additions.items():
             if column not in columns:
@@ -1142,6 +1144,20 @@ class DatabaseRepository:
                 accounting_stat_date,auto_trigger_route_id) WHERE execution_contract_version=2''')
         conn.execute('''CREATE INDEX IF NOT EXISTS idx_execution_risk_group_members
             ON subscription_progression_events(risk_group_id,id) WHERE risk_group_id IS NOT NULL''')
+        conn.execute('''CREATE INDEX IF NOT EXISTS idx_execution_pending_scope
+            ON subscription_progression_events(user_id,auto_trigger_rule_id,execution_contract_version,status,issue_no)
+            WHERE execution_contract_version=2''')
+        group_columns={row['name'] for row in conn.execute('PRAGMA table_info(auto_trigger_risk_groups)')}
+        for column,definition in {'risk_evaluated_at':'TEXT','risk_outcome_json':"TEXT NOT NULL DEFAULT '{}'"}.items():
+            if column not in group_columns:conn.execute('ALTER TABLE auto_trigger_risk_groups ADD COLUMN '+column+' '+definition)
+        day_columns={row['name'] for row in conn.execute('PRAGMA table_info(auto_trigger_risk_days)')}
+        if 'financial_net_cents' not in day_columns:
+            conn.execute('ALTER TABLE auto_trigger_risk_days ADD COLUMN financial_net_cents INTEGER NOT NULL DEFAULT 0')
+        for table in ('auto_trigger_rule_runs','auto_trigger_route_subscription_runtime_runs',
+                      'subscription_runtime_runs','auto_trigger_cycle_sessions','auto_trigger_cycle_states'):
+            present={row['name'] for row in conn.execute('PRAGMA table_info('+table+')')}
+            for column,definition in {'blocked_stat_date':"TEXT NOT NULL DEFAULT ''",'stop_scope':"TEXT NOT NULL DEFAULT ''",'cause_event_id':'INTEGER'}.items():
+                if column not in present:conn.execute('ALTER TABLE '+table+' ADD COLUMN '+column+' '+definition)
 
     @staticmethod
     def _ensure_auto_trigger_lab_origins(conn) -> None:
@@ -1658,6 +1674,10 @@ class DatabaseRepository:
                                                stat_date: str, route_id: int | None = None,
                                                stat_date_basis: str = 'trigger') -> dict:
         """Derive financial win/loss counts without changing prediction reports."""
+        if stat_date_basis=='draw':
+            stat=self.get_auto_trigger_risk_day(user_id=user_id,rule_id=rule_id,route_id=int(route_id or 0),stat_date=stat_date)
+            return {key:int(stat[key]) for key in ('financial_hit_count','financial_miss_count',
+                'financial_refund_count','financial_settled_count')}
         if stat_date_basis not in {'trigger', 'settlement'}:
             raise ValueError('资金统计日期口径无效')
         date_filter = ('date(settled_at, \'+8 hours\')=?' if stat_date_basis == 'settlement'
@@ -1725,6 +1745,8 @@ class DatabaseRepository:
             'policy_json': _safe_json_dumps(policy or {}), 'cycles_today': int(state.get('cycles_today') or 0),
             'day_closed': int(bool(state.get('day_closed'))), 'day_close_scope': state.get('day_close_scope'),
             'last_cycle_stop_reason': state.get('last_cycle_stop_reason'), 'updated_at': _utc_now_iso(),
+            'blocked_stat_date':str(state.get('blocked_stat_date') or ''),'stop_scope':str(state.get('stop_scope') or ''),
+            'cause_event_id':state.get('cause_event_id'),
         }
         columns = list(values)
         with self._connect() as conn:
@@ -2330,8 +2352,9 @@ class DatabaseRepository:
             status = str(data.get('status') or 'waiting')
             if status not in {'waiting', 'running', 'continuation', 'day_closed', 'blocked'}:
                 raise ValueError('自动过关会话状态无效')
-            allowed = ['status', 'active_run_id', 'start_stat_date', 'last_start_issue', 'last_completed_issue', 'stop_reason']
-            fields = {key: data.get(key, '' if key != 'active_run_id' else None) for key in allowed}
+            allowed = ['status', 'active_run_id', 'start_stat_date', 'last_start_issue', 'last_completed_issue', 'stop_reason',
+                       'blocked_stat_date','stop_scope','cause_event_id']
+            fields = {key: data.get(key, None if key in ('active_run_id','cause_event_id') else '') for key in allowed}
             fields['status'] = status
             fields.update({
                 'policy_json': _safe_json_dumps(data.get('policy') or {}),
@@ -2383,7 +2406,7 @@ class DatabaseRepository:
                 reason = 'cycle_running'
             elif session.get('status') == 'blocked':
                 reason = str(session.get('stop_reason') or 'cycle_blocked')
-            elif session.get('status') == 'day_closed' and session.get('start_stat_date') == str(stat_date):
+            elif session.get('status') == 'day_closed' and (session.get('blocked_stat_date') or session.get('start_stat_date')) == str(stat_date):
                 reason = str(session.get('stop_reason') or 'cycle_day_closed')
             elif max_starts_per_day and int(daily['starts_count']) >= max_starts_per_day:
                 reason = 'cycle_daily_limit'
@@ -2419,6 +2442,7 @@ class DatabaseRepository:
             unit.upsert_auto_trigger_cycle_session(rule_id=rule_id,subscription_id=subscription_id,user_id=user_id,values={
                 'status':'running','active_run_id':run['id'],'start_stat_date':str(stat_date),'last_start_issue':str(started_issue_no),
                 'stop_reason':'','policy':dict(policy),'participating_route_ids':route_ids,
+                'blocked_stat_date':'','stop_scope':'','cause_event_id':None,
             })
             return {'claimed':True,'reason':'started','run':run,'starts_count':int(daily['starts_count'])+1}
 
@@ -3395,6 +3419,7 @@ class DatabaseRepository:
             "execution_snapshot": _safe_json_loads(row.get("execution_snapshot_json")),
             "risk_accounted_version": int(row.get("risk_accounted_version") or 0),
             "risk_group_id": row.get("risk_group_id"),
+            "execution_permission": _safe_json_loads(row.get("execution_permission_json")),
             "settled_at": row.get("settled_at"),
             "created_at": row.get("created_at"),
             "updated_at": row.get("updated_at"),
@@ -3462,6 +3487,9 @@ class DatabaseRepository:
             "started_issue_no": str(row.get("started_issue_no") or ""),
             "status": str(row.get("status") or "active"),
             "stop_reason": str(row.get("stop_reason") or ""),
+            "blocked_stat_date": str(row.get("blocked_stat_date") or ""),
+            "stop_scope": str(row.get("stop_scope") or ""),
+            "cause_event_id": row.get("cause_event_id"),
             "started_at": row.get("started_at"),
             "stopped_at": row.get("stopped_at"),
             "created_at": row.get("created_at"),
@@ -6136,7 +6164,7 @@ class DatabaseRepository:
             contract_version=2, stat_date=day, profit_cents=0, loss_cents=0, net_cents=0,
             settled_event_count=0, hit_count=0, miss_count=0, refund_count=0,
             financial_hit_count=0, financial_miss_count=0, financial_refund_count=0,
-            status='active', stopped_reason='', stopped_at=None, cause_event_id=None,
+            financial_net_cents=0,status='active', stopped_reason='', stopped_at=None, cause_event_id=None,
             revision=0, created_at=None, updated_at=None)
         return self._execution_risk_day_view(value)
 
@@ -6162,6 +6190,8 @@ class DatabaseRepository:
                   'execution_contract_version')
         if any(any(event[key] != first[key] for key in fields) for event in events):
             raise ValueError('整期风险组的归属、轮次、信号或期号不一致')
+        if len({_safe_json_loads(event['execution_snapshot_json']).get('config_hash') for event in events})!=1:
+            raise ValueError('整期风险组的冻结配置不一致')
         existing_members = [row['id'] for row in conn.execute('''SELECT id FROM subscription_progression_events
             WHERE user_id=? AND auto_trigger_rule_id=? AND auto_trigger_route_id IS ?
               AND subscription_id=? AND auto_trigger_rule_run_id IS ? AND auto_trigger_runtime_run_id IS ?
@@ -6244,7 +6274,7 @@ class DatabaseRepository:
     @staticmethod
     def _add_execution_risk_day(conn, *, event: dict, day: str, changes: dict, now: str) -> None:
         allowed = {'profit_cents','loss_cents','net_cents','settled_event_count','hit_count','miss_count',
-                   'refund_count','financial_hit_count','financial_miss_count','financial_refund_count'}
+                   'refund_count','financial_hit_count','financial_miss_count','financial_refund_count','financial_net_cents'}
         if set(changes)-allowed or any(type(value) is not int for value in changes.values()):
             raise ValueError('执行风险账增量无效')
         routes = [0] + ([int(event['auto_trigger_route_id'])] if event['auto_trigger_route_id'] else [])
@@ -6324,7 +6354,7 @@ class DatabaseRepository:
             if len(days)!=1 or row['accounting_stat_date'] not in days:
                 raise ValueError('整期风险组结算日期不一致')
             self._add_execution_risk_day(conn,event=settled[0],day=row['accounting_stat_date'],
-                changes={'financial_'+result+'_count':1},now=now)
+                changes={'financial_'+result+'_count':1,'financial_net_cents':net},now=now)
         conn.execute('''UPDATE auto_trigger_risk_groups SET net_cents=?,settled_event_count=?,financial_result=?,
             completed_at=?,updated_at=? WHERE id=?''',(net,len(settled),result,now,now,group_id))
         return dict(group_id=group_id,group_complete=True,financial_result=result,
@@ -7006,6 +7036,11 @@ class DatabaseRepository:
         stat_date: str,
         reason: str,
     ) -> Dict[str, Any]:
+        rule = self.get_auto_trigger_rule(rule_id) or {}
+        if rule.get('daily_risk_control',{}).get('execution_contract_version')==2:
+            with self.transaction() as unit:
+                unit.stop_auto_trigger_execution_day(user_id=user_id,rule_id=rule_id,stat_date=stat_date,reason=reason)
+            return self.get_auto_trigger_risk_day(user_id=user_id,rule_id=rule_id,stat_date=stat_date)
         now = _utc_now_iso()
         with self._connect() as conn:
             conn.execute(
@@ -7052,6 +7087,9 @@ class DatabaseRepository:
         cycle_balance_depleted），并且要把当日规则轮次与路由运行轮一起收口，
         否则规则日虽然停了，页面上仍然是"在跑"状态。
         """
+        rule = self.get_auto_trigger_rule(rule_id) or {}
+        if rule.get('daily_risk_control',{}).get('execution_contract_version')==2:
+            return self.stop_auto_trigger_rule_day(user_id=user_id,rule_id=rule_id,stat_date=stat_date,reason=reason)
         normalized_stat_date = str(stat_date or "").strip()
         if not normalized_stat_date:
             raise ValueError("stat_date 不能为空")
@@ -7100,15 +7138,21 @@ class DatabaseRepository:
             rule_policy = _safe_json_loads(raw_rule.get('cycle_policy_json'))
             if rule_policy.get('mode') != 'rule':
                 raise ValueError('请先将过关轮次设置改为由本规则控制')
-            rule_day = unit.get_auto_trigger_rule_daily_stat(rule_id=rule_id,user_id=user_id,stat_date=stat_date)
+            v2=_safe_json_loads(raw_rule.get('daily_risk_control_json')).get('execution_contract_version')==2
+            rule_table='auto_trigger_risk_days' if v2 else 'auto_trigger_rule_daily_stats'
+            route_table='auto_trigger_risk_days' if v2 else 'auto_trigger_route_daily_stats'
+            rule_filter=' AND contract_version=2 AND route_id=0' if v2 else ''
+            route_filter=' AND contract_version=2 AND route_id>0' if v2 else ''
+            rule_day = unit.get_auto_trigger_rule_daily_stat(rule_id=rule_id,user_id=user_id,stat_date=stat_date,
+                **({'contract_version':2} if v2 else {}))
             rule_stopped = rule_day.get('status') == 'stopped'
             if rule_stopped and rule_day.get('stopped_reason') not in cycle_reasons:
                 raise ValueError('规则当日风控尚未解除')
             selected_session = unit.get_auto_trigger_cycle_session(rule_id=rule_id,subscription_id=subscription_id,user_id=user_id) or {}
             route_ids = set(selected_session.get('participating_route_ids') or [])
             with unit._connect() as conn:
-                route_days = [dict(row) for row in conn.execute('''SELECT * FROM auto_trigger_route_daily_stats
-                    WHERE rule_id=? AND user_id=? AND stat_date=? AND status='stopped' ''',
+                route_days = [dict(row) for row in conn.execute('SELECT * FROM '+route_table+
+                    " WHERE rule_id=? AND user_id=? AND stat_date=? AND status='stopped'"+route_filter,
                     (int(rule_id),int(user_id),str(stat_date)))]
                 if any(row['route_id'] in route_ids and row['stopped_reason'] not in cycle_reasons for row in route_days):
                     raise ValueError('投递路由当日风控尚未解除')
@@ -7136,24 +7180,48 @@ class DatabaseRepository:
                         unit.upsert_auto_trigger_cycle_session(rule_id=rule_id,subscription_id=sub_id,user_id=user_id,values={
                             'status':'day_closed','start_stat_date':str(stat_date),
                             'stop_reason':str(rule_day.get('stopped_reason') or 'cycle_day_closed'),
+                            **({'blocked_stat_date':str(stat_date),'stop_scope':'rule'} if v2 else {}),
                         })
                         protected.append(sub_id)
                     if rule_stopped:
-                        conn.execute('''UPDATE auto_trigger_rule_daily_stats SET status='active',stopped_reason='',stopped_at=NULL,updated_at=?
+                        conn.execute('UPDATE '+rule_table+''' SET status='active',stopped_reason='',stopped_at=NULL,updated_at=?
                             WHERE rule_id=? AND user_id=? AND stat_date=? AND status='stopped'
-                              AND stopped_reason IN ('cycle_target_hit','cycle_balance_depleted')''',
+                              AND stopped_reason IN ('cycle_target_hit','cycle_balance_depleted')'''+rule_filter,
                             (_utc_now_iso(),int(rule_id),int(user_id),str(stat_date)))
                     if clearing_routes:
                         placeholders = ','.join('?' for _ in clearing_routes)
-                        conn.execute('''UPDATE auto_trigger_route_daily_stats SET status='active',stopped_reason='',stopped_at=NULL,updated_at=?
+                        conn.execute('UPDATE '+route_table+''' SET status='active',stopped_reason='',stopped_at=NULL,updated_at=?
                             WHERE rule_id=? AND user_id=? AND stat_date=? AND route_id IN (%s)
-                              AND stopped_reason IN ('cycle_target_hit','cycle_balance_depleted')''' % placeholders,
+                              AND stopped_reason IN ('cycle_target_hit','cycle_balance_depleted')''' % placeholders+route_filter,
                             (_utc_now_iso(),int(rule_id),int(user_id),str(stat_date),*sorted(clearing_routes)))
                 unit.upsert_auto_trigger_cycle_session(rule_id=rule_id,subscription_id=subscription_id,user_id=user_id,values={
                     'status':'waiting','active_run_id':None,'stop_reason':'',
                 })
             return {'resumed': True, 'protected_subscription_ids': protected,
                     'cleared_route_ids': sorted(clearing_routes), 'rule_day_cleared': rule_stopped}
+
+    def _resume_execution_days(self, *, user_id, rule_id, stat_date, route_id=None):
+        with self.transaction() as unit:
+            conn=unit._execution_risk_connection()
+            raw=unit._execution_risk_owner(conn,user_id=user_id,rule_id=rule_id,route_id=int(route_id or 0))
+            control=_safe_json_loads(raw['daily_risk_control_json'])
+            day=unit._execution_risk_date(stat_date)
+            where=' AND route_id=?' if route_id is not None else ''
+            args=[user_id,rule_id,day]+([route_id] if route_id is not None else [])
+            rows=conn.execute("SELECT * FROM auto_trigger_risk_days WHERE user_id=? AND rule_id=? AND stat_date=? AND contract_version=2 AND status='stopped'"+where,args).fetchall()
+            for row in rows:
+                limits=control
+                if row['route_id']:
+                    route=conn.execute('SELECT * FROM auto_trigger_rule_routes WHERE id=?',(row['route_id'],)).fetchone()
+                    limits=(_safe_json_loads(route['route_risk_control_json']) if route['route_risk_mode']=='override'
+                            else {'enabled':False} if route['route_risk_mode']=='disabled' else control)
+                reason=daily_stop_reason(limits,net_cents=row['financial_net_cents'],hit_count=row['hit_count'],miss_count=row['miss_count'],
+                    financial_hit_count=row['financial_hit_count'],financial_miss_count=row['financial_miss_count'],
+                    settled_count=row['financial_hit_count']+row['financial_miss_count']+row['financial_refund_count'])
+                if row['stopped_reason'].startswith('cycle_') or reason:
+                    raise ValueError('当前当日风控条件仍触发，不能恢复')
+            conn.execute("UPDATE auto_trigger_risk_days SET status='active',stopped_reason='',stopped_at=NULL,cause_event_id=NULL,revision=revision+1,updated_at=? WHERE user_id=? AND rule_id=? AND stat_date=? AND contract_version=2 AND status='stopped'"+where,[_utc_now_iso(),*args])
+            return unit.get_auto_trigger_risk_day(user_id=user_id,rule_id=rule_id,route_id=int(route_id or 0),stat_date=day)
 
     def resume_auto_trigger_rule_day(
         self,
@@ -7167,6 +7235,9 @@ class DatabaseRepository:
         触发评估要求规则级和路由级当日统计都不处于 stopped 才会开新一轮，
         因此恢复必须覆盖两层，否则规则当天仍然无法继续。幂等：非 stopped 的行不动。
         """
+        rule=self.get_auto_trigger_rule(rule_id) or {}
+        if rule.get('daily_risk_control',{}).get('execution_contract_version')==2:
+            return self._resume_execution_days(user_id=user_id,rule_id=rule_id,stat_date=stat_date)
         now = _utc_now_iso()
         normalized_stat_date = str(stat_date or "").strip()
         with self._connect() as conn:
@@ -7383,6 +7454,9 @@ class DatabaseRepository:
         典型场景：当天中途才启用熔断/调低阈值，账本已不达标——按“启动前先算”的语义，
         这一轮不应再开出，同时把 stopped 落库让页面与额度判断立刻可见。
         """
+        rule=self.get_auto_trigger_rule(rule_id) or {}
+        if rule.get('daily_risk_control',{}).get('execution_contract_version')==2:
+            return False  # v2 admission and settlement use the versioned ledger.
         with self._connect() as conn:
             rule_row = conn.execute(
                 "SELECT daily_risk_control_json FROM auto_trigger_rules WHERE id = ? AND user_id = ? LIMIT 1",
@@ -7430,6 +7504,10 @@ class DatabaseRepository:
         stat_date: str,
     ) -> bool:
         """路由版触发前兜底：路由当日账本跌破熔断且未落标记时，标记停止并收口该路由活动轮。"""
+        route=self.get_auto_trigger_rule_route(route_id) or {}
+        rule=self.get_auto_trigger_rule(int(route.get('rule_id') or 0)) or {}
+        if rule.get('daily_risk_control',{}).get('execution_contract_version')==2:
+            return False  # v2 admission and settlement use the versioned ledger.
         with self._connect() as conn:
             route_row = conn.execute(
                 """
@@ -7626,6 +7704,12 @@ class DatabaseRepository:
         route = self.get_auto_trigger_rule_route(int(route_id))
         if not route or int(route.get("user_id") or 0) != int(user_id):
             raise ValueError("route_id 对应的自动触发路由不存在")
+        route = self.get_auto_trigger_rule_route(route_id) or {}
+        rule = self.get_auto_trigger_rule(int(route.get('rule_id') or 0)) or {}
+        if rule.get('daily_risk_control',{}).get('execution_contract_version')==2:
+            with self.transaction() as unit:
+                unit.stop_auto_trigger_execution_day(user_id=user_id,rule_id=rule['id'],route_id=route_id,stat_date=stat_date,reason=reason)
+            return self.get_auto_trigger_risk_day(user_id=user_id,rule_id=rule['id'],route_id=route_id,stat_date=stat_date)
         now = _utc_now_iso()
         normalized_stat_date = str(stat_date or "").strip()
         with self._connect() as conn:
@@ -7666,6 +7750,10 @@ class DatabaseRepository:
         user_id: int,
         stat_date: str,
     ) -> Dict[str, Any]:
+        route=self.get_auto_trigger_rule_route(route_id) or {}
+        rule=self.get_auto_trigger_rule(int(route.get('rule_id') or 0)) or {}
+        if rule.get('daily_risk_control',{}).get('execution_contract_version')==2:
+            return self._resume_execution_days(user_id=user_id,rule_id=rule['id'],route_id=route_id,stat_date=stat_date)
         now = _utc_now_iso()
         normalized_stat_date = str(stat_date or "").strip()
         with self._connect() as conn:
@@ -8860,6 +8948,10 @@ class DatabaseRepository:
         if not active_run_row:
             return
 
+        rule = conn.execute('SELECT daily_risk_control_json FROM auto_trigger_rules WHERE id=?',
+                            (active_run_row['rule_id'],)).fetchone()
+        if rule and _safe_json_loads(rule['daily_risk_control_json']).get('execution_contract_version')==2:
+            return  # v2 closure uses explicit blocked day and original runtime identity.
         started_stat_date = ""
         try:
             started_stat_date = _shanghai_date(active_run_row["started_at"])
@@ -9770,10 +9862,13 @@ class DatabaseRepository:
         stamp = _format_iso8601(_parse_iso8601(decision_at))
         snapshot = dict(execution_contract_version=2,decision_at=stamp,
             rule_daily_risk_control=control,route_daily_risk_control=route_control,
-            subscription_risk_control=subscription_control)
+            subscription_risk_control=subscription_control,
+            runtime_scope='route' if route_id else 'subscription')
         config = {key:value for key,value in snapshot.items() if key != 'decision_at'}
         snapshot['config_hash'] = hashlib.sha256(json.dumps(config,sort_keys=True,separators=(',',':'),
             ensure_ascii=False,allow_nan=False).encode()).hexdigest()
+        if getattr(self,'_execution_dispatch_batch',None):
+            snapshot['dispatch_batch_id']=self._execution_dispatch_batch
         return dict(execution_contract_version=2,admission_stat_date=dates['admission_day'],
                     execution_snapshot=snapshot,rule_id=int(rule_id))
 
@@ -9826,7 +9921,7 @@ class DatabaseRepository:
                     raise ValueError('同一逻辑投注已经冻结，不能增加成员')
             auto_trigger_runtime_run_id = None
             if auto_trigger_route_id is None:
-                self._ensure_active_subscription_runtime_run(
+                runtime = self._ensure_active_subscription_runtime_run(
                     conn,
                     subscription_id=int(subscription_id),
                     user_id=int(user_id),
@@ -9835,6 +9930,8 @@ class DatabaseRepository:
                     started_at=now,
                     rule_run_id=auto_trigger_rule_run_id,
                 )
+                if execution['execution_contract_version'] == 2:
+                    auto_trigger_runtime_run_id = int(runtime['id'])
             else:
                 route = self.get_auto_trigger_rule_route(int(auto_trigger_route_id))
                 rule_id = int(route["rule_id"]) if route else int(auto_trigger_rule_id or 0)
@@ -10359,6 +10456,253 @@ class DatabaseRepository:
                 progression_event_id=progression_event_id, result_context=result_context,
             )
 
+    def _execution_wait(self, event, reason):
+        return dict(event=event,state={},financial={},subscription=self.get_subscription(event['subscription_id']) or {},
+                    auto_trigger_daily_risk={},waiting=True,reason=reason)
+
+    def execution_admission(self, *, user_id:int,rule_id:int,subscription_id:int,issue_no:str,
+                            decision_at,route_id:int=0,exclude_event_ids=(),rule_run_id=None,risk_group_id=None,dispatch_batch=None) -> dict:
+        """One current-day and unresolved-exposure gate for creation and execution."""
+        from pc28touzhu.domain.execution_calendar import shanghai_day
+        with self._connect() as conn:
+            rule=self._execution_risk_owner(conn,user_id=user_id,rule_id=rule_id,route_id=route_id)
+            control=_safe_json_loads(rule['daily_risk_control_json'])
+            if contract_version(control)!=2:return dict(allowed=True,reason='',contract_version=1)
+            day=shanghai_day(decision_at)
+            if rule['status']!='active':return dict(allowed=False,reason='rule_not_active',admission_day=day)
+            sub=conn.execute('SELECT status,launch_mode FROM user_subscriptions WHERE id=? AND user_id=?',(subscription_id,user_id)).fetchone()
+            if not sub or sub['status'] not in ('active','standby') or sub['launch_mode'] not in ('automatic','legacy'):
+                return dict(allowed=False,reason='subscription_not_automatic',admission_day=day)
+            controls=[(0,control)]
+            if route_id:
+                route=conn.execute('SELECT * FROM auto_trigger_rule_routes WHERE id=?',(route_id,)).fetchone()
+                if route['status']!='active':return dict(allowed=False,reason='route_not_active',admission_day=day)
+                route_control=(_safe_json_loads(route['route_risk_control_json']) if route['route_risk_mode']=='override'
+                               else {'enabled':False} if route['route_risk_mode']=='disabled' else control)
+                controls.append((route_id,route_control))
+            revisions={}
+            for route,limits in controls:
+                stat=self.get_auto_trigger_risk_day(user_id=user_id,rule_id=rule_id,route_id=route,stat_date=day)
+                revisions[str(route)]=stat['revision']
+                reason=daily_stop_reason(limits,net_cents=stat['financial_net_cents'],hit_count=stat['hit_count'],miss_count=stat['miss_count'],
+                    financial_hit_count=stat['financial_hit_count'],financial_miss_count=stat['financial_miss_count'],
+                    settled_count=stat['financial_settled_count'],stopped_reason=stat['stopped_reason'])
+                if reason:return dict(allowed=False,reason=reason,scope='route' if route else 'rule',admission_day=day)
+            global_risk=bool(control.get('enabled'));route_risk=bool(controls[-1][1].get('enabled')) if route_id else False
+            clauses=['e.user_id=?','e.auto_trigger_rule_id=?','e.execution_contract_version=2',
+                     "e.id IN (SELECT id FROM subscription_progression_events WHERE user_id=? AND auto_trigger_rule_id=? AND execution_contract_version=2 AND status IN ('pending','placed') UNION SELECT progression_event_id FROM execution_jobs WHERE user_id=? AND status IN ('sending','unconfirmed') AND progression_event_id IS NOT NULL)" ]
+            args=[user_id,rule_id,user_id,rule_id,user_id]
+            if not global_risk:
+                clauses.append('COALESCE(e.auto_trigger_route_id,0)=?');args.append(route_id)
+                if not route_risk:clauses.append('e.subscription_id=?');args.append(subscription_id)
+            excluded=set(exclude_event_ids)
+            if excluded:
+                clauses.append('e.id NOT IN ('+','.join('?' for _ in excluded)+')');args.extend(sorted(excluded))
+            # Only the exact sealed bet or sibling route from the same parent
+            # dispatch can share this period; a new round cannot reuse its issue.
+            if rule_run_id:
+                clauses.append("NOT (e.issue_no=? AND COALESCE(e.auto_trigger_rule_run_id,0)=? AND e.subscription_id=? AND (COALESCE(e.auto_trigger_route_id,0)!=? OR (? IS NOT NULL AND e.risk_group_id=?)))")
+                args.extend([str(issue_no),int(rule_run_id),subscription_id,route_id,risk_group_id,risk_group_id])
+            batch=dispatch_batch or getattr(self,'_execution_dispatch_batch',None)
+            if batch:
+                clauses.append("NOT (e.issue_no=? AND COALESCE(json_extract(e.execution_snapshot_json,'$.dispatch_batch_id'),'')=? AND (e.subscription_id!=? OR COALESCE(e.auto_trigger_route_id,0)!=?))")
+                args.extend([str(issue_no),batch,subscription_id,route_id])
+            if conn.execute('SELECT 1 FROM subscription_progression_events e WHERE '+' AND '.join(clauses)+' LIMIT 1',args).fetchone():
+                return dict(allowed=False,reason='risk_scope_pending_settlement',admission_day=day)
+            return dict(allowed=True,reason='',admission_day=day,risk_revisions=revisions,contract_version=2)
+
+    def _execution_settlement_order(self,event):
+        conn=self._execution_risk_connection();snapshot=event['execution_snapshot'];control=snapshot['rule_daily_risk_control']
+        clauses=['e.user_id=?','e.auto_trigger_rule_id=?','e.execution_contract_version=2',
+                 "e.id IN (SELECT id FROM subscription_progression_events WHERE user_id=? AND auto_trigger_rule_id=? AND execution_contract_version=2 AND status IN ('pending','placed') UNION SELECT progression_event_id FROM execution_jobs WHERE user_id=? AND status IN ('sending','unconfirmed') AND progression_event_id IS NOT NULL)" ]
+        args=[event['user_id'],event['auto_trigger_rule_id'],event['user_id'],event['auto_trigger_rule_id'],event['user_id']]
+        if not control.get('enabled'):
+            clauses.append('COALESCE(e.auto_trigger_route_id,0)=?');args.append(event.get('auto_trigger_route_id') or 0)
+            if not snapshot.get('route_daily_risk_control',{}).get('enabled'):
+                clauses.append('e.subscription_id=?');args.append(event['subscription_id'])
+        clauses.append('CAST(e.issue_no AS INTEGER)<?');args.append(int(event['issue_no']))
+        return conn.execute('SELECT 1 FROM subscription_progression_events e WHERE '+' AND '.join(clauses)+' LIMIT 1',args).fetchone() is None
+
+    def _settle_auto_trigger_execution_v2(self, *, current_event, result_type, result_context):
+        """Version-two economics retain exact runtime ownership and separate date facts."""
+        conn=self._execution_risk_connection();event=current_event
+        uid=int(event['user_id']);eid=int(event['id']);sid=int(event['subscription_id'])
+        route_id=int(event.get('auto_trigger_route_id') or 0);rid=int(event['auto_trigger_rule_id'])
+        if event['status']!='placed':return self._execution_wait(event,'awaiting_delivery_acceptance')
+        if not self._execution_settlement_order(event):return self._execution_wait(event,'earlier_risk_scope_settlement')
+        now=_utc_now_iso();context=dict(result_context or {})
+        draw=context.get('draw_snapshot') or {}
+        if draw.get('conflict') or context.get('draw_conflict'):
+            return self._execution_wait(event,'draw_time_conflict')
+        try:
+            prepared=self.prepare_auto_trigger_risk_settlement(user_id=uid,progression_event_id=eid,
+                draw_open_at=event.get('draw_open_at') or draw.get('open_time'),
+                result_available_at=event.get('result_available_at') or context.get('result_available_at'),processed_at=now)
+        except (ValueError,TypeError) as exc:
+            return self._execution_wait(event,'invalid_settlement_time: '+str(exc))
+        if not prepared['ready']:return self._execution_wait(event,prepared['reason'])
+        frozen=event['execution_snapshot'];runtime_id=int(event.get('auto_trigger_runtime_run_id') or 0)
+        table='auto_trigger_route_subscription_runtime_runs' if route_id else 'subscription_runtime_runs'
+        runtime=conn.execute('SELECT * FROM '+table+' WHERE id=? AND user_id=? AND subscription_id=?',
+                             (runtime_id,uid,sid)).fetchone()
+        if runtime is None or int(runtime['auto_trigger_rule_run_id'] or 0)!=int(event['auto_trigger_rule_run_id'] or 0):
+            raise ValueError('新版结算缺少原运行轮归属')
+        if route_id and (runtime['route_id']!=route_id or runtime['rule_id']!=rid):
+            raise ValueError('新版结算路由归属不匹配')
+        runtime=dict(runtime)
+        if event.get('risk_group_id') is None:
+            if event.get('leg_key') or (context.get('leg') or event.get('result_context',{}).get('leg')):
+                raise ValueError('多腿结算必须先冻结完整风险组')
+            self.seal_auto_trigger_risk_group(user_id=uid,event_ids=[eid])
+        sub=self.get_subscription(sid) or {};signal=self.get_signal(int(event['signal_id'])) or {}
+        strategy=sub.get('strategy_v2') or sub.get('strategy') or {}
+        settlement=_event_settlement_context(current_event=event,signal=signal,strategy=strategy)
+        profit,loss,net=_progression_money_deltas(result_type=result_type,settlement_context=settlement,
+            signal=_leg_aware_signal(signal,context,event.get('result_context')),stake_amount=event['stake_amount'],result_context=context)
+        if result_type=='hit':step=1
+        elif result_type=='refund':step=int(event['progression_step']) if event['refund_action']=='hold' else 1
+        elif int(event['progression_step'])>=int(event['max_steps']):step=1 if event['cap_action']=='reset' else int(event['max_steps'])
+        else:step=int(event['progression_step'])+1
+        predicted=_prediction_stat_result(result_type,context)
+        context.update(result_type=result_type,next_step=step)
+        conn.execute('''UPDATE subscription_progression_events SET status='settled',resolved_result_type=?,prediction_hit=?,
+            profit_delta=?,loss_delta=?,net_delta=?,settled_at=?,updated_at=?,result_context_json=? WHERE id=?''',
+            (result_type,context.get('prediction_hit'),profit,loss,net,now,now,_safe_json_dumps(context),eid))
+        values=dict(realized_profit=_round_money(runtime['realized_profit']+profit),
+                    realized_loss=_round_money(runtime['realized_loss']+loss),net_profit=_round_money(runtime['net_profit']+net))
+        conn.execute('''UPDATE '''+table+''' SET realized_profit=?,realized_loss=?,net_profit=?,settled_event_count=settled_event_count+1,
+            hit_count=hit_count+?,miss_count=miss_count+?,refund_count=refund_count+?,last_issue_no=?,last_result_type=?,updated_at=? WHERE id=?''',
+            (values['realized_profit'],values['realized_loss'],values['net_profit'],int(predicted=='hit'),int(predicted=='miss'),
+             int(predicted=='refund'),event['issue_no'],result_type,now,runtime_id))
+        if route_id:
+            latest=conn.execute('SELECT MAX(id) FROM '+table+' WHERE route_id=? AND subscription_id=? AND user_id=?',(route_id,sid,uid)).fetchone()[0]
+            financial=conn.execute('SELECT * FROM auto_trigger_route_subscription_financial_state WHERE route_id=? AND subscription_id=? AND user_id=?',
+                                   (route_id,sid,uid)).fetchone()
+        else:
+            latest=conn.execute('SELECT MAX(id) FROM '+table+' WHERE subscription_id=? AND user_id=?',(sid,uid)).fetchone()[0]
+            financial=conn.execute('SELECT * FROM subscription_financial_state WHERE subscription_id=? AND user_id=?',(sid,uid)).fetchone()
+        owns=latest==runtime_id and (not financial or financial['baseline_reset_at']==runtime.get('baseline_reset_at'))
+        if owns:
+            if route_id:
+                self.upsert_auto_trigger_route_progression_state(conn,route_id=route_id,rule_id=rid,subscription_id=sid,user_id=uid,
+                    current_step=step,last_signal_id=event['signal_id'],last_issue_no=event['issue_no'],last_result_type=result_type,updated_at=now)
+                conn.execute('''INSERT INTO auto_trigger_route_subscription_financial_state(route_id,rule_id,subscription_id,user_id,
+                    realized_profit,realized_loss,net_profit,baseline_reset_at,baseline_reset_note,last_settled_event_id,last_settled_at,updated_at)
+                    VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(route_id,subscription_id) DO UPDATE SET
+                    realized_profit=excluded.realized_profit,realized_loss=excluded.realized_loss,net_profit=excluded.net_profit,
+                    last_settled_event_id=excluded.last_settled_event_id,last_settled_at=excluded.last_settled_at,updated_at=excluded.updated_at''',
+                    (route_id,rid,sid,uid,values['realized_profit'],values['realized_loss'],values['net_profit'],runtime.get('baseline_reset_at'),
+                     runtime.get('baseline_reset_note') or '',eid,now,now))
+            else:
+                conn.execute('''INSERT INTO subscription_progression_state(subscription_id,user_id,current_step,last_signal_id,last_issue_no,last_result_type,updated_at)
+                    VALUES(?,?,?,?,?,?,?) ON CONFLICT(subscription_id) DO UPDATE SET current_step=excluded.current_step,last_signal_id=excluded.last_signal_id,
+                    last_issue_no=excluded.last_issue_no,last_result_type=excluded.last_result_type,updated_at=excluded.updated_at''',
+                    (sid,uid,step,event['signal_id'],event['issue_no'],result_type,now))
+                conn.execute('''INSERT INTO subscription_financial_state(subscription_id,user_id,realized_profit,realized_loss,net_profit,
+                    baseline_reset_at,baseline_reset_note,last_settled_event_id,last_settled_at,updated_at)
+                    VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(subscription_id) DO UPDATE SET realized_profit=excluded.realized_profit,
+                    realized_loss=excluded.realized_loss,net_profit=excluded.net_profit,last_settled_event_id=excluded.last_settled_event_id,
+                    last_settled_at=excluded.last_settled_at,updated_at=excluded.updated_at''',
+                    (sid,uid,values['realized_profit'],values['realized_loss'],values['net_profit'],runtime.get('baseline_reset_at'),
+                     runtime.get('baseline_reset_note') or '',eid,now,now))
+        posted=self.record_auto_trigger_risk_settlement(user_id=uid,progression_event_id=eid)
+        risk=self.apply_auto_trigger_execution_risk(user_id=uid,group_id=posted['group_id']) if posted['group_complete'] else {}
+        state=(self.get_auto_trigger_route_progression_state(route_id=route_id,subscription_id=sid,user_id=uid)
+               if route_id else self.get_subscription_progression_state(sid))
+        return dict(event=self.get_progression_event(eid),state=state,financial=values,subscription=sub,
+                    auto_trigger_daily_risk=risk,risk_group=posted,waiting=False)
+
+    def apply_auto_trigger_execution_risk(self, *, user_id: int, group_id: int) -> dict:
+        """Evaluate completed-period risks once, using the group's frozen controls."""
+        conn=self._execution_risk_connection()
+        group=conn.execute('SELECT * FROM auto_trigger_risk_groups WHERE id=? AND user_id=?',(group_id,user_id)).fetchone()
+        if not group or not group['completed_at']:return {}
+        if group['risk_evaluated_at']:return _safe_json_loads(group['risk_outcome_json'])
+        events=[dict(row) for row in conn.execute('SELECT * FROM subscription_progression_events WHERE risk_group_id=? ORDER BY id',(group_id,))]
+        accepted=[row for row in events if row['status']=='settled']
+        if not accepted:
+            conn.execute('UPDATE auto_trigger_risk_groups SET risk_evaluated_at=? WHERE id=?',(_utc_now_iso(),group_id));return {}
+        event=accepted[-1];snapshot=_safe_json_loads(event['execution_snapshot_json']);day=event['accounting_stat_date']
+        now=_utc_now_iso();rid=int(group['rule_id']);route_id=int(group['route_id']);outcomes=[]
+        for scope,route,control in [('rule',0,snapshot['rule_daily_risk_control'])]+(
+            [('route',route_id,snapshot['route_daily_risk_control'])] if route_id else []):
+            stat=self.get_auto_trigger_risk_day(user_id=user_id,rule_id=rid,route_id=route,stat_date=day)
+            reason=daily_stop_reason(control,net_cents=stat['financial_net_cents'],hit_count=stat['hit_count'],miss_count=stat['miss_count'],
+                financial_hit_count=stat['financial_hit_count'],financial_miss_count=stat['financial_miss_count'],
+                settled_count=stat['financial_settled_count'],stopped_reason=stat['stopped_reason'])
+            if reason:
+                result=self.stop_auto_trigger_execution_day(user_id=user_id,rule_id=rid,route_id=route,
+                    stat_date=day,reason=reason,cause_event_id=event['id'],processed_at=now,
+                    cancel_pending_jobs=bool(control.get('cancel_pending_jobs',True)))
+                outcomes.append(result)
+        runtime_id=int(event['auto_trigger_runtime_run_id']);table='auto_trigger_route_subscription_runtime_runs' if route_id else 'subscription_runtime_runs'
+        runtime=conn.execute('SELECT * FROM '+table+' WHERE id=?',(runtime_id,)).fetchone()
+        reason=_risk_stop_reason(snapshot.get('subscription_risk_control') or {},net_profit=runtime['net_profit'])
+        if reason:
+            self._stop_execution_runtime(conn,event=event,reason=reason,scope='round',day=day,now=now)
+            outcomes.append(dict(stopped=True,scope='round',reason=reason,rule_id=rid,route_id=route_id,
+                                 stat_date=day,runtime_run_id=runtime_id,cause_event_id=event['id']))
+        result=outcomes[0] if outcomes else dict(stopped=False,scope='rule',rule_id=rid,stat_date=day)
+        conn.execute('UPDATE auto_trigger_risk_groups SET risk_evaluated_at=?,risk_outcome_json=? WHERE id=?',
+                     (now,_safe_json_dumps(result),group_id))
+        return result
+
+    def _stop_execution_runtime(self, conn, *, event, reason, scope, day, now):
+        route=int(event.get('auto_trigger_route_id') or 0);runtime_id=event.get('auto_trigger_runtime_run_id')
+        table='auto_trigger_route_subscription_runtime_runs' if route else 'subscription_runtime_runs'
+        if runtime_id:
+            conn.execute('''UPDATE '''+table+''' SET status='closed',ended_at=COALESCE(ended_at,?),
+                end_reason=CASE WHEN end_reason='' THEN ? ELSE end_reason END,blocked_stat_date=?,stop_scope=?,cause_event_id=?,updated_at=?
+                WHERE id=? AND user_id=? AND status='active' ''',(now,reason,day,scope,event['id'],now,runtime_id,event['user_id']))
+        if event.get('auto_trigger_rule_run_id') and (scope=='rule' or not route):
+            conn.execute('''UPDATE auto_trigger_rule_runs SET status='stopped',stop_reason=CASE WHEN stop_reason='' THEN ? ELSE stop_reason END,
+                stopped_at=COALESCE(stopped_at,?),blocked_stat_date=?,stop_scope=?,cause_event_id=?,updated_at=?
+                WHERE id=? AND user_id=? AND status='active' ''',(reason,now,day,scope,event['id'],now,event['auto_trigger_rule_run_id'],event['user_id']))
+        # Do not rewrite a newer session that replaced the event's original run.
+        if scope=='rule':
+            conn.execute('''UPDATE auto_trigger_cycle_sessions SET blocked_stat_date=?,stop_scope=?,cause_event_id=?,stop_reason=?,updated_at=?
+                WHERE rule_id=? AND subscription_id=? AND user_id=? AND active_run_id=? AND status!='blocked' ''',
+                (day,scope,event['id'],reason,now,event['auto_trigger_rule_id'],event['subscription_id'],event['user_id'],event['auto_trigger_rule_run_id']))
+        elif route:
+            self._close_orphaned_auto_trigger_rule_runs(conn,rule_id=event['auto_trigger_rule_id'],
+                user_id=event['user_id'],subscription_id=event['subscription_id'])
+
+    def stop_auto_trigger_execution_day(self, *, user_id:int, rule_id:int, stat_date:str, reason:str,
+                                         route_id:int=0,cause_event_id=None,processed_at=None,cancel_pending_jobs=True) -> dict:
+        conn=self._execution_risk_connection();self._execution_risk_owner(conn,user_id=user_id,rule_id=rule_id,route_id=route_id)
+        day=self._execution_risk_date(stat_date);now=processed_at or _utc_now_iso();today=_shanghai_date(now)
+        scope='route' if route_id else 'rule'
+        conn.execute('''INSERT INTO auto_trigger_risk_days(user_id,rule_id,route_id,contract_version,stat_date,status,
+            stopped_reason,stopped_at,cause_event_id,revision,created_at,updated_at) VALUES(?,?,?,2,?,'stopped',?,?,?,1,?,?)
+            ON CONFLICT(user_id,rule_id,route_id,contract_version,stat_date) DO UPDATE SET status='stopped',
+            stopped_reason=CASE WHEN auto_trigger_risk_days.stopped_reason='' THEN excluded.stopped_reason ELSE auto_trigger_risk_days.stopped_reason END,
+            stopped_at=COALESCE(auto_trigger_risk_days.stopped_at,excluded.stopped_at),cause_event_id=COALESCE(auto_trigger_risk_days.cause_event_id,excluded.cause_event_id),
+            revision=auto_trigger_risk_days.revision+1,updated_at=excluded.updated_at''',(user_id,rule_id,route_id,day,reason,now,cause_event_id,now,now))
+        cause=conn.execute('SELECT * FROM subscription_progression_events WHERE id=? AND user_id=? AND auto_trigger_rule_id=?',
+                           (cause_event_id,user_id,rule_id)).fetchone() if cause_event_id else None
+        if cause:self._stop_execution_runtime(conn,event=dict(cause),reason=reason,scope=scope,day=day,now=now)
+        if day==today:
+            route_clause=' AND route_id=?' if route_id else ''
+            params=[now,reason,day,scope,cause_event_id,now,rule_id,user_id]+([route_id] if route_id else [])
+            conn.execute('''UPDATE auto_trigger_route_subscription_runtime_runs SET status='closed',ended_at=COALESCE(ended_at,?),
+                end_reason=CASE WHEN end_reason='' THEN ? ELSE end_reason END,blocked_stat_date=?,stop_scope=?,cause_event_id=?,updated_at=?
+                WHERE rule_id=? AND user_id=? AND status='active' '''+route_clause,params)
+            if not route_id:
+                conn.execute('''UPDATE auto_trigger_rule_runs SET status='stopped',stop_reason=CASE WHEN stop_reason='' THEN ? ELSE stop_reason END,
+                    stopped_at=COALESCE(stopped_at,?),blocked_stat_date=?,stop_scope='rule',cause_event_id=?,updated_at=?
+                    WHERE rule_id=? AND user_id=? AND status='active' ''',(reason,now,day,cause_event_id,now,rule_id,user_id))
+        if cancel_pending_jobs:
+            clauses=['user_id=?','auto_trigger_rule_id=?','execution_contract_version=2',"status='pending'","COALESCE(NULLIF(json_extract(execution_permission_json,'$.admission_stat_date'),''),admission_stat_date)=?"];params=[user_id,rule_id,day]
+            if route_id:clauses.append('auto_trigger_route_id=?');params.append(route_id)
+            ids=[row['id'] for row in conn.execute('SELECT id FROM subscription_progression_events WHERE '+' AND '.join(clauses),params)]
+            for eid in ids:
+                # A sending or unconfirmed attempt still owns exposure and is not a cancellation.
+                if conn.execute("SELECT 1 FROM execution_jobs WHERE progression_event_id=? AND status IN ('sending','unconfirmed','delivered') LIMIT 1",(eid,)).fetchone():continue
+                conn.execute("UPDATE execution_jobs SET status='expired',retry_eligible=0,error_message=?,updated_at=? WHERE progression_event_id=? AND status IN ('pending','failed')",(reason,now,eid))
+                self._sync_progression_event_delivery_status(conn,progression_event_id=eid,now=now,void_reason=reason)
+        return dict(stopped=True,scope=scope,rule_id=rule_id,route_id=route_id,stat_date=day,blocked_stat_date=day,
+                    reason=reason,cause_event_id=cause_event_id,cancel_pending_jobs=cancel_pending_jobs)
+
     def _settle_progression_event(
         self, *, subscription_id: int, user_id: int, result_type: str,
         progression_event_id: Optional[int] = None, result_context: Optional[dict] = None,
@@ -10404,6 +10748,7 @@ class DatabaseRepository:
         with self._connect() as conn:
             uncertain = conn.execute("SELECT 1 FROM execution_jobs WHERE progression_event_id=? AND status IN ('sending','unconfirmed') LIMIT 1",(current_event['id'],)).fetchone()
             if uncertain:
+                if current_event.get('execution_contract_version')==2:return self._execution_wait(current_event,'awaiting_delivery_acceptance')
                 raise ValueError('投注受理尚未确认，禁止结算')
 
         event_snapshot = current_event.get("settlement_snapshot") or {}
@@ -10425,6 +10770,10 @@ class DatabaseRepository:
             result_context.pop("group_settlement", None)
             result_context.pop("prediction_hit", None)
         stat_result = _prediction_stat_result(normalized_result, result_context)
+
+        if current_event.get('execution_contract_version') == 2:
+            return self._settle_auto_trigger_execution_v2(current_event=current_event,
+                result_type=normalized_result,result_context=result_context)
 
         step = int(current_event["progression_step"] or 1)
         max_steps = max(1, int(current_event.get("max_steps") or 1))
@@ -11079,6 +11428,11 @@ class DatabaseRepository:
                     user_id=int(event["user_id"]), now=now,
                     reason="subscription_paused_after_void_event",
                 )
+        if event['execution_contract_version']==2 and event['risk_group_id']:
+            unit=copy.copy(self);unit._transaction_connection=conn
+            completed=unit.finalize_auto_trigger_risk_group(user_id=event['user_id'],group_id=event['risk_group_id'])
+            if completed['group_complete']:
+                unit.apply_auto_trigger_execution_risk(user_id=event['user_id'],group_id=event['risk_group_id'])
 
     def list_execution_jobs(
         self,
@@ -11505,8 +11859,8 @@ class DatabaseRepository:
                 'account_id':account_id, 'session_path':account['session_path'] if account else None,
                 'protocol':normalize_protocol(_safe_json_loads(target['betting_protocol_json'])) if target else {}}
 
-    @staticmethod
-    def _delivery_still_allowed(conn, members, *, allow_unattempted_placed=False):
+    def _delivery_still_allowed(self, conn, members, *, allow_unattempted_placed=False):
+        reference=_utc_now_iso()
         for member in members:
             row = conn.execute("SELECT * FROM execution_jobs WHERE id=?", (member,)).fetchone()
             if not row or row['status'] not in ('pending','failed','sending'):
@@ -11534,9 +11888,23 @@ class DatabaseRepository:
                     if not run or run['status']!='active':
                         return False
                 if event['auto_trigger_runtime_run_id']:
-                    run = conn.execute('SELECT status FROM auto_trigger_route_subscription_runtime_runs WHERE id=?',(event['auto_trigger_runtime_run_id'],)).fetchone()
+                    table=('subscription_runtime_runs' if event['execution_contract_version']==2 and event['auto_trigger_route_id'] is None
+                           else 'auto_trigger_route_subscription_runtime_runs')
+                    run = conn.execute('SELECT status FROM '+table+' WHERE id=?',(event['auto_trigger_runtime_run_id'],)).fetchone()
                     if not run or run['status']!='active':
                         return False
+                if event['execution_contract_version']==2:
+                    unit=copy.copy(self);unit._transaction_connection=conn
+                    verdict=unit.execution_admission(user_id=event['user_id'],rule_id=event['auto_trigger_rule_id'],
+                        route_id=int(event['auto_trigger_route_id'] or 0),subscription_id=event['subscription_id'],
+                        issue_no=event['issue_no'],decision_at=reference,exclude_event_ids=[event['id']],
+                        rule_run_id=event['auto_trigger_rule_run_id'],risk_group_id=event['risk_group_id'],
+                        dispatch_batch=_safe_json_loads(event['execution_snapshot_json']).get('dispatch_batch_id'))
+                    if not verdict['allowed']:return False
+                    permission=dict(checked_at=reference,admission_stat_date=verdict['admission_day'],
+                                    risk_revisions=verdict['risk_revisions'])
+                    conn.execute('UPDATE subscription_progression_events SET execution_permission_json=? WHERE id=?',
+                                 (_safe_json_dumps(permission),event['id']))
             if row['auto_trigger_route_id']:
                 route = conn.execute('SELECT status FROM auto_trigger_rule_routes WHERE id=?',(row['auto_trigger_route_id'],)).fetchone()
                 if not route or route['status']!='active':
@@ -12170,6 +12538,12 @@ class DatabaseRepository:
             rows = conn.execute(query, (now, now, now, now, limit)).fetchall()
             items: list[Dict[str, Any]] = []
             for row in rows:
+                progression = conn.execute('SELECT e.execution_contract_version FROM execution_jobs j '
+                    'LEFT JOIN subscription_progression_events e ON e.id=j.progression_event_id WHERE j.id=?',
+                    (row['job_id'],)).fetchone()
+                if progression and progression['execution_contract_version']==2 and not self._delivery_still_allowed(
+                        conn,self._delivery_job_ids(conn,int(row['job_id'])),allow_unattempted_placed=True):
+                    continue
                 if strict_pc28 and guarded_source(
                     {"source_type": row["source_type"]}, str(row["lottery_type"] or "")
                 ):

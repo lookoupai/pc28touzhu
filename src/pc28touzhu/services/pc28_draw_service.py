@@ -350,7 +350,8 @@ def fetch_pc28_recent_draws(limit: int = 50, *, fetcher: Optional[Fetcher] = Non
                 errors.append("%s: 未知数据源" % source)
                 continue
             if items:
-                return {"items": items, "source": source}
+                return {"items": items, "source": source,
+                        "observed_at":datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace('+00:00','Z')}
             errors.append("%s: 返回空数据" % source)
         except Exception as exc:
             errors.append("%s: %s" % (source, exc))
@@ -391,7 +392,8 @@ def fetch_pc28_recent_draws_deep(limit: int = 200, *, fetcher: Optional[Fetcher]
             if not items:
                 errors.append("%s: 返回空数据" % source)
                 continue
-            current = {"items": items[:normalized_limit], "source": source}
+            current = {"items": items[:normalized_limit], "source": source,
+                       "observed_at":datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace('+00:00','Z')}
             if len(current["items"]) >= normalized_limit:
                 return current
             if best_result is None or len(current["items"]) > len(best_result["items"]):

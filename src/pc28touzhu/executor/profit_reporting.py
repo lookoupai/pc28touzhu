@@ -11,6 +11,7 @@ import sqlite3
 
 BACKFILL_KEY = "profit_report_settlements_v1"
 GROUP_STATS_TRIGGER_KEY = "profit_report_group_stats_v1"
+EXECUTION_CALENDAR_TRIGGER_KEY = "profit_report_execution_calendar_v2"
 REPORT_COLUMNS = (
     "user_id", "subscription_id", "source_id", "source_name", "origin_type",
     "rule_id", "rule_name", "stat_date", "profit_amount", "loss_amount",
@@ -19,6 +20,11 @@ REPORT_COLUMNS = (
 REPORT_KEY = "user_id, origin_type, stat_date, subscription_id, rule_id"
 MONEY_COLUMNS = ("profit_amount", "loss_amount", "net_profit")
 COUNT_COLUMNS = ("settled_event_count", "hit_count", "miss_count", "refund_count")
+
+
+def _accounting_date(event: str) -> str:
+    return (f"CASE WHEN {event}.execution_contract_version=2 THEN date(NULLIF({event}.accounting_stat_date,'')) "
+            f"ELSE date({event}.settled_at,'+8 hours') END")
 
 
 def _settlement_projection(event: str, from_sql: str) -> str:
@@ -32,7 +38,7 @@ def _settlement_projection(event: str, from_sql: str) -> str:
                     THEN 'manual' ELSE 'auto' END AS origin_type,
                COALESCE({event}.auto_trigger_rule_id, route.rule_id, 0) AS rule_id,
                COALESCE(rule.name, '') AS rule_name,
-               date({event}.settled_at, '+8 hours') AS stat_date,
+               {_accounting_date(event)} AS stat_date,
                MAX({event}.profit_delta, 0) AS profit_amount,
                MAX({event}.loss_delta, 0) AS loss_amount,
                {event}.net_delta AS net_profit,
@@ -50,7 +56,7 @@ def _settlement_projection(event: str, from_sql: str) -> str:
         LEFT JOIN auto_trigger_rules rule
           ON rule.id = COALESCE({event}.auto_trigger_rule_id, route.rule_id)
          AND rule.user_id = {event}.user_id
-        WHERE {event}.status = 'settled' AND date({event}.settled_at, '+8 hours') IS NOT NULL
+        WHERE {event}.status = 'settled' AND ({_accounting_date(event)}) IS NOT NULL
     """
 
 
@@ -133,14 +139,19 @@ def ensure_profit_reporting(conn: sqlite3.Connection) -> None:
         conn.execute("DROP TRIGGER IF EXISTS profit_report_settlement_insert")
         conn.execute("DROP TRIGGER IF EXISTS profit_report_settlement_update")
         conn.execute("INSERT INTO platform_runtime_settings(setting_key, value_json) VALUES (?, ?)", (GROUP_STATS_TRIGGER_KEY, '{"version":1}'))
+    if not conn.execute("SELECT 1 FROM platform_runtime_settings WHERE setting_key = ?", (EXECUTION_CALENDAR_TRIGGER_KEY,)).fetchone():
+        conn.execute("DROP TRIGGER IF EXISTS profit_report_settlement_insert")
+        conn.execute("DROP TRIGGER IF EXISTS profit_report_settlement_update")
+        conn.execute("INSERT INTO platform_runtime_settings(setting_key,value_json) VALUES(?,?)",
+                     (EXECUTION_CALENDAR_TRIGGER_KEY,'{"version":2,"historical_backfill":false}'))
     addition = _insert_report_sql(_settlement_projection("NEW", "(SELECT 1)"))
-    old_key = """
+    old_key = f"""
         user_id = OLD.user_id AND subscription_id = OLD.subscription_id
         AND origin_type = CASE WHEN OLD.auto_trigger_rule_id IS NULL AND OLD.auto_trigger_route_id IS NULL
                                THEN 'manual' ELSE 'auto' END
         AND rule_id = COALESCE(OLD.auto_trigger_rule_id,
             (SELECT rule_id FROM auto_trigger_rule_routes WHERE id = OLD.auto_trigger_route_id AND user_id = OLD.user_id), 0)
-        AND stat_date = date(OLD.settled_at, '+8 hours') AND OLD.status = 'settled'
+        AND stat_date = ({_accounting_date('OLD')}) AND OLD.status = 'settled'
     """
     conn.execute(f"""
         CREATE TRIGGER IF NOT EXISTS profit_report_settlement_insert
@@ -154,7 +165,7 @@ def ensure_profit_reporting(conn: sqlite3.Connection) -> None:
         CREATE TRIGGER IF NOT EXISTS profit_report_settlement_update
         AFTER UPDATE OF user_id, subscription_id, signal_id, status, settled_at,
                         auto_trigger_rule_id, auto_trigger_route_id, resolved_result_type, prediction_hit,
-                        profit_delta, loss_delta, net_delta ON subscription_progression_events
+                        profit_delta, loss_delta, net_delta, execution_contract_version, accounting_stat_date ON subscription_progression_events
         WHEN OLD.status = 'settled' OR NEW.status = 'settled'
         BEGIN
             UPDATE profit_report_daily_stats
