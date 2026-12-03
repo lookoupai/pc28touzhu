@@ -123,6 +123,13 @@ def _moment(value):
     return datetime.fromisoformat(timestamp(value).replace('Z', '+00:00'))
 
 
+def _source_publication_time(value):
+    # AITradingSimulator exports naive created_at/published_at as UTC. Match
+    # the lab source adapter without weakening timestamps on public APIs.
+    from pc28touzhu.services.rule_lab_source import _utc
+    return timestamp(_utc(value))
+
+
 def _dump(value):
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(',', ':'), allow_nan=False)
 
@@ -764,8 +771,9 @@ def record_lab_settlement(conn, *, batch, pending, outcome, now, day=None, funds
 @_guard_observation
 def record_source(conn, *, source_id, signal_id, issue_no, metric, bet_value, published_at, observed_at):
     if metric not in ('big_small','odd_even'):return
+    if not sessions_for(conn,side='rule',source_id=source_id,metric=metric):return
     payload=dict(metric=metric,source_id=source_id,signal_id=signal_id,bet_value=bet_value,
-        published_at=published_at,source_observed_at=observed_at,reason='source_observed')
+        published_at=_source_publication_time(published_at),source_observed_at=observed_at,reason='source_observed')
     payload['input_hash']=digest({key:payload[key] for key in ('metric','source_id','bet_value','published_at')})
     record_fact(conn,side='rule',source_id=source_id,metric=metric,issue_no=issue_no,phase='candidate',
                 observed_at=observed_at,payload=payload,identity='source:'+str(signal_id))
@@ -820,7 +828,7 @@ def record_rule_candidate(conn, *, rule, subscription, performance, reason, now,
         day=_moment(now).astimezone(timezone(timedelta(hours=8))).date().isoformat()
         payload['risk_day']=_day_snapshot(conn,session,day)
         if signal and signal['issue_no']==issue:
-            payload.update(signal_id=signal['id'],bet_value=signal['bet_value'],published_at=signal['published_at'])
+            payload.update(signal_id=signal['id'],bet_value=signal['bet_value'],published_at=_source_publication_time(signal['published_at']))
         record_fact(conn,side='rule',rule_id=rule['id'],experiment_id=session['experiment_id'],issue_no=issue,
                     phase='candidate',observed_at=now,payload=payload,actor='trigger_worker')
 

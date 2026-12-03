@@ -177,6 +177,34 @@ class RuleObservationRuntimeTests(ExecutionRuntimeFixture):
                     batch_id=self.exp['batch_id'],experiment_id=self.exp['id'],rule_id=self.rid,
                     subscription_id=self.sid,route_id=self.route_id,source_id=self.signal_source['id'])
 
+    def test_source_export_naive_utc_publication_is_recorded_as_utc(self):
+        self.observed_rule()
+        self.repo.create_signal_record(source_id=self.signal_source['id'],lottery_type='pc28',
+            issue_no=str(self.latest+1),bet_type='big_small',bet_value='大',
+            published_at=self.now.strftime('%Y-%m-%d %H:%M:%S'))
+        facts=[r for r in rows(self.repo.db_path,phase='candidate') if r['payload'].get('reason')=='source_observed']
+        self.assertEqual(len(facts),1)
+        self.assertEqual(facts[0]['payload']['published_at'],audit.timestamp(stamp(self.now)))
+        with self.repo._connect() as conn:self.assertEqual(audit.get_session(conn,self.session_id)['state'],'active')
+
+    def test_existing_naive_utc_signal_does_not_invalidate_rule_candidate(self):
+        self.observed_rule();signal=self.signal()
+        with self.repo._connect() as conn:
+            conn.execute('UPDATE normalized_signals SET published_at=? WHERE id=?',
+                         (self.now.strftime('%Y-%m-%d %H:%M:%S'),signal['id']))
+        self.evaluate(matches=False)
+        facts=[r for r in rows(self.repo.db_path,phase='candidate') if r['payload'].get('reason')=='condition_unmatched']
+        self.assertEqual(len(facts),1)
+        self.assertEqual(facts[0]['payload']['published_at'],audit.timestamp(stamp(self.now)))
+        with self.repo._connect() as conn:self.assertEqual(audit.get_session(conn,self.session_id)['state'],'active')
+
+    def test_unobserved_source_timestamp_does_not_affect_active_pair(self):
+        self.observed_rule()
+        with self.repo._connect() as conn:
+            audit.record_source(conn,source_id=99999,signal_id=1,issue_no=str(self.latest+1),
+                metric='big_small',bet_value='大',published_at='unrelated source timestamp',observed_at=stamp(self.now))
+            self.assertEqual(audit.get_session(conn,self.session_id)['state'],'active')
+
     def test_unmatched_rule_polls_keep_first_time_and_changed_condition_fact(self):
         self.observed_rule();self.signal()
         for seconds in (0,1,1):
