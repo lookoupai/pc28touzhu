@@ -26,7 +26,9 @@ def main():
     with tempfile.TemporaryDirectory(prefix='pc28-staking-ui-') as folder:
         root=Path(folder);fixture=SourceFixture(root/'source.db')
         opened=datetime(2026,11,25,16,1,tzinfo=timezone.utc)
-        for i in range(-100,8):
+        # Comparison replay requires the full requested day and a visible draw
+        # beyond its end, as well as the 100-period warmup boundary.
+        for i in range(-100,413):
             at=opened+timedelta(seconds=210*i)
             fixture.draw(1100+i,at,(1,2,3) if i==0 else (3,6,8));fixture.prediction(1100+i,at)
         store=RuleLabStore(root/'lab'/'lab.db');source=RuleLabSource(fixture.path)

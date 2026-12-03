@@ -113,7 +113,8 @@ def main():
                             risk_date=datetime.fromisoformat(timestamp.replace('Z','+00:00')).astimezone(timezone(timedelta(hours=8))).date().isoformat()))
                         result = settle_bet(exp["settlement_snapshot"], "odd_even", "单", stake_cents, balls)
                         outcomes.append(dict(experiment_id=exp["id"], issue_no=issue, status="settled",
-                                             settled_at=timestamp, skip_reason="", **result))
+                                             settled_at=timestamp, draw_open_at=timestamp,
+                                             available_at=timestamp, skip_reason="", **result))
                     store.commit_step(batch_id, work["batch"]["revision"], cursor={"last_issue_no": str(1001 + i)},
                                       now=timestamp, decisions=decisions, outcomes=outcomes,
                                       progress={"processed_issues_delta": 1})

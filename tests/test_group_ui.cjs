@@ -36,6 +36,7 @@ async function subscriptions() {
     w.fetch = async (url, opts = {}) => {
         let data = {items: []};
         if (url === '/api/auth/me') data = {user: {id: 1, username: 'offline'}};
+        if (url.startsWith('/api/platform/subscriptions')) data = {items: [], launch_workflow: 'explicit_start_v1'};
         if (url.startsWith('/api/platform/sources')) data = {items: [{id: 1, name: '来源', source_type: 'ai_trading_simulator_export', status: 'active'}]};
         if (url.startsWith('/api/platform/delivery-targets')) data = {items: [{id: 1, status: 'active', executor_type: 'telegram_group', target_key: '-1001', target_name: '离线群', last_test_status: 'success'}]};
         if (opts.method && opts.method !== 'GET') { writes.push({url, body: JSON.parse(opts.body)}); data = {item: {id: 1}}; }
@@ -77,7 +78,7 @@ async function subscriptions() {
 }
 
 function sourcePresentation() {
-    const sourceRoot = path.resolve(root, '../AITradingSimulator');
+    const sourceRoot = process.env.PC28_SOURCE_ROOT || path.resolve(root, '../AITradingSimulator');
     const dom = new JSDOM('<!doctype html><html></html>', {runScripts: 'outside-only'});
     const w = dom.window;
     const code = fs.readFileSync(path.join(sourceRoot, 'static/app.js'), 'utf8').replace('const app = new PredictionApp();', 'window.TestPredictionApp = PredictionApp;');
