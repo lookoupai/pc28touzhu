@@ -99,6 +99,7 @@ _CONFIG_FIELDS = {
     'target_id', 'source_identity_hash', 'target_identity_hash', 'condition_hash',
     'risk_hash', 'staking_hash', 'settlement_hash', 'subscription_hash',
     'condition', 'risk', 'odds',
+    'lab_hash', 'rule_hash', 'start_issue_no', 'initial_capital_cents', 'protocol_mode',
 }
 _CONDITION_FIELDS = {'type', 'metric', 'operator', 'threshold', 'window_size', 'bet_value'}
 _RISK_FIELDS = {
@@ -158,8 +159,10 @@ def initialize(conn):
         incomplete_reason TEXT NOT NULL DEFAULT '',
         row_count INTEGER NOT NULL DEFAULT 0 CHECK(row_count>=0),
         byte_count INTEGER NOT NULL DEFAULT 0 CHECK(byte_count>=0),
-        last_observed_at TEXT, last_issue_no TEXT,
+        last_observed_at TEXT, last_issue_no TEXT, stopped_at TEXT,
         UNIQUE(user_id,request_id))''')
+    columns={row[1] for row in conn.execute('PRAGMA table_info(execution_observation_sessions)')}
+    if 'stopped_at' not in columns:conn.execute('ALTER TABLE execution_observation_sessions ADD COLUMN stopped_at TEXT')
     conn.execute('''CREATE TABLE IF NOT EXISTS execution_observation_events (
         id INTEGER PRIMARY KEY, session_id TEXT NOT NULL REFERENCES execution_observation_sessions(id),
         event_key TEXT NOT NULL, issue_no TEXT NOT NULL,
@@ -229,6 +232,11 @@ def _config(value):
             if not isinstance(item, str) or not _HASH.fullmatch(item):
                 raise ValueError('invalid_observation_hash')
             result[key] = item
+        elif key=='start_issue_no':
+            result[key]=_payload_field('start_issue_no',item)
+        elif key=='protocol_mode':
+            if item not in ('legacy','announcement','delay','receipt_only'):raise ValueError('invalid_observation_protocol')
+            result[key]=item
         elif key == 'condition':
             if not isinstance(item, dict) or set(item) - _CONDITION_FIELDS:
                 raise ValueError('invalid_observation_condition')
@@ -339,8 +347,8 @@ def stop_session(conn, session_id, *, now):
     row = get_session(conn, session_id)
     if not row:
         raise ValueError('observation_session_not_found')
-    conn.execute("UPDATE execution_observation_sessions SET state='stopped',updated_at=? WHERE id=? AND state IN ('pending','active','draining')",
-                 (now, session_id))
+    conn.execute("UPDATE execution_observation_sessions SET state='stopped',stopped_at=COALESCE(stopped_at,?),updated_at=? WHERE id=? AND state IN ('pending','active','draining')",
+                 (now, now, session_id))
     return get_session(conn, session_id)
 
 
@@ -588,6 +596,7 @@ def record_fact(conn, *, side, issue_no, phase, observed_at, payload, occurred_a
     sessions = sessions_for(conn, side=side, **selection)
     for session in sessions:
         sid = session['id']
+        check_configuration(conn,session,now=observed_at)
         if _PROCESS_UNHEALTHY or sid in _UNPERSISTED_FAILURES:
             mark_incomplete(conn, sid, 'capture_storage_error', now=observed_at)
         if phase == 'admission' and payload.get('accepted') and (
@@ -616,6 +625,60 @@ def record_fact(conn, *, side, issue_no, phase, observed_at, payload, occurred_a
         if status.get('persisted') is False:_remember_failure(sid)
 
 
+def _json(value, default=None):
+    return json.loads(value) if value else ({} if default is None else default)
+
+
+def configuration_fingerprint(conn, session):
+    """只从本侧实际表读取语义并摘要；不读取另一个库、不保存秘密。"""
+    if session['side']=='lab':
+        row=_row(conn.execute('''SELECT b.predictor_id,b.metric,b.stake_cents,b.mode,b.risk_policy_json,
+            b.staking_policy_json,e.condition_json,e.settlement_rule_id,e.settlement_snapshot_json
+            FROM lab_batches b JOIN lab_experiments e ON e.batch_id=b.id
+            WHERE b.id=? AND e.id=? AND b.user_id=?''',
+            (session['batch_id'],session['experiment_id'],session['user_id'])))
+        if not row:raise ValueError('observation_lab_missing')
+        for key in tuple(row):
+            if key.endswith('_json'):row[key]=_json(row[key])
+        return digest(row)
+    rule=_row(conn.execute('SELECT * FROM auto_trigger_rules WHERE id=? AND user_id=?',(session['rule_id'],session['user_id'])))
+    sub=_row(conn.execute('SELECT * FROM user_subscriptions WHERE id=? AND user_id=?',(session['subscription_id'],session['user_id'])))
+    route=_row(conn.execute('SELECT * FROM auto_trigger_rule_routes WHERE id=? AND rule_id=?',(session['route_id'],session['rule_id'])))
+    if not rule or not sub or not route:raise ValueError('observation_rule_missing')
+    rule_fields=('scope_mode','subscription_ids_json','condition_mode','conditions_json','guard_groups_json',
+        'action_json','daily_risk_control_json','cooldown_issues','trigger_mode','schedule_json','cycle_policy_json')
+    route_fields=('delivery_target_id','status','risk_mode','risk_control_json','route_risk_mode','route_risk_control_json',
+        'subscription_risk_mode','subscription_risk_control_json','settlement_mode','settlement_policy_json',
+        'staking_mode','staking_policy_json','play_filter_mode','play_filter_json','template_mode','template_id')
+    normalized=lambda row,fields:{key:_json(row.get(key)) if key.endswith('_json') else row.get(key) for key in fields}
+    source=_row(conn.execute('SELECT source_type,config_json FROM signal_sources WHERE id=?',(sub['source_id'],)))
+    target=_row(conn.execute('SELECT * FROM delivery_targets WHERE id=?',(route['delivery_target_id'],)))
+    if not source or not target:raise ValueError('observation_source_or_target_missing')
+    from pc28touzhu.services.rule_lab_auto_trigger import _source_identity
+    identity=_source_identity(dict(source_type=source['source_type'],config=_json(source['config_json']),status='active'))
+    target_identity={key:target.get(key) for key in ('id','executor_type','target_key','telegram_account_id','dispatch_mode','template_id','betting_protocol_json')}
+    if target.get('telegram_account_id'):
+        account=_row(conn.execute('SELECT session_path FROM telegram_accounts WHERE id=?',(target['telegram_account_id'],)))
+        target_identity['account_fingerprint']=digest(account or {})
+    template_id=route.get('template_id') if route.get('template_mode')=='override' else target.get('template_id')
+    template=_row(conn.execute('SELECT template_text,config_json FROM message_templates WHERE id=?',(template_id,))) if template_id else None
+    return digest(dict(rule=normalized(rule,rule_fields),route=normalized(route,route_fields),
+        subscription=dict(source_id=sub['source_id'],strategy=_json(sub['strategy_json'])),
+        source_identity=identity,target_fingerprint=digest(target_identity),template_fingerprint=digest(template)))
+
+
+@_guard_observation
+def check_configuration(conn, session, *, now):
+    config=_json(session['config_json'])
+    expected=config.get(session['side']+'_hash')
+    if not expected:return True
+    actual=configuration_fingerprint(conn,session)
+    if actual!=expected:
+        mark_incomplete(conn,session['id'],'configuration_changed',now=now)
+        return False
+    return True
+
+
 def risk_snapshot(value):
     value = dict(value or {})
     result = {key:value[key] for key in _DAY_FIELDS if key in value and value[key] is not None}
@@ -638,9 +701,13 @@ def funds_snapshot(value):
 @_guard_observation
 def record_lab_candidates(conn, batch_id, candidates, *, now):
     for candidate in candidates:
+        day=_moment(now).astimezone(timezone(timedelta(hours=8))).date().isoformat()
+        current=conn.execute('SELECT state_json FROM lab_risk_days WHERE experiment_id=? AND stat_date=?',
+                             (candidate['experiment_id'],day)).fetchone()
+        payload={**candidate['payload'],'risk_day':risk_snapshot(_json(current[0]) if current else {})}
         record_fact(conn,side='lab',batch_id=batch_id,experiment_id=candidate['experiment_id'],
             issue_no=candidate['issue_no'],phase='candidate',observed_at=now,
-            payload=candidate['payload'],actor='lab_worker')
+            payload=payload,actor='lab_worker')
 
 
 @_guard_observation

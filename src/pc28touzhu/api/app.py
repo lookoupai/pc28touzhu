@@ -1443,6 +1443,8 @@ class PlatformApiApplication:
             path = str(environ.get("PATH_INFO") or "")
             method = str(environ.get("REQUEST_METHOD") or "GET").upper()
             suffix = path[len("/api/platform/rule-lab"):]
+            if suffix=='/execution-observations' or suffix.startswith('/execution-observations/'):
+                return self._dispatch_execution_observations(environ,start_response,user,headers)
             management_match=re.fullmatch(r"/(batches|studies)/([1-9][0-9]{0,17})/(management|rename|edit|fork|delete-preview|delete)",suffix)
             if management_match and management_match.group(1)=='studies' and management_match.group(3) in ('edit','fork'):
                 management_match=None
@@ -1659,6 +1661,51 @@ class PlatformApiApplication:
             return _json_response(start_response, 400, {"error": "请求参数或 JSON 格式无效", "code": "invalid_input"}, headers)
         except Exception:
             return _json_response(start_response, 503, {"error": "规则实验室暂不可用，请稍后重试", "code": "service_unavailable"}, headers)
+
+    def _dispatch_execution_observations(self,environ,start_response,user,headers):
+        from pc28touzhu.services.rule_lab_store import RuleLabError
+        from pc28touzhu.services.execution_observation_service import ExecutionObservationService
+        base='/api/platform/rule-lab/execution-observations'
+        suffix=str(environ.get('PATH_INFO') or '')[len(base):]
+        method=str(environ.get('REQUEST_METHOD') or 'GET').upper()
+        match=re.fullmatch(r'/([0-9a-f-]{36})(?:/(stop|export\.jsonl))?',suffix)
+        if suffix and not match:return _json_response(start_response,404,{'code':'not_found','error':'采集接口不存在'},headers)
+        action=match.group(2) if match else None
+        expected='POST' if action=='stop' else 'GET' if match else method if method in ('GET','POST') else 'GET'
+        if method!=expected:return _json_response(start_response,405,{'code':'method_not_allowed','error':'请求方法不支持'},headers)
+        query={}
+        if environ.get('QUERY_STRING'):
+            if method!='GET' or action:raise RuleLabError('invalid_input','此接口不接受查询参数')
+            try:parsed=parse_qs(str(environ['QUERY_STRING']),keep_blank_values=True,strict_parsing=True,max_num_fields=3)
+            except ValueError as exc:raise RuleLabError('invalid_input','查询参数无效') from exc
+            allowed={'limit','cursor'} if match else {'limit','batch_id','experiment_id'}
+            if set(parsed)-allowed or any(len(values)!=1 for values in parsed.values()):raise RuleLabError('invalid_input','查询参数无效')
+            for key,values in parsed.items():
+                value=values[0]
+                if not re.fullmatch(r'[1-9][0-9]{0,17}',value):raise RuleLabError('invalid_input','分页或筛选参数无效')
+                query[key]=value if key=='cursor' else int(value)
+        if method=='POST':
+            try:length=int(environ.get('CONTENT_LENGTH') or 0)
+            except (TypeError,ValueError):raise RuleLabError('invalid_input','请求长度无效')
+            if not 0<=length<=16384:raise RuleLabError('invalid_input','采集请求过大')
+        if self.rule_lab_service is None:
+            from pc28touzhu.services.rule_lab_service import RuleLabService
+            self.rule_lab_service=RuleLabService(platform_repository=self.repository)
+        service=ExecutionObservationService(self.rule_lab_service);uid=user['id']
+        if not match:
+            if method=='GET':return _json_response(start_response,200,service.list(uid,**query),headers)
+            payload=service.create(uid,_read_json_body(environ))
+            return _json_response(start_response,201 if payload['created'] else 200,payload,headers)
+        session_id=match.group(1)
+        if action=='stop':payload=service.stop(uid,session_id,_read_json_body(environ))
+        elif action=='export.jsonl':
+            stream=service.export(uid,session_id)
+            start_response('200 OK',[('Content-Type','application/x-ndjson; charset=utf-8'),
+                ('Content-Disposition','attachment; filename="execution-observation-%s.jsonl"'%session_id),
+                ('X-Content-Type-Options','nosniff')]+headers)
+            return stream
+        else:payload=service.detail(uid,session_id,**query)
+        return _json_response(start_response,200,payload,headers)
 
     def _session_cookie_secure(self, environ: Dict[str, Any]) -> bool:
         return str(environ.get("wsgi.url_scheme") or "").strip().lower() == "https"

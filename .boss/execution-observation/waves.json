@@ -157,7 +157,13 @@
         "W2"
       ],
       "stopCondition": "半启动伪active、越权、配置漂移/缺侧/未结算equal或导出截断时不得进入W4",
-      "status": "pending"
+      "status": "complete",
+      "root_verification": {
+        "passed": 83,
+        "failed": 0,
+        "seconds": 46.289,
+        "log": "/tmp/pc28-execution-observation-w3-root.log"
+      }
     },
     {
       "id": "W4",
