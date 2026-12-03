@@ -210,7 +210,12 @@
         "W3"
       ],
       "stopCondition": "默认开启、停止采集改变规则、真实API/详情/导出未验证时不得进入W5",
-      "status": "pending"
+      "status": "complete",
+      "root_verification": {
+        "passed_scripts": 3,
+        "failed": 0,
+        "log": "/tmp/pc28-execution-observation-w4-root.log"
+      }
     },
     {
       "id": "W5",

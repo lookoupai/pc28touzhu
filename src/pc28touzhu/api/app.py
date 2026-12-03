@@ -333,6 +333,7 @@ class PlatformApiApplication:
             "/assets/rule_lab_self_service.js": ("rule_lab_self_service.js", "application/javascript"),
             "/assets/rule_lab_research.js": ("rule_lab_research.js", "application/javascript"),
             "/assets/rule_lab_auto_trigger.js": ("rule_lab_auto_trigger.js", "application/javascript"),
+            "/assets/execution_observation.js": ("execution_observation.js", "application/javascript"),
         }
         if path in shared_assets:
             if method != "GET":

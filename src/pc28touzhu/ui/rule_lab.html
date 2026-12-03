@@ -217,6 +217,20 @@ __APP_SHELL__
         <div class="lab-section-heading lab-drawer-heading"><div><p class="lab-kicker">实验详情</p><h2 id="labDetailTitle" tabindex="-1"></h2></div><button id="labStakingDetailButton" class="lab-button" type="button">比较资金策略</button><button id="labFavoriteDetailButton" class="lab-button" type="button">收藏候选</button><button id="labCloseDetailButton" class="lab-button" type="button">关闭详情</button></div>
         <p id="labDetailObservation" class="lab-note"></p><p id="labDetailMeta" class="lab-muted"></p><dl id="labDetailComparison" class="lab-summary" hidden></dl><div id="labDetailRuntime"></div><div id="labDetailFeedback" class="lab-feedback" role="status"></div>
         <section class="lab-risk-box" aria-label="自动触发"><div class="lab-section-heading"><h3>自动触发</h3><button id="labAutoTriggerDetailButton" class="lab-button" type="button" disabled>创建自动触发规则</button></div><div id="labAutoTriggerLinks" aria-live="polite"></div></section>
+        <section id="labExecutionObservation" class="lab-risk-box lab-execution-observation" aria-labelledby="labExecutionTitle" hidden>
+            <div class="lab-section-heading"><h3 id="labExecutionTitle">实验与规则逐期对账</h3><button id="labExecutionRefresh" class="lab-button" type="button">刷新对账</button></div>
+            <p class="lab-muted">明细默认关闭。开启后保存选定实验与规则的实际执行明细；停止采集只关闭明细记录。采集结束后明细保留 7 天。</p>
+            <div id="labExecutionForm" class="lab-form-grid">
+                <div class="lab-field"><label for="labExecutionRule">完整生成的规则</label><select id="labExecutionRule" disabled><option value="">正在读取…</option></select></div>
+                <div class="lab-field"><label for="labExecutionDays">采集天数</label><input id="labExecutionDays" type="number" value="3" min="1" max="7" step="1" inputmode="numeric"><span class="lab-muted">默认 3 天，最长 7 天</span></div>
+            </div>
+            <p id="labExecutionEligibility" class="lab-note"></p>
+            <div class="lab-actions"><button id="labExecutionToggle" class="lab-button" type="button" role="switch" aria-checked="false" aria-label="保存配对对账明细" disabled>开启明细采集</button><button id="labExecutionRetry" class="lab-button" type="button" hidden>重试原提交</button><a id="labExecutionExport" class="lab-button" hidden>导出配对明细 JSONL</a></div>
+            <p id="labExecutionFeedback" class="lab-feedback" role="status" aria-live="polite"></p>
+            <div id="labExecutionSessionField" class="lab-field" hidden><label for="labExecutionSession">采集记录</label><select id="labExecutionSession"></select></div>
+            <div id="labExecutionSummary"></div><div id="labExecutionFirstDifference"></div><div id="labExecutionPeriods"></div>
+            <button id="labExecutionMore" class="lab-button" type="button" hidden>加载后续期号</button>
+        </section>
         <section id="labFundingResult" class="lab-risk-box" hidden></section>
         <section id="labAmountProjection" class="lab-risk-box" aria-label="每注金额换算" hidden>
             <div class="lab-section-heading"><div class="lab-field lab-initial-capital"><label for="labDisplayStake">展示每注金额</label><input id="labDisplayStake" type="number" min="0" max="10000" step="1" aria-describedby="labAmountEstimateNote labAmountEstimateFeedback" aria-invalid="false"></div><button id="labAmountReset" class="lab-button" type="button">恢复原金额</button></div>
@@ -269,6 +283,6 @@ __APP_SHELL__
 </main>
 <div id="labDrawerBackdrop" class="lab-drawer-backdrop" hidden></div>
 __ACCOUNT_DIALOG__
-<script src="/assets/ui-text.js"></script><script src="/assets/auth-panel.js"></script><script src="/assets/account-menu.js"></script><script src="/assets/auth-guard.js"></script><script src="/assets/rule_lab_staking.js"></script><script src="/assets/rule_lab.js"></script><script src="/assets/rule_lab_self_service.js"></script><script src="/assets/rule_lab_research.js"></script><script src="/assets/rule_lab_auto_trigger.js"></script>
+<script src="/assets/ui-text.js"></script><script src="/assets/auth-panel.js"></script><script src="/assets/account-menu.js"></script><script src="/assets/auth-guard.js"></script><script src="/assets/rule_lab_staking.js"></script><script src="/assets/rule_lab.js"></script><script src="/assets/rule_lab_self_service.js"></script><script src="/assets/rule_lab_research.js"></script><script src="/assets/rule_lab_auto_trigger.js"></script><script src="/assets/execution_observation.js"></script>
 </body>
 </html>
