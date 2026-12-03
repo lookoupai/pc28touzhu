@@ -277,6 +277,8 @@ class RuleLabStore:
             from pc28touzhu.services.rule_lab_history_policy import init_schema as storage_policy_schema
             history_schema(c)
             storage_policy_schema(c,default_budget_bytes=self._default_budget_bytes)
+            from pc28touzhu.services.execution_observation import initialize as observation_schema
+            observation_schema(c)
             c.execute('PRAGMA user_version=10')
 
     def refresh_budget(self, c=None):

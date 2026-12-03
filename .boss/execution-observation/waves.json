@@ -7,10 +7,40 @@
       "id": "W1",
       "title": "同库有界存储与完整性",
       "scope": "additive schema, allowlist, transaction, budget, retention",
-      "writeSet": ["src/pc28touzhu/services/execution_observation.py", "src/pc28touzhu/services/rule_lab_store.py", "src/pc28touzhu/executor/db_repository.py", "tests/test_execution_observation_store.py"],
-      "redTests": [["env", "PYTHONPATH=src", "python3", "-m", "unittest", "tests.test_execution_observation_store", "-v"]],
-      "greenGates": [["env", "PYTHONPATH=src", "python3", "-m", "unittest", "tests.test_execution_observation_store", "tests.test_rule_lab_store", "tests.test_repository", "-q"]],
-      "contractRows": ["CM1", "CM2"],
+      "writeSet": [
+        "src/pc28touzhu/services/execution_observation.py",
+        "src/pc28touzhu/services/rule_lab_store.py",
+        "src/pc28touzhu/executor/db_repository.py",
+        "tests/test_execution_observation_store.py"
+      ],
+      "redTests": [
+        [
+          "env",
+          "PYTHONPATH=src",
+          "python3",
+          "-m",
+          "unittest",
+          "tests.test_execution_observation_store",
+          "-v"
+        ]
+      ],
+      "greenGates": [
+        [
+          "env",
+          "PYTHONPATH=src",
+          "python3",
+          "-m",
+          "unittest",
+          "tests.test_execution_observation_store",
+          "tests.test_rule_lab_store",
+          "tests.test_repository",
+          "-q"
+        ]
+      ],
+      "contractRows": [
+        "CM1",
+        "CM2"
+      ],
       "stopCondition": "出现事务假记录、敏感字段、预算绕过或审计阻断业务时不得进入W2",
       "status": "pending"
     },
@@ -18,11 +48,52 @@
       "id": "W2",
       "title": "真实执行链路采集",
       "scope": "candidate, rejection, admission, source, delivery, settlement",
-      "writeSet": ["src/pc28touzhu/rule_lab_worker.py", "src/pc28touzhu/services/rule_lab_store.py", "src/pc28touzhu/services/auto_trigger_service.py", "src/pc28touzhu/services/dispatch_service.py", "src/pc28touzhu/executor/db_repository.py", "src/pc28touzhu/services/execution_observation.py", "tests/test_execution_observation_runtime.py"],
-      "redTests": [["env", "PYTHONPATH=src", "python3", "-m", "unittest", "tests.test_execution_observation_runtime", "-v"]],
-      "greenGates": [["env", "PYTHONPATH=src", "python3", "-m", "unittest", "tests.test_execution_observation_store", "tests.test_execution_observation_runtime", "tests.test_cross_day_execution_parity", "tests.test_auto_trigger_service", "tests.test_rule_lab_worker", "-q"]],
-      "contractRows": ["CM2", "CM3", "CM4"],
-      "dependsOn": ["W1"],
+      "writeSet": [
+        "src/pc28touzhu/rule_lab_worker.py",
+        "src/pc28touzhu/services/rule_lab_store.py",
+        "src/pc28touzhu/services/auto_trigger_service.py",
+        "src/pc28touzhu/services/dispatch_service.py",
+        "src/pc28touzhu/executor/db_repository.py",
+        "src/pc28touzhu/services/execution_observation.py",
+        "tests/test_execution_observation_runtime.py"
+      ],
+      "redTests": [
+        [
+          "env",
+          "PYTHONPATH=src",
+          "python3",
+          "-m",
+          "unittest",
+          "tests.test_execution_observation_runtime",
+          "-v"
+        ]
+      ],
+      "greenGates": [
+        [
+          "env",
+          "PYTHONPATH=src",
+          "python3",
+          "-m",
+          "unittest",
+          "tests.test_execution_observation_store",
+          "tests.test_execution_observation_runtime",
+          "tests.test_cross_day_execution_parity.CrossDayExecutionParityTests.test_four_modes_across_midnight_use_actual_engines",
+          "tests.test_cross_day_execution_parity.CrossDayExecutionParityTests.test_delayed_results_and_worker_restart",
+          "tests.test_cross_day_execution_parity.CrossDayExecutionParityTests.test_visible_prediction_streak_condition",
+          "tests.test_cross_day_execution_parity.CrossDayExecutionParityTests.test_refund_rules_with_13_14_and_triplets",
+          "tests.test_auto_trigger_service",
+          "tests.test_rule_lab_worker",
+          "-q"
+        ]
+      ],
+      "contractRows": [
+        "CM2",
+        "CM3",
+        "CM4"
+      ],
+      "dependsOn": [
+        "W1"
+      ],
       "stopCondition": "遗漏未匹配/拒绝、冒充远端受理或off/on业务结果变化时不得进入W3",
       "status": "pending"
     },
@@ -30,11 +101,47 @@
       "id": "W3",
       "title": "配对会话与API",
       "scope": "provenance, owner, two-phase activation, comparison, export",
-      "writeSet": ["src/pc28touzhu/services/execution_observation_service.py", "src/pc28touzhu/services/execution_observation.py", "src/pc28touzhu/api/app.py", "tests/test_execution_observation_api.py"],
-      "redTests": [["env", "PYTHONPATH=src", "python3", "-m", "unittest", "tests.test_execution_observation_api", "-v"]],
-      "greenGates": [["env", "PYTHONPATH=src", "python3", "-m", "unittest", "tests.test_execution_observation_store", "tests.test_execution_observation_runtime", "tests.test_execution_observation_api", "tests.test_rule_lab_auto_trigger_api", "tests.test_execution_parity_audit", "-q"]],
-      "contractRows": ["CM1", "CM4", "CM5", "CM6"],
-      "dependsOn": ["W2"],
+      "writeSet": [
+        "src/pc28touzhu/services/execution_observation_service.py",
+        "src/pc28touzhu/services/execution_observation.py",
+        "src/pc28touzhu/api/app.py",
+        "tests/test_execution_observation_api.py"
+      ],
+      "redTests": [
+        [
+          "env",
+          "PYTHONPATH=src",
+          "python3",
+          "-m",
+          "unittest",
+          "tests.test_execution_observation_api",
+          "-v"
+        ]
+      ],
+      "greenGates": [
+        [
+          "env",
+          "PYTHONPATH=src",
+          "python3",
+          "-m",
+          "unittest",
+          "tests.test_execution_observation_store",
+          "tests.test_execution_observation_runtime",
+          "tests.test_execution_observation_api",
+          "tests.test_rule_lab_auto_trigger_api",
+          "tests.test_execution_parity_audit",
+          "-q"
+        ]
+      ],
+      "contractRows": [
+        "CM1",
+        "CM4",
+        "CM5",
+        "CM6"
+      ],
+      "dependsOn": [
+        "W2"
+      ],
       "stopCondition": "半启动伪active、越权、配置漂移/缺侧/未结算equal或导出截断时不得进入W4",
       "status": "pending"
     },
@@ -42,11 +149,46 @@
       "id": "W4",
       "title": "默认关闭界面与逐期详情",
       "scope": "toggle, status, detail, first difference, export",
-      "writeSet": ["src/pc28touzhu/ui/execution_observation.js", "src/pc28touzhu/ui/rule_lab.html", "src/pc28touzhu/ui/rule_lab.js", "src/pc28touzhu/ui/rule_lab.css", "src/pc28touzhu/api/app.py", "tests/test_execution_observation_ui.cjs", "tests/execution_observation_ui_server.py", "tests/test_execution_observation_browser.cjs"],
-      "redTests": [["node", "tests/test_execution_observation_ui.cjs"]],
-      "greenGates": [["node", "tests/test_execution_observation_ui.cjs"], ["env", "PYTHONPATH=src", "node", "tests/test_execution_observation_browser.cjs"], ["node", "tests/test_rule_lab_auto_trigger_ui.cjs"]],
-      "contractRows": ["CM1", "CM5", "CM6"],
-      "dependsOn": ["W3"],
+      "writeSet": [
+        "src/pc28touzhu/ui/execution_observation.js",
+        "src/pc28touzhu/ui/rule_lab.html",
+        "src/pc28touzhu/ui/rule_lab.js",
+        "src/pc28touzhu/ui/rule_lab.css",
+        "src/pc28touzhu/api/app.py",
+        "tests/test_execution_observation_ui.cjs",
+        "tests/execution_observation_ui_server.py",
+        "tests/test_execution_observation_browser.cjs"
+      ],
+      "redTests": [
+        [
+          "node",
+          "tests/test_execution_observation_ui.cjs"
+        ]
+      ],
+      "greenGates": [
+        [
+          "node",
+          "tests/test_execution_observation_ui.cjs"
+        ],
+        [
+          "env",
+          "PYTHONPATH=src",
+          "node",
+          "tests/test_execution_observation_browser.cjs"
+        ],
+        [
+          "node",
+          "tests/test_rule_lab_auto_trigger_ui.cjs"
+        ]
+      ],
+      "contractRows": [
+        "CM1",
+        "CM5",
+        "CM6"
+      ],
+      "dependsOn": [
+        "W3"
+      ],
       "stopCondition": "默认开启、停止采集改变规则、真实API/详情/导出未验证时不得进入W5",
       "status": "pending"
     },
@@ -54,11 +196,49 @@
       "id": "W5",
       "title": "独立限时试跑",
       "scope": "optional lease, admission/claim/send deadline, late settlement",
-      "writeSet": ["src/pc28touzhu/services/execution_observation.py", "src/pc28touzhu/services/execution_observation_service.py", "src/pc28touzhu/executor/db_repository.py", "src/pc28touzhu/services/auto_trigger_service.py", "src/pc28touzhu/api/app.py", "src/pc28touzhu/ui/execution_observation.js", "tests/test_execution_observation_trial.py"],
-      "redTests": [["env", "PYTHONPATH=src", "python3", "-m", "unittest", "tests.test_execution_observation_trial", "-v"]],
-      "greenGates": [["env", "PYTHONPATH=src", "python3", "-m", "unittest", "tests.test_execution_observation_trial", "tests.test_execution_observation_api", "tests.test_execution_observation_runtime", "tests.test_cross_day_execution_parity", "-q"]],
-      "contractRows": ["CM7"],
-      "dependsOn": ["W4"],
+      "writeSet": [
+        "src/pc28touzhu/services/execution_observation.py",
+        "src/pc28touzhu/services/execution_observation_service.py",
+        "src/pc28touzhu/executor/db_repository.py",
+        "src/pc28touzhu/services/auto_trigger_service.py",
+        "src/pc28touzhu/api/app.py",
+        "src/pc28touzhu/ui/execution_observation.js",
+        "tests/test_execution_observation_trial.py"
+      ],
+      "redTests": [
+        [
+          "env",
+          "PYTHONPATH=src",
+          "python3",
+          "-m",
+          "unittest",
+          "tests.test_execution_observation_trial",
+          "-v"
+        ]
+      ],
+      "greenGates": [
+        [
+          "env",
+          "PYTHONPATH=src",
+          "python3",
+          "-m",
+          "unittest",
+          "tests.test_execution_observation_trial",
+          "tests.test_execution_observation_api",
+          "tests.test_execution_observation_runtime",
+          "tests.test_cross_day_execution_parity.CrossDayExecutionParityTests.test_four_modes_across_midnight_use_actual_engines",
+          "tests.test_cross_day_execution_parity.CrossDayExecutionParityTests.test_delayed_results_and_worker_restart",
+          "tests.test_cross_day_execution_parity.CrossDayExecutionParityTests.test_visible_prediction_streak_condition",
+          "tests.test_cross_day_execution_parity.CrossDayExecutionParityTests.test_refund_rules_with_13_14_and_triplets",
+          "-q"
+        ]
+      ],
+      "contractRows": [
+        "CM7"
+      ],
+      "dependsOn": [
+        "W4"
+      ],
       "stopCondition": "无lease旧行为改变、关采集解除截止、到期仍可新发、已有回执结算被拦则不得部署",
       "status": "pending"
     }

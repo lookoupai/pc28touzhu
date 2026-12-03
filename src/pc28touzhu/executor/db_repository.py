@@ -1112,6 +1112,8 @@ class DatabaseRepository:
             self._ensure_auto_trigger_cycle_tables(conn)
             self._ensure_auto_trigger_lab_origins(conn)
             self._ensure_execution_contract_tables(conn)
+            from pc28touzhu.services.execution_observation import initialize as observation_schema
+            observation_schema(conn)
             ensure_profit_reporting(conn)
             self._migrate_legacy_cycle_states(conn)
             conn.commit()
