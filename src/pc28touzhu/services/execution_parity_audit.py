@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import sqlite3
 import time
 from contextlib import ExitStack, contextmanager
@@ -274,8 +275,12 @@ def capture(*, platform_db, lab_db, source_db, user_id, rule_id, experiment_id,
                 remaining = max_rows - writer.rows
                 cursor = connection.execute(sql+' LIMIT ?', (*params,remaining+1))
                 for row in cursor:
-                    writer.emit(dict(kind=kind, **dict(row)))
-                    yield dict(row)
+                    value = dict(row)
+                    for key in ('reason','skip_reason','stopped_reason'):
+                        if key in value and value[key] and not re.fullmatch(r'[a-z][a-z0-9_]{0,79}',value[key]):
+                            value[key]='unstructured_reason_omitted'
+                    writer.emit(dict(kind=kind, **value))
+                    yield value
             days = list(emit_query(lab,'lab_day','''SELECT stat_date,settled_count,hit_count,miss_count,
                 refund_count,net_cents FROM lab_daily WHERE experiment_id=? AND stat_date BETWEEN ? AND ? ORDER BY stat_date''',
                 (experiment_id,start_date,end_date)))
@@ -324,12 +329,15 @@ def capture(*, platform_db, lab_db, source_db, user_id, rule_id, experiment_id,
                     ('issue_no','open_at','source_created_at','triplet','input_hash')}))
                 pred = source.execute('''SELECT issue_no,substr(prediction_big_small,1,10) AS big_small,
                     substr(prediction_odd_even,1,10) AS odd_even,substr(prediction_combo,1,10) AS combo,
-                    substr(created_at,1,64) AS created_at,substr(settled_at,1,64) AS settled_at,status
+                    substr(created_at,1,64) AS created_at,substr(settled_at,1,64) AS settled_at,substr(status,1,16) AS status
                     FROM predictions WHERE predictor_id=? AND issue_no=? LIMIT 2''',
                     (experiment['predictor_id'],draw['issue_no'])).fetchall()
                 if len(pred) != 1:
                     raise Incomplete('missing_or_duplicate_prediction')
                 value = dict(pred[0])
+                for key,allowed in (('big_small',{'大','小'}),('odd_even',{'单','双'}),('combo',{'大单','大双','小单','小双'})):
+                    if value[key] is not None and value[key] not in allowed:
+                        raise Incomplete('invalid_prediction_direction')
                 from pc28touzhu.services.rule_lab_source import _utc
                 value['created_at'] = _utc(value['created_at'])
                 if value['settled_at']:

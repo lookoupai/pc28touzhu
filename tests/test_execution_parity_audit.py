@@ -111,6 +111,11 @@ class AuditComparisonTests(unittest.TestCase):
         result=self.compare(read_trace(path),[])
         self.assertEqual(result['reason'],'input_row_budget_reached')
 
+    def test_untimed_rejections_do_not_prove_a_complete_interval(self):
+        rejected=dict(record(),accepted=False,bet_value=None,planned_legs=[],stake_cents=0,
+            decision_at=None,feature_issue_no=None,admission_day='',accounting_day='',net_cents=None)
+        self.assertEqual(self.compare([rejected],[rejected])['reason'],'no_timed_decision_evidence')
+
 
 class AuditCaptureTests(ExecutionRuntimeFixture):
     def fixture(self):
@@ -132,6 +137,12 @@ class AuditCaptureTests(ExecutionRuntimeFixture):
 
     def test_results_only_capture_is_incomplete_readonly_and_contains_no_credentials(self):
         args=self.fixture()
+        with self.repo._connect() as conn:
+            conn.execute('''INSERT INTO auto_trigger_events(rule_id,user_id,subscription_id,source_id,predictor_id,
+                latest_issue_no,status,reason,matched_conditions_json,snapshot_json)
+                VALUES(?,?,?,?,15,'1000','failed',?,'[]',?)''',
+                (self.rid,self.uid,self.sid,self.signal_source['id'],'https://example.invalid?token=PRIVATE_SENTINEL',
+                 json.dumps({'stat_date':'2026-12-02'})))
         before={key:hashlib.sha256(Path(args[key]).read_bytes()).hexdigest() for key in ('platform_db','lab_db','source_db')}
         result=capture(**args)
         self.assertEqual(result['reason'],'lab_terminal_history_unavailable')

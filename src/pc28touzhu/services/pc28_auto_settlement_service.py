@@ -45,6 +45,9 @@ def _apply_auto_cycle_stop_evidence(repository: Any, row: dict, state: dict,
             **({'contract_version':2} if v2 else {}))
         if rule_day.get("status") == "stopped":
             reason = str(rule_day.get("stopped_reason") or "daily_risk_stopped")
+            if (not v2 and state.get('status')=='stopped' and
+                    {'win_streak_target':'cycle_target_hit','balance_depleted':'cycle_balance_depleted'}.get(state.get('stop_reason'))==reason):
+                return state  # Preserve the cycle cause when its own close-day marker is mirrored back.
             if reason in {"profit_target_hit", "loss_limit_hit"}:
                 reason += "_day"
             state.update(status="stopped", stop_reason=reason,
@@ -56,6 +59,9 @@ def _apply_auto_cycle_stop_evidence(repository: Any, row: dict, state: dict,
                 **({'contract_version':2} if v2 else {}))
             if route_day.get("status") == "stopped":
                 reason = str(route_day.get("stopped_reason") or "daily_risk_stopped")
+                if (not v2 and state.get('status')=='stopped' and
+                        {'win_streak_target':'cycle_target_hit','balance_depleted':'cycle_balance_depleted'}.get(state.get('stop_reason'))==reason):
+                    return state
                 if reason in {"profit_target_hit", "loss_limit_hit"}:
                     reason += "_day"
                 state.update(status="stopped", stop_reason=reason,
