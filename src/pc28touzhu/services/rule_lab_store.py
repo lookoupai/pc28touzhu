@@ -18,6 +18,7 @@ from pc28touzhu.domain.rule_lab_risk import (
     normalize_risk_policy, empty_risk_runtime, empty_risk_day, admit_risk, settle_risk, close_risk_round,
 )
 from pc28touzhu.domain.rule_lab_comparison import risk_variants
+from pc28touzhu.domain.execution_calendar import contract_version, resolve_execution_dates
 
 SHANGHAI = timezone(timedelta(hours=8))
 MAX_RUNNING_EXPERIMENTS = 100
@@ -1119,6 +1120,7 @@ class RuleLabStore:
                 if missing_outcomes:raise ValueError('结算与实验不一致')
             stats={eid:_load(experiments[eid]['stats_json']) for eid in experiments}
             policy=_load(batch['risk_policy_json']) if experiment_ids else {}
+            execution_v2=contract_version(policy)==2
             funding=_load(batch['staking_policy_json']) if experiment_ids else {}
             funds={eid:_load(experiments[eid]['staking_runtime_json']) for eid in experiments} if funding else {}
             from pc28touzhu.domain.rule_lab_entry import uses_entry_timing, validate_decision_timing
@@ -1127,7 +1129,7 @@ class RuleLabStore:
                 from pc28touzhu.domain.rule_lab_staking import admit_staking,settle_stake,close_staking_round
             round_mode=policy.get('mode')=='round'
             pending_counts={}
-            if decisions and (funding or round_mode):
+            if decisions and (funding or round_mode or execution_v2):
                 decision_ids=sorted({decision['experiment_id'] for decision in decisions})
                 marks=','.join('?' for _ in decision_ids)
                 pending_counts={row['experiment_id']:row['n'] for row in c.execute(
@@ -1164,6 +1166,13 @@ class RuleLabStore:
                     raise ValueError('决策与实验不一致')
                 if issue<=max(old_watermark,experiments[eid]['last_decided_issue']):
                     continue
+                if execution_v2:
+                    admission=resolve_execution_dates(policy,decision_at=decision['decided_at'])['admission_day']
+                    if decision.get('risk_date')!=admission:
+                        raise ValueError('新版风险准入日期必须等于决策日期')
+                    if pending_counts.get(eid,0):
+                        result['risk_blocked']=result.get('risk_blocked',0)+1
+                        continue
                 conflict=False if frozen_inputs else c.execute('''SELECT COALESCE((SELECT conflict FROM lab_predictions WHERE predictor_id=? AND issue_no=?),0)
                     OR COALESCE((SELECT conflict FROM lab_draws WHERE issue_no=?),0)''',
                     (batch['predictor_id'],str(decision['issue_no']),str(decision['issue_no']))).fetchone()[0]
@@ -1180,7 +1189,7 @@ class RuleLabStore:
                             validate_decision_timing(decision,frozen)
                             if frozen.get(batch['metric'])!=decision['bet_value']:
                                 raise ValueError('下注方向与冻结预测不一致')
-                round_no=None;risk_date=None;staking_context={}
+                round_no=None;risk_date=decision.get('risk_date') if execution_v2 else None;staking_context={}
                 if funding and conflict:
                     continue  # 冲突输入未成为有效下注，不冻结任何资金。
                 if round_mode and not conflict:
@@ -1216,7 +1225,7 @@ class RuleLabStore:
                     experiments[eid]['last_decided_issue']=issue
                     c.execute('UPDATE lab_experiments SET last_decided_issue=? WHERE id=?',(issue,eid))
                     self._daily(c,eid,_day(decision['decided_at']),trigger_count=1)
-                    if funding or round_mode:pending_counts[eid]=pending_counts.get(eid,0)+1
+                    if funding or round_mode or execution_v2:pending_counts[eid]=pending_counts.get(eid,0)+1
                     if conflict:
                         input_conflict_outcomes.append(dict(experiment_id=eid,issue_no=decision['issue_no'],status='skipped',
                             settled_at=now,result_type=None,net_cents=None,direction_hit=False,refund_reason='',skip_reason='input_conflict'))
@@ -1232,6 +1241,13 @@ class RuleLabStore:
                     # Preserve chronological equity/drawdown, including across separate worker ticks.
                     continue
                 if outcome['status']=='settled':
+                    if execution_v2:
+                        dates=resolve_execution_dates(policy,decision_at=pending['decided_at'],
+                            draw_open_at=outcome.get('draw_open_at'),result_available_at=outcome.get('available_at'),
+                            processed_at=outcome.get('processed_at') or now)
+                        if dates['reason']:continue
+                        if _day(outcome['settled_at'])!=dates['accounting_day']:
+                            raise ValueError('新版实验结算日期必须等于开奖日期')
                     draw=None if frozen_inputs else c.execute('SELECT conflict FROM lab_draws WHERE issue_no=?',(str(outcome['issue_no']),)).fetchone()
                     if draw and draw['conflict']:
                         progress.update(status='error',error='开奖输入冲突，待核对后恢复；已冻结决策仍保留')

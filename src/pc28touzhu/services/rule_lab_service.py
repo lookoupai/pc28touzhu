@@ -507,6 +507,11 @@ class RuleLabService:
         from pc28touzhu.services.rule_lab_store import _load
         if not isinstance(payload,dict):raise RuleLabError('invalid_input','实验参数无效')
         raw=copy.deepcopy(payload);selection=raw.pop('condition_selection',None);risk_selection=raw.pop('risk_selection',None)
+        current_contract=raw.pop('current_execution_contract',False)
+        if type(current_contract) is not bool:
+            raise RuleLabError('invalid_input','当前执行口径须为开关')
+        if current_contract and original_batch_id is not None:
+            raise RuleLabError('execution_contract_locked','已有实验不能通过编辑切换执行口径，请新建实验',409)
         original=None;frozen=None
         with self.store._connect() as c:
             if original_batch_id is not None:
@@ -525,6 +530,9 @@ class RuleLabService:
                 if 'risk_policy' in raw:raise RuleLabError('invalid_input','风控模板与手动风控只能选择一种')
                 policy,risk_snapshot=resolve_risk(c,user_id,risk_selection,raw.get('metric'));raw['risk_policy']=policy
             else:risk_snapshot={}
+            if current_contract:
+                raw['risk_policy']={**(raw.get('risk_policy') or dict(version=1,mode='legacy')),
+                    'execution_contract_version':2,'stat_date_basis':'draw','admission_date_basis':'decision'}
             try:config=normalize_batch_payload(raw,now=now)
             except ValueError as exc:raise RuleLabError('invalid_input',str(exc)) from exc
             if selection is not None:

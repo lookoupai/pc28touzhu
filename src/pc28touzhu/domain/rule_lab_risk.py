@@ -6,6 +6,8 @@ from decimal import Decimal
 
 from pc28touzhu.domain.execution_calendar import EXECUTION_CONTRACT_FIELDS, normalize_execution_contract
 from pc28touzhu.domain.subscription_strategy import hit_rate_gate_stop_reason
+from pc28touzhu.domain.execution_calendar import contract_version
+from pc28touzhu.domain.execution_risk import daily_stop_reason
 
 
 def allows_funded_exit(policy):
@@ -101,6 +103,15 @@ def _day_reason(policy,day,*,starting=False,pending_count=0):
     if day.get('stop_reason'):
         return day['stop_reason']
     for control in [policy['day']]+policy.get('additional_day_guards',[]):
+        if contract_version(policy)==2:
+            financial={**control,'hit_rate_gate':{**control['hit_rate_gate'],'basis':'financial'}}
+            reason=daily_stop_reason(financial,net_cents=day['net_cents'],
+                hit_count=day['hit_count'],miss_count=day['miss_count'],
+                financial_hit_count=day['hit_count'],financial_miss_count=day['miss_count'],
+                settled_count=day['bet_count'],starts_count=day['round_count'],
+                pending_count=pending_count,starting=starting)
+            if reason:return reason
+            continue
         if not control['enabled']:continue
         if control['profit_target'] and day['net_cents']>=round(control['profit_target']*100):return 'day_profit_target'
         if control['loss_limit'] and day['net_cents']<=-round(control['loss_limit']*100):return 'day_loss_limit'

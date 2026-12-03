@@ -3,7 +3,7 @@
 ## 摘要
 
 - 12 项顺序任务，W1–W6；复杂度高，预计约 120–220 次工具调用。一次仅一名编码代理，根代理独立验收。
-- Blast Radius：高，42 个生产／工具／测试／文档路径（以文件写集并集为准），涉及账本、任务许可和加法 schema；无依赖安装、无删除、无生产写入。
+- Blast Radius：高，48 个生产／工具／测试／文档路径（以文件写集并集为准），涉及账本、任务许可和加法 schema；无依赖安装、无删除、无生产写入。
 - 风险确认：核心修改已由批准设计及“那开始修改吧”授权；上级指令要求不重复询问本地可逆修改。部署与规则切换另属后续发布动作，本轮仅准备。
 - 文件输出是所有权清单；共享文件串行交接，未列文件要先补清单，不能让两名 owner 同时写。
 
@@ -60,6 +60,10 @@
 | `src/pc28touzhu/services/pc28_draw_service.py` | 修改 | 独占 | settlement |
 | `src/pc28touzhu/services/pc28_auto_settlement_service.py` | 修改 | 共享、顺序交接 | settlement |
 | `tests/test_execution_settlement_dates.py` | 创建 | 独占 | settlement |
+| `tests/execution_runtime_fixture.py` | 创建 | 独占 | settlement |
+| `src/pc28touzhu/executor/profit_reporting.py` | 修改 | 共享、顺序交接 | repository |
+| `tests/test_execution_profit_reporting.py` | 创建 | 独占 | repository |
+| `tests/test_execution_contract_migration.py` | 修改 | 共享、顺序交接 | repository |
 
 ## T04 · repository · W3
 
@@ -96,6 +100,7 @@ v2 决策日准入、开奖日归账、同可见机会调度；v1 续算保持�
 | 文件路径 | 操作 | 写集风险 | owner |
 |---|---|---|---|
 | `src/pc28touzhu/rule_lab_worker.py` | 修改 | 独占 | lab |
+| `src/pc28touzhu/domain/rule_lab_entry.py` | 修改 | 独占 | lab |
 | `src/pc28touzhu/domain/rule_lab_risk.py` | 修改 | 共享、顺序交接 | lab |
 | `src/pc28touzhu/domain/rule_lab_staking.py` | 修改 | 独占 | lab |
 | `tests/test_execution_lab_calendar.py` | 创建 | 独占 | lab |
@@ -197,3 +202,13 @@ W1 → W2 → W3(T03→T04→T05) → W4(T06→T07) → W5(T08→T09→T10) → 
 可执行 argv、红绿门禁和 Stop Condition 在 waves.json。新增测试模块先写行为断言再运行；文件／导入不存在不算红测，需先让现有 normalizer/真实路径展示错误行为。绿门禁通过后根代理复核 diff，再继续。
 
 不扩大测试为整个互联网集成；外部发送模拟，真实临时SQLite、API/schema 和双worker路径不可省。短时离线回放不算线上观察完成。
+
+### W3 写集补充（根代理依赖审计）
+
+收益汇总 SQL 触发器仍按处理日记账，故 W3 同步修改 profit_reporting.py：仅 v2 使用已冻结 accounting_stat_date；旧报告不重算，触发器升级与初始化重复执行保持幂等。新增真实临时库报告日期回归。包含共享运行 fixture 后，当前并集 45 个路径。
+
+W3 旧库迁移夹具补充：模拟删除 v2 列之前移除依赖这些列的新版收益触发器，再执行原有历史账保护断言；这是测试环境还原旧 schema，非生产删除。
+
+W4 写集补充：rule_lab_entry.py 的可见机会/预计开奖窗口辅助逻辑由 lab owner 顺序修改，避免仅普通路径改日期而 timed 玩法继续不同口径。
+
+W5 写集补充：API app.py 将专用版本冲突转为 409；rule_lab_service.py 在新建版本入口接受显式当前契约并保留预设版本；auto_triggers.html 补充新版日期口径选项。均在 W4 交接后由 W5 owner 顺序修改。

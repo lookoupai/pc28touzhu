@@ -51,7 +51,28 @@
         "CM1"
       ],
       "stopCondition": "任何红测仅导入失败、绿门禁失败、日期/金额/状态差分、未声明写集或生产写入/真实发送时停止本波并修复；不得宣布上线。",
-      "status": "pending"
+      "status": "passed",
+      "rootVerification": {
+        "commit": "41822f9",
+        "command": [
+          "env",
+          "PYTHONPATH=src",
+          "python3",
+          "-m",
+          "unittest",
+          "tests.test_execution_contract",
+          "tests.test_rule_lab_risk",
+          "tests.test_win_streak_roll",
+          "-q"
+        ],
+        "tests": 63,
+        "exitCode": 0
+      },
+      "evidence": [
+        "evidence/w1-red-normalization.log",
+        "evidence/w1-red-financial-validation.log",
+        "evidence/w1-green.log"
+      ]
     },
     {
       "id": "W2",
@@ -104,7 +125,28 @@
         "CM6"
       ],
       "stopCondition": "任何红测仅导入失败、绿门禁失败、日期/金额/状态差分、未声明写集或生产写入/真实发送时停止本波并修复；不得宣布上线。",
-      "status": "pending"
+      "status": "passed",
+      "rootVerification": {
+        "commit": "80fdde2",
+        "tests": 57,
+        "exitCode": 0,
+        "command": [
+          "env",
+          "PYTHONPATH=src",
+          "python3",
+          "-m",
+          "unittest",
+          "tests.test_execution_contract",
+          "tests.test_execution_risk_ledger",
+          "tests.test_execution_contract_migration",
+          "tests.test_auto_trigger_funded_ledger",
+          "-q"
+        ]
+      },
+      "evidence": [
+        "evidence/w2-red.log",
+        "evidence/w2-green.log"
+      ]
     },
     {
       "id": "W3",
@@ -129,7 +171,11 @@
         "tests/test_execution_admission.py",
         "src/pc28touzhu/services/auto_trigger_cycle_service.py",
         "src/pc28touzhu/domain/win_streak_roll.py",
-        "tests/test_execution_cycle_dates.py"
+        "tests/test_execution_cycle_dates.py",
+        "src/pc28touzhu/executor/profit_reporting.py",
+        "tests/test_execution_profit_reporting.py",
+        "tests/execution_runtime_fixture.py",
+        "tests/test_execution_contract_migration.py"
       ],
       "redTests": [
         [
@@ -141,6 +187,7 @@
           "tests.test_execution_settlement_dates",
           "tests.test_execution_admission",
           "tests.test_execution_cycle_dates",
+          "tests.test_execution_profit_reporting",
           "-q"
         ]
       ],
@@ -159,6 +206,7 @@
           "tests.test_cycle_recovery_qa",
           "tests.test_group_dispatch",
           "tests.test_execution_acceptance",
+          "tests.test_execution_profit_reporting",
           "-q"
         ],
         [
@@ -172,7 +220,18 @@
         "CM3"
       ],
       "stopCondition": "任何红测仅导入失败、绿门禁失败、日期/金额/状态差分、未声明写集或生产写入/真实发送时停止本波并修复；不得宣布上线。",
-      "status": "pending"
+      "status": "passed",
+      "rootVerification": {
+        "commit": "03384a0",
+        "tests": 107,
+        "exitCode": 0,
+        "seconds": 57.157
+      },
+      "evidence": [
+        "evidence/w3-red-settlement.log",
+        "evidence/w3-green.log",
+        "evidence/w3-legacy-green.log"
+      ]
     },
     {
       "id": "W4",
@@ -193,7 +252,8 @@
         "src/pc28touzhu/services/rule_lab_store.py",
         "src/pc28touzhu/domain/rule_lab.py",
         "src/pc28touzhu/services/rule_lab_service.py",
-        "tests/test_execution_lab_version.py"
+        "tests/test_execution_lab_version.py",
+        "src/pc28touzhu/domain/rule_lab_entry.py"
       ],
       "redTests": [
         [
@@ -234,7 +294,16 @@
         "CM4"
       ],
       "stopCondition": "任何红测仅导入失败、绿门禁失败、日期/金额/状态差分、未声明写集或生产写入/真实发送时停止本波并修复；不得宣布上线。",
-      "status": "pending"
+      "status": "passed",
+      "rootVerification": {
+        "tests": 90,
+        "exitCode": 0,
+        "seconds": 16.332
+      },
+      "evidence": [
+        "evidence/w4-red.log",
+        "evidence/w4-green.log"
+      ]
     },
     {
       "id": "W5",
@@ -261,7 +330,10 @@
         "src/pc28touzhu/ui/auto_triggers.js",
         "src/pc28touzhu/ui/rule_lab_auto_trigger.js",
         "src/pc28touzhu/ui/rule_lab.js",
-        "tests/test_execution_contract_ui.cjs"
+        "tests/test_execution_contract_ui.cjs",
+        "src/pc28touzhu/api/app.py",
+        "src/pc28touzhu/services/rule_lab_service.py",
+        "src/pc28touzhu/ui/auto_triggers.html"
       ],
       "redTests": [
         [

@@ -98,6 +98,40 @@ def _window_key(window):
     return window['start']+'-'+window['end']
 
 
+def execution_opportunities(prediction, history, *, issue_no, entry=None, earliest=None):
+    """Bounded v2 observations, forecasting solely from the preceding draw.
+
+    Source rows may already contain later outcomes during replay. Their contents
+    are not observations until both the draw and publication times have passed.
+    """
+    previous = next((row for row in history if int(row['issue_no']) == int(issue_no)-1), None)
+    if (not previous or not previous.get('open_at') or not previous.get('draw_available_at') or
+            previous.get('draw_conflict') or previous.get('conflict')):
+        return dict(target_open_at=None, opportunities=[], reason='unknown_previous_draw')
+    if not prediction or prediction.get('timing_invalid') or prediction.get('timing_conflict'):
+        return dict(target_open_at=None, opportunities=[], reason='invalid_prediction_time')
+    entry=entry or {'enabled':False}
+    opened=moment(previous['open_at'])+timedelta(seconds=210)
+    deadline=opened-timedelta(seconds=40)
+    published=max(moment(prediction['created_at']),moment(prediction.get('external_fetched_at') or prediction['created_at']))
+    observed=max(moment(previous['open_at']),moment(previous['draw_available_at']))
+    begin=max(published,observed)+timedelta(seconds=entry.get('receive_delay_seconds',0))
+    if earliest:begin=max(begin,moment(earliest))
+    points={begin}
+    # A condition can become evaluable when a preceding result or prediction
+    # becomes visible, even though the current prediction has not changed.
+    for row in history:
+        for field in ('open_at','draw_available_at','prediction_created_at','prediction_settled_at','prediction_external_fetched_at'):
+            if row.get(field):points.add(moment(row[field]))
+    day=begin.astimezone(SHANGHAI).replace(hour=0,minute=0,second=0,microsecond=0)
+    while day<=deadline:
+        points.add(day)
+        if entry.get('enabled') and day.isoweekday() in entry['weekdays']:
+            points.update(_bounds(day,window)[0] for window in entry['windows'])
+        day+=timedelta(days=1)
+    return dict(target_open_at=stamp(opened),opportunities=[stamp(at) for at in sorted(points) if begin<=at<=deadline],reason='')
+
+
 def entry_candidate(config, prediction, *, target_open_at, starting, previous_available_at=None, earliest=None):
     """First possible simulated decision, using only already available facts.
 
