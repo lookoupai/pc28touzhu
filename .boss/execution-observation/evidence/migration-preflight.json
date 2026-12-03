@@ -1,0 +1,34 @@
+{
+  "platform": {
+    "existing_tables": 47,
+    "existing_rows": 2875481,
+    "excluded_transient_tables": [
+      "lab_runtime",
+      "profit_report_meta"
+    ],
+    "changed": [],
+    "quick_check": "ok",
+    "observation_rows": {
+      "execution_observation_sessions": 0,
+      "execution_observation_events": 0
+    },
+    "trial_leases": 0,
+    "seconds": 124.317
+  },
+  "lab": {
+    "existing_tables": 31,
+    "existing_rows": 564971,
+    "excluded_transient_tables": [
+      "lab_runtime",
+      "profit_report_meta"
+    ],
+    "changed": [],
+    "quick_check": "ok",
+    "observation_rows": {
+      "execution_observation_sessions": 0,
+      "execution_observation_events": 0
+    },
+    "trial_leases": null,
+    "seconds": 9.361
+  }
+}

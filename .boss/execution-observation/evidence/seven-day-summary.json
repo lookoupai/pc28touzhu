@@ -1,0 +1,26 @@
+{
+  "big_small": {
+    "candidate_count": 2880,
+    "difference_count": 0,
+    "evidence_kind": "offline",
+    "first_difference": null,
+    "online_shadow": "pending",
+    "reason": "",
+    "rows": 2881,
+    "status": "pass",
+    "trace_bytes": 2359231,
+    "trace_sha256": "eac29f1beeee1dfe7f5723df5216ba9c157d686a507603a566c9de50c12481a9"
+  },
+  "odd_even": {
+    "candidate_count": 2880,
+    "difference_count": 0,
+    "evidence_kind": "offline",
+    "first_difference": null,
+    "online_shadow": "pending",
+    "reason": "",
+    "rows": 2881,
+    "status": "pass",
+    "trace_bytes": 1861380,
+    "trace_sha256": "fe903ca39d2c19c2ffb4773efa3feec483f8a1168c632d1bed4c700da5b586bf"
+  }
+}

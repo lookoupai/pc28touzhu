@@ -1,0 +1,280 @@
+{
+  "unique_scripts": 38,
+  "passed": 38,
+  "failed": 0,
+  "initial_failed": [
+    "test_group_ui.cjs",
+    "test_rule_lab_kill_risk_browser.cjs",
+    "test_rule_lab_ui.cjs"
+  ],
+  "baseline_failures_reproduced": true,
+  "fixture_changes": "capability declaration, explicit source root, whole-day source boundary, settlement draw/availability times",
+  "related_rechecks": [
+    {
+      "script": "test_group_ui.cjs",
+      "exit_code": 0,
+      "seconds": 1.099
+    },
+    {
+      "script": "test_rule_lab_kill_risk_browser.cjs",
+      "exit_code": 0,
+      "seconds": 17.277
+    },
+    {
+      "script": "test_rule_lab_ui.cjs",
+      "exit_code": 0,
+      "seconds": 5.953
+    },
+    {
+      "script": "test_rule_lab_staking_browser.cjs",
+      "exit_code": 0,
+      "seconds": 41.1
+    },
+    {
+      "script": "test_rule_lab_long_streak_ui.cjs",
+      "exit_code": 0,
+      "seconds": 5.112
+    },
+    {
+      "script": "test_rule_lab_kill_group_browser.cjs",
+      "exit_code": 0,
+      "seconds": 19.375
+    },
+    {
+      "script": "test_rule_lab_realistic_browser.cjs",
+      "exit_code": 0,
+      "seconds": 27.121
+    },
+    {
+      "script": "test_rule_lab_odds_browser.cjs",
+      "exit_code": 0,
+      "seconds": 15.303
+    },
+    {
+      "script": "test_rule_lab_all_play_entry_browser.cjs",
+      "exit_code": 0,
+      "seconds": 32.887
+    }
+  ],
+  "final_results": [
+    {
+      "script": "test_cycle_recovery_ui.cjs",
+      "exit_code": 0,
+      "seconds": 11.674,
+      "log": "/tmp/pc28-execution-observation-qa-20261203/test_cycle_recovery_ui.log"
+    },
+    {
+      "script": "test_cycle_ui.cjs",
+      "exit_code": 0,
+      "seconds": 14.524,
+      "log": "/tmp/pc28-execution-observation-qa-20261203/test_cycle_ui.log"
+    },
+    {
+      "script": "test_execution_contract_browser.cjs",
+      "exit_code": 0,
+      "seconds": 15.921,
+      "log": "/tmp/pc28-execution-observation-qa-20261203/test_execution_contract_browser.log"
+    },
+    {
+      "script": "test_execution_contract_ui.cjs",
+      "exit_code": 0,
+      "seconds": 1.555,
+      "log": "/tmp/pc28-execution-observation-qa-20261203/test_execution_contract_ui.log"
+    },
+    {
+      "script": "test_execution_observation_browser.cjs",
+      "exit_code": 0,
+      "seconds": 6.26,
+      "log": "/tmp/pc28-execution-observation-qa-20261203/test_execution_observation_browser.log"
+    },
+    {
+      "script": "test_execution_observation_ui.cjs",
+      "exit_code": 0,
+      "seconds": 0.922,
+      "log": "/tmp/pc28-execution-observation-qa-20261203/test_execution_observation_ui.log"
+    },
+    {
+      "script": "test_explicit_start_browser.cjs",
+      "exit_code": 0,
+      "seconds": 13.264,
+      "log": "/tmp/pc28-execution-observation-qa-20261203/test_explicit_start_browser.log"
+    },
+    {
+      "script": "test_group_browser.cjs",
+      "exit_code": 0,
+      "seconds": 10.882,
+      "log": "/tmp/pc28-execution-observation-qa-20261203/test_group_browser.log"
+    },
+    {
+      "script": "test_group_ui.cjs",
+      "exit_code": 0,
+      "seconds": 1.099
+    },
+    {
+      "script": "test_navigation_ui.cjs",
+      "exit_code": 0,
+      "seconds": 62.456,
+      "log": "/tmp/pc28-execution-observation-qa-20261203/test_navigation_ui.log"
+    },
+    {
+      "script": "test_rule_lab_all_play_entry_browser.cjs",
+      "exit_code": 0,
+      "seconds": 32.887
+    },
+    {
+      "script": "test_rule_lab_all_play_entry_ui.cjs",
+      "exit_code": 0,
+      "seconds": 0.869,
+      "log": "/tmp/pc28-execution-observation-qa-20261203/test_rule_lab_all_play_entry_ui.log"
+    },
+    {
+      "script": "test_rule_lab_amount_ui.cjs",
+      "exit_code": 0,
+      "seconds": 3.538,
+      "log": "/tmp/pc28-execution-observation-qa-20261203/test_rule_lab_amount_ui.log"
+    },
+    {
+      "script": "test_rule_lab_auto_trigger_browser.cjs",
+      "exit_code": 0,
+      "seconds": 14.767,
+      "log": "/tmp/pc28-execution-observation-qa-20261203/test_rule_lab_auto_trigger_browser.log"
+    },
+    {
+      "script": "test_rule_lab_auto_trigger_parity_ui.cjs",
+      "exit_code": 0,
+      "seconds": 1.178,
+      "log": "/tmp/pc28-execution-observation-qa-20261203/test_rule_lab_auto_trigger_parity_ui.log"
+    },
+    {
+      "script": "test_rule_lab_auto_trigger_ui.cjs",
+      "exit_code": 0,
+      "seconds": 1.08,
+      "log": "/tmp/pc28-execution-observation-qa-20261203/test_rule_lab_auto_trigger_ui.log"
+    },
+    {
+      "script": "test_rule_lab_continuation_ui.cjs",
+      "exit_code": 0,
+      "seconds": 12.716,
+      "log": "/tmp/pc28-execution-observation-qa-20261203/test_rule_lab_continuation_ui.log"
+    },
+    {
+      "script": "test_rule_lab_favorite_status_browser.cjs",
+      "exit_code": 0,
+      "seconds": 11.707,
+      "log": "/tmp/pc28-execution-observation-qa-20261203/test_rule_lab_favorite_status_browser.log"
+    },
+    {
+      "script": "test_rule_lab_history_ui.cjs",
+      "exit_code": 0,
+      "seconds": 8.214,
+      "log": "/tmp/pc28-execution-observation-qa-20261203/test_rule_lab_history_ui.log"
+    },
+    {
+      "script": "test_rule_lab_kill_group_browser.cjs",
+      "exit_code": 0,
+      "seconds": 19.375
+    },
+    {
+      "script": "test_rule_lab_kill_risk_browser.cjs",
+      "exit_code": 0,
+      "seconds": 17.277
+    },
+    {
+      "script": "test_rule_lab_layout_qa.cjs",
+      "exit_code": 0,
+      "seconds": 7.885,
+      "log": "/tmp/pc28-execution-observation-qa-20261203/test_rule_lab_layout_qa.log"
+    },
+    {
+      "script": "test_rule_lab_layout_ui.cjs",
+      "exit_code": 0,
+      "seconds": 7.782,
+      "log": "/tmp/pc28-execution-observation-qa-20261203/test_rule_lab_layout_ui.log"
+    },
+    {
+      "script": "test_rule_lab_long_streak_ui.cjs",
+      "exit_code": 0,
+      "seconds": 5.112
+    },
+    {
+      "script": "test_rule_lab_management_ui.cjs",
+      "exit_code": 0,
+      "seconds": 11.114,
+      "log": "/tmp/pc28-execution-observation-qa-20261203/test_rule_lab_management_ui.log"
+    },
+    {
+      "script": "test_rule_lab_observation_ui.cjs",
+      "exit_code": 0,
+      "seconds": 20.262,
+      "log": "/tmp/pc28-execution-observation-qa-20261203/test_rule_lab_observation_ui.log"
+    },
+    {
+      "script": "test_rule_lab_odds_browser.cjs",
+      "exit_code": 0,
+      "seconds": 15.303
+    },
+    {
+      "script": "test_rule_lab_realistic_browser.cjs",
+      "exit_code": 0,
+      "seconds": 27.121
+    },
+    {
+      "script": "test_rule_lab_refresh_browser.cjs",
+      "exit_code": 0,
+      "seconds": 4.693,
+      "log": "/tmp/pc28-execution-observation-qa-20261203/test_rule_lab_refresh_browser.log"
+    },
+    {
+      "script": "test_rule_lab_research_browser.cjs",
+      "exit_code": 0,
+      "seconds": 13.596,
+      "log": "/tmp/pc28-execution-observation-qa-20261203/test_rule_lab_research_browser.log"
+    },
+    {
+      "script": "test_rule_lab_research_ui.cjs",
+      "exit_code": 0,
+      "seconds": 6.888,
+      "log": "/tmp/pc28-execution-observation-qa-20261203/test_rule_lab_research_ui.log"
+    },
+    {
+      "script": "test_rule_lab_results_ui.cjs",
+      "exit_code": 0,
+      "seconds": 4.547,
+      "log": "/tmp/pc28-execution-observation-qa-20261203/test_rule_lab_results_ui.log"
+    },
+    {
+      "script": "test_rule_lab_self_service_browser.cjs",
+      "exit_code": 0,
+      "seconds": 9.851,
+      "log": "/tmp/pc28-execution-observation-qa-20261203/test_rule_lab_self_service_browser.log"
+    },
+    {
+      "script": "test_rule_lab_self_service_ui.cjs",
+      "exit_code": 0,
+      "seconds": 4.164,
+      "log": "/tmp/pc28-execution-observation-qa-20261203/test_rule_lab_self_service_ui.log"
+    },
+    {
+      "script": "test_rule_lab_staking_browser.cjs",
+      "exit_code": 0,
+      "seconds": 41.1
+    },
+    {
+      "script": "test_rule_lab_staking_ui.cjs",
+      "exit_code": 0,
+      "seconds": 0.843,
+      "log": "/tmp/pc28-execution-observation-qa-20261203/test_rule_lab_staking_ui.log"
+    },
+    {
+      "script": "test_rule_lab_template_management_browser.cjs",
+      "exit_code": 0,
+      "seconds": 6.948,
+      "log": "/tmp/pc28-execution-observation-qa-20261203/test_rule_lab_template_management_browser.log"
+    },
+    {
+      "script": "test_rule_lab_ui.cjs",
+      "exit_code": 0,
+      "seconds": 5.953
+    }
+  ]
+}

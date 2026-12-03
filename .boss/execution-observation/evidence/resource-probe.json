@@ -1,0 +1,29 @@
+{
+  "scope": "synthetic maximum-capacity storage; no business signals or messages",
+  "results": [
+    {
+      "scenario": "row_capacity",
+      "rows_before_prune": 25000,
+      "encoded_payload_bytes": 3800000,
+      "database_bytes": 13545472,
+      "seconds": 2.779,
+      "max_rss_kib": 21088,
+      "stop_reason": "row_budget_reached",
+      "pruned_rows": 500,
+      "address_space_limit_mib": 256,
+      "cpu_affinity_count": 1
+    },
+    {
+      "scenario": "byte_capacity",
+      "rows_before_prune": 11979,
+      "encoded_payload_bytes": 33553179,
+      "database_bytes": 51220480,
+      "seconds": 3.547,
+      "max_rss_kib": 21088,
+      "stop_reason": "byte_budget_reached",
+      "pruned_rows": 500,
+      "address_space_limit_mib": 256,
+      "cpu_affinity_count": 1
+    }
+  ]
+}

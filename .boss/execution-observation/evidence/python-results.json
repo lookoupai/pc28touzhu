@@ -1,0 +1,9 @@
+{
+  "scope": "complete discovery except separately executed seven-day replay",
+  "tests": 1977,
+  "failures": 0,
+  "errors": 0,
+  "skipped": 2,
+  "seconds": 964.396,
+  "passed": true
+}
