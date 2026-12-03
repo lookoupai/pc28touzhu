@@ -84,7 +84,7 @@ Event 必要字段：`id,session_id,event_key,issue_no,phase,observed_at,occurre
 
 ### 4.4 比较与限时试跑
 
-比较以 `(session,issue,metric)` 候选并集，保存多次evaluation事实但用最终入场和结算状态作比较；缺一侧必须呈现缺口。比较条件值/cutoff、方向/legs/金额、入场日/结算日/净额/停止原因和资金/风控日快照。真实 `decision_at` 等全部保留并另列时间差，不因一般调度延迟自动将业务相同写成完全同刻。一侧发送失败/拒绝/未确认导致业务结算差异要列出；实验无远端发送事实，不能补造发送成功。规则侧`transport_status`与`acceptance_status`分开，legacy的delivered只证明消息送达，受理为unknown；详情与导出必须显示该证据范围。
+比较以 `(session,issue,metric)` 候选并集，保存多次evaluation事实但用最终入场和结算状态作比较；缺一侧必须呈现缺口。比较方向/legs/金额、入场日/结算日/净额/停止原因和资金/风控日快照；条件用`condition_evaluated`区分“真实未评价”与“采集缺失”，仅在双方本期均评价时比较条件值，续轮不重新运行策略、不复制上轮条件。cutoff保留本次真实输入，缺失不推算为issue-1。真实 `decision_at` 等全部保留并另列时间差，不因一般调度延迟自动将业务相同写成完全同刻。一侧发送失败/拒绝/未确认导致业务结算差异要列出；实验无远端发送事实，不能补造发送成功。规则侧`transport_status`与`acceptance_status`分开，legacy的delivered只证明消息送达，受理为unknown；详情与导出必须显示该证据范围。
 
 `comparison_status=collecting|equal_so_far|different|incomplete|equal`，`equal` 仅窗口已结束、两侧健康覆盖完整、无未决、语义相同；时间比较单列 `timing_difference_count`。结果不得升级为“实盘证明永远一致”。源缺期、断线、暂停和丢一侧记录不允许equal。
 

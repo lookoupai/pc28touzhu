@@ -2,10 +2,15 @@
 from __future__ import annotations
 
 import hashlib
+import copy
 import json
 import math
+import os
 import re
 import sqlite3
+import sys
+import time
+from functools import wraps
 from datetime import date, datetime, timedelta, timezone
 from uuid import UUID
 
@@ -22,11 +27,17 @@ PHASES = ('candidate', 'admission', 'delivery', 'settlement', 'coverage', 'integ
 _CODE = re.compile(r'[a-z][a-z0-9_]{0,95}\Z')
 _KEY = re.compile(r'[A-Za-z0-9_.:-]{1,160}\Z')
 _HASH = re.compile(r'[a-f0-9]{64}\Z')
+# 单例实验/条件worker的启动标识仅用于证据连续性；不用于认证或跨进程互斥。
+_PROCESS_EPOCH = hashlib.sha256(('%s:%s' % (os.getpid(), time.monotonic_ns())).encode()).hexdigest()
+_OBSERVER_LANE = hashlib.sha256(os.path.basename(sys.argv[0]).encode()).hexdigest()[:12]
+_UNPERSISTED_FAILURES = set()
+_PROCESS_UNHEALTHY = False
 
 _TIMES = {
     'published_at', 'source_created_at', 'source_observed_at', 'source_available_at',
     'prediction_settled_at', 'decision_at', 'draw_open_at', 'result_available_at',
     'settled_at', 'executed_at', 'checked_at', 'stopped_at', 'first_observed_at',
+    'processed_at', 'expires_at',
 }
 _COUNTS = {
     'source_id', 'predictor_id', 'signal_id', 'event_id', 'job_id', 'attempt_no',
@@ -42,7 +53,7 @@ _MONEY = {
     'round_net_cents', 'day_net_cents', 'bankroll_cents', 'budget_cents',
 }
 _BOOLS = {
-    'condition_matched', 'continuing', 'accepted', 'late', 'ignored', 'duplicate',
+    'condition_matched', 'condition_evaluated', 'continuing', 'accepted', 'late', 'ignored', 'duplicate',
     'direction_hit', 'complete', 'stale', 'verified', 'waiting', 'enabled',
 }
 _CODES = {
@@ -57,12 +68,12 @@ _COMMON = {'metric', 'reason', 'input_hash', 'config_hash', 'source_hash'}
 _PHASE_FIELDS = {
     'candidate': _COMMON | _TIMES | _ISSUES | {
         'source_id', 'predictor_id', 'signal_id', 'bet_value', 'condition_matched',
-        'condition_value', 'continuing', 'accepted', 'planned_legs', 'stake_cents',
+        'condition_value', 'condition_evaluated', 'continuing', 'accepted', 'planned_legs', 'stake_cents',
         'admission_day', 'funds', 'risk_day', 'stale', 'verified',
     },
     'admission': _COMMON | _TIMES | _ISSUES | {
         'signal_id', 'event_id', 'job_id', 'bet_value', 'condition_matched',
-        'condition_value', 'continuing', 'accepted', 'planned_legs', 'stake_cents',
+        'condition_value', 'condition_evaluated', 'continuing', 'accepted', 'planned_legs', 'stake_cents',
         'admission_day', 'funds', 'risk_day', 'round_no', 'stop_reason', 'stop_scope',
     },
     'delivery': _COMMON | _TIMES | {
@@ -505,3 +516,330 @@ def prune(conn, *, now, limit=500):
     conn.execute("UPDATE execution_observation_sessions SET state='incomplete',incomplete_reason='preparation_expired',updated_at=? WHERE state='pending' AND prepared_until<=?",
                  (now, now))
     return dict(deleted_events=len(rows), deleted_sessions=deleted)
+
+
+def _remember_failure(session_id=None):
+    global _PROCESS_UNHEALTHY
+    if session_id and len(_UNPERSISTED_FAILURES) < MAX_SESSIONS:
+        _UNPERSISTED_FAILURES.add(session_id)
+    else:
+        _PROCESS_UNHEALTHY = True
+
+
+def _guard_observation(function):
+    @wraps(function)
+    def guarded(conn, *args, **kwargs):
+        try:
+            return function(conn, *args, **kwargs)
+        except (sqlite3.Error, ValueError, TypeError, KeyError, OverflowError):
+            # 捕获范围仅此观测函数，不包住任何原业务操作。
+            now = datetime.now(timezone.utc).isoformat()
+            try:
+                sessions = conn.execute("SELECT id FROM execution_observation_sessions WHERE state IN ('pending','active','draining') LIMIT ?",
+                                        (MAX_ACTIVE_SESSIONS,)).fetchall()
+                for row in sessions:
+                    _remember_failure(row[0])
+                    try:
+                        mark_incomplete(conn, row[0], 'capture_storage_error', now=now)
+                    except (sqlite3.Error, ValueError, TypeError):
+                        pass
+            except sqlite3.Error:
+                _remember_failure()
+            return None
+    return guarded
+
+
+def observe_repository(repository, function, **kwargs):
+    """独立观察连接的进入与提交失败也不能改变原业务分支。"""
+    if not hasattr(repository,'_connect'):return None
+    try:
+        with repository._connect() as conn:
+            return function(conn,**kwargs)
+    except (sqlite3.Error, ValueError, TypeError, KeyError, OverflowError):
+        _remember_failure()
+        return None
+
+
+def sessions_for(conn, *, side, rule_id=None, experiment_id=None, batch_id=None, source_id=None, metric=None):
+    clauses = ['side=?']; args = [side]
+    for field, value in (('rule_id',rule_id), ('experiment_id',experiment_id), ('batch_id',batch_id), ('metric',metric)):
+        if value is not None:
+            clauses.append(field+'=?'); args.append(value)
+    if source_id is not None:
+        clauses.append("json_extract(config_json,'$.source_id')=?"); args.append(source_id)
+    # 已停止会话仍接收已冻结候选的迟到结果；全表最多64个元数据行。
+    cursor = conn.execute('SELECT * FROM execution_observation_sessions WHERE '+' AND '.join(clauses)+' ORDER BY created_at,id LIMIT ?',
+                          args+[MAX_SESSIONS])
+    names = [column[0] for column in cursor.description]
+    return [dict(zip(names,row)) for row in cursor]
+
+
+@_guard_observation
+def has_observation(conn, *, side, batch_id=None):
+    if batch_id is None:
+        return bool(conn.execute('SELECT 1 FROM execution_observation_sessions WHERE side=? LIMIT 1',(side,)).fetchone())
+    return bool(conn.execute('SELECT 1 FROM execution_observation_sessions WHERE side=? AND batch_id=? LIMIT 1',(side,batch_id)).fetchone())
+
+
+@_guard_observation
+def record_fact(conn, *, side, issue_no, phase, observed_at, payload, occurred_at=None,
+                identity=None, actor=None, **selection):
+    """逻辑事实去重保留首次时刻；每次轮询的墙上时间不成为新事实。"""
+    sessions = sessions_for(conn, side=side, **selection)
+    for session in sessions:
+        sid = session['id']
+        if _PROCESS_UNHEALTHY or sid in _UNPERSISTED_FAILURES:
+            mark_incomplete(conn, sid, 'capture_storage_error', now=observed_at)
+        if phase == 'admission' and payload.get('accepted') and (
+                session['state']=='pending' or timestamp(occurred_at or payload.get('decision_at') or observed_at)<session['started_at']):
+            mark_incomplete(conn, sid, 'initial_baseline_incomplete', now=observed_at)
+            continue
+        if actor and session['state']=='active' and timestamp(observed_at)>=session['started_at']:
+            # 只用于单例lab_worker/trigger_worker；source/dispatch/callback正常多进程不互相比较PID。
+            observer_key = 'observer:'+actor+':'+_OBSERVER_LANE
+            previous = conn.execute('SELECT payload_json FROM execution_observation_events WHERE session_id=? AND event_key=?',
+                                    (sid,observer_key)).fetchone()
+            if previous and json.loads(previous[0]).get('input_hash') != _PROCESS_EPOCH:
+                mark_incomplete(conn, sid, 'observer_restarted', now=observed_at)
+            elif not previous:
+                status = append_event(conn,session_id=sid,event_key=observer_key,issue_no=str(issue_no),
+                    phase='integrity',observed_at=observed_at,occurred_at=observed_at,
+                    payload={'reason':'observer_started','input_hash':_PROCESS_EPOCH})
+                if status.get('persisted') is False:_remember_failure(sid)
+        semantic = {key:value for key,value in payload.items() if key not in
+                    {'decision_at','checked_at','source_observed_at','first_observed_at'}}
+        key = phase+':'+(str(identity) if identity is not None else str(issue_no)+':'+digest(semantic))
+        if conn.execute('SELECT 1 FROM execution_observation_events WHERE session_id=? AND event_key=?', (sid,key)).fetchone():
+            continue
+        status = append_event(conn,session_id=sid,event_key=key,issue_no=str(issue_no),phase=phase,
+            observed_at=observed_at,occurred_at=occurred_at or payload.get('decision_at') or observed_at,payload=payload)
+        if status.get('persisted') is False:_remember_failure(sid)
+
+
+def risk_snapshot(value):
+    value = dict(value or {})
+    result = {key:value[key] for key in _DAY_FIELDS if key in value and value[key] is not None}
+    if value.get('stopped_reason') is not None:result['stop_reason']=value['stopped_reason']
+    if 'bet_count' in value:result['settled_count']=value['bet_count']
+    elif all(key in value for key in ('financial_hit_count','financial_miss_count','financial_refund_count')):
+        result['settled_count']=sum(value[key] for key in ('financial_hit_count','financial_miss_count','financial_refund_count'))
+    elif 'settled_event_count' in value:result['settled_count']=value['settled_event_count']
+    return result
+
+
+def funds_snapshot(value):
+    value = dict(value or {})
+    result={key:value[key] for key in _FUNDS_FIELDS if key in value and value[key] is not None}
+    if 'balance_cents' in result and 'reserved_cents' in result:
+        result['available_cents']=result['balance_cents']-result['reserved_cents']
+    return result
+
+
+@_guard_observation
+def record_lab_candidates(conn, batch_id, candidates, *, now):
+    for candidate in candidates:
+        record_fact(conn,side='lab',batch_id=batch_id,experiment_id=candidate['experiment_id'],
+            issue_no=candidate['issue_no'],phase='candidate',observed_at=now,
+            payload=candidate['payload'],actor='lab_worker')
+
+
+@_guard_observation
+def record_lab_admission(conn, *, batch, decision, accepted, reason, now, day=None, funds=None):
+    metric=batch['metric']
+    if metric not in ('big_small','odd_even'):return
+    amount=decision['stake_cents']
+    payload=dict(metric=metric,accepted=accepted,reason=reason,bet_value=decision['bet_value'],
+        stake_cents=amount if accepted else 0,
+        planned_legs=[dict(metric=metric,bet_value=decision['bet_value'],stake_cents=amount)] if accepted else [],
+        decision_at=decision['decided_at'],feature_issue_no=decision.get('feature_issue_no'),
+        condition_matched=decision.get('condition_matched'),condition_evaluated=True,
+        condition_value=decision.get('condition_value'),admission_day=decision.get('risk_date'),
+        funds=funds_snapshot(funds),risk_day=risk_snapshot(day))
+    record_fact(conn,side='lab',batch_id=batch['id'],experiment_id=decision['experiment_id'],
+        issue_no=decision['issue_no'],phase='admission',observed_at=now,payload=payload,
+        identity='accepted:'+str(decision['issue_no']) if accepted else None)
+
+
+@_guard_observation
+def record_lab_settlement(conn, *, batch, pending, outcome, now, day=None, funds=None, closed=None):
+    if batch['metric'] not in ('big_small','odd_even'):return
+    risk=risk_snapshot(day)
+    reason=risk.get('stop_reason') or (closed or {}).get('stop_reason') or ''
+    payload=dict(metric=batch['metric'],status=outcome['status'],result_type=outcome.get('result_type'),
+        net_cents=outcome.get('net_cents'),stake_cents=pending['stake_cents'],
+        admission_day=pending['risk_date'],accounting_day=_moment(outcome['settled_at']).astimezone(timezone(timedelta(hours=8))).date().isoformat(),
+        settled_at=outcome['settled_at'],draw_open_at=outcome.get('draw_open_at'),
+        result_available_at=outcome.get('result_available_at') or outcome.get('available_at'),
+        processed_at=outcome.get('processed_at') or now,risk_day=risk,funds=funds_snapshot(funds),
+        stop_reason=reason,stop_scope='day' if risk.get('stop_reason') else 'round' if reason else '',
+        refund_reason=outcome.get('refund_reason') or '',skip_reason=outcome.get('skip_reason') or '')
+    record_fact(conn,side='lab',batch_id=batch['id'],experiment_id=outcome['experiment_id'],
+        issue_no=outcome['issue_no'],phase='settlement',observed_at=now,occurred_at=outcome.get('processed_at') or now,payload=payload,
+        identity=str(outcome['issue_no'])+':'+outcome['status'])
+
+
+@_guard_observation
+def record_source(conn, *, source_id, signal_id, issue_no, metric, bet_value, published_at, observed_at):
+    if metric not in ('big_small','odd_even'):return
+    payload=dict(metric=metric,source_id=source_id,signal_id=signal_id,bet_value=bet_value,
+        published_at=published_at,source_observed_at=observed_at,reason='source_observed')
+    payload['input_hash']=digest({key:payload[key] for key in ('metric','source_id','bet_value','published_at')})
+    record_fact(conn,side='rule',source_id=source_id,metric=metric,issue_no=issue_no,phase='candidate',
+                observed_at=observed_at,payload=payload,identity='source:'+str(signal_id))
+
+
+def _day_snapshot(conn, session, day):
+    row = _row(conn.execute('SELECT * FROM auto_trigger_risk_days WHERE rule_id=? AND route_id=0 AND stat_date=?',
+                           (session['rule_id'],day)))
+    return risk_snapshot(row)
+
+
+def _funding_snapshot(conn, session, repository):
+    if repository is None:return {}
+    route=_row(conn.execute('SELECT staking_mode,staking_policy_json FROM auto_trigger_rule_routes WHERE id=?',(session['route_id'],)))
+    sub=_row(conn.execute('SELECT strategy_json FROM user_subscriptions WHERE id=?',(session['subscription_id'],)))
+    if not route or not sub:return {}
+    policy=(json.loads(route['staking_policy_json'] or '{}') if route['staking_mode']=='override'
+            else json.loads(sub['strategy_json'] or '{}').get('staking_policy',{}))
+    limits=policy.get('execution_limits') or {}
+    if not limits:return {}
+    unit=copy.copy(repository);unit._transaction_connection=conn
+    ledger=unit.get_auto_trigger_execution_funding_ledger(user_id=session['user_id'],rule_id=session['rule_id'],
+        subscription_id=session['subscription_id'],route_id=session['route_id'],
+        initial_capital_cents=round(limits['initial_capital']*100))
+    return dict(balance_cents=ledger['initial_capital_cents']+ledger['settled_net_cents'],
+                reserved_cents=ledger['reserved_cents'],available_cents=ledger['available_cents'])
+
+
+@_guard_observation
+def record_rule_candidate(conn, *, rule, subscription, performance, reason, now, draw_clock=None, matched=None):
+    sessions = sessions_for(conn,side='rule',rule_id=rule['id'])
+    if not sessions:return
+    performance=performance or {};clock=draw_clock or {}
+    latest=str(performance.get('latest_settled_issue') or clock.get('latest_issue_no') or '')
+    source_id=subscription['source_id']
+    for session in sessions:
+        signal=_row(conn.execute('SELECT id,issue_no,bet_value,published_at FROM normalized_signals WHERE source_id=? AND bet_type=? ORDER BY id DESC LIMIT 1',
+                                 (source_id,session['metric'])))
+        issue=str(int(latest)+1) if latest.isdigit() else signal['issue_no'] if signal else ''
+        if not issue.isdigit():
+            mark_incomplete(conn,session['id'],'candidate_issue_unavailable',now=now);continue
+        condition=next((c for c in rule.get('conditions',[]) if c.get('metric')==session['metric']),{})
+        kind=condition.get('type');metric_stats=performance.get('metrics',{}).get(session['metric'],{})
+        from pc28touzhu.domain.prediction_streak import prediction_streak_count
+        value=(prediction_streak_count(metric_stats.get('streaks',{}).get('current_'+str(kind))) if kind in ('miss_streak','hit_streak')
+               else 1 if kind=='always' else None)
+        safe_reason=reason if isinstance(reason,str) and _CODE.fullmatch(reason) else 'evaluation_failed'
+        payload=dict(metric=session['metric'],source_id=source_id,reason=safe_reason,condition_value=value if matched is not None else None,
+                     condition_matched=matched,condition_evaluated=matched is not None,
+                     continuing=safe_reason in ('route_has_open_run','subscription_has_open_run'),
+                     decision_at=now,feature_issue_no=latest if latest.isdigit() else None)
+        day=_moment(now).astimezone(timezone(timedelta(hours=8))).date().isoformat()
+        payload['risk_day']=_day_snapshot(conn,session,day)
+        if signal and signal['issue_no']==issue:
+            payload.update(signal_id=signal['id'],bet_value=signal['bet_value'],published_at=signal['published_at'])
+        record_fact(conn,side='rule',rule_id=rule['id'],experiment_id=session['experiment_id'],issue_no=issue,
+                    phase='candidate',observed_at=now,payload=payload,actor='trigger_worker')
+
+
+@_guard_observation
+def record_dispatch(conn, *, signal_id, result, now, draw_clock=None, subscription_id=None, auto_trigger_context=None, funding_repository=None):
+    if not conn.execute("SELECT 1 FROM execution_observation_sessions WHERE side='rule' LIMIT 1").fetchone():return
+    signal=_row(conn.execute('SELECT * FROM normalized_signals WHERE id=?',(signal_id,)))
+    if not signal or signal['bet_type'] not in ('big_small','odd_even'):return
+    for session in sessions_for(conn,side='rule',source_id=signal['source_id'],metric=signal['bet_type']):
+        event=_row(conn.execute('SELECT * FROM subscription_progression_events WHERE signal_id=? AND auto_trigger_rule_id=? AND subscription_id=? AND auto_trigger_route_id=? ORDER BY id LIMIT 1',
+                               (signal_id,session['rule_id'],session['subscription_id'],session['route_id'])))
+        latest=str((draw_clock or {}).get('latest_issue_no') or '')
+        if event:
+            snapshot=json.loads(event['execution_snapshot_json'] or '{}')
+            at=snapshot.get('decision_at') or event['created_at']
+            amount=round(event['stake_amount']*100)
+            payload=dict(metric=signal['bet_type'],signal_id=signal_id,event_id=event['id'],accepted=True,
+                reason='execution_admitted',bet_value=signal['bet_value'],stake_cents=amount,
+                planned_legs=[dict(metric=signal['bet_type'],bet_value=signal['bet_value'],stake_cents=amount)],
+                decision_at=at,feature_issue_no=latest if latest.isdigit() else None,
+                admission_day=event['admission_stat_date'],risk_day=_day_snapshot(conn,session,event['admission_stat_date']))
+            payload['funds']=_funding_snapshot(conn,session,funding_repository)
+            record_fact(conn,side='rule',rule_id=session['rule_id'],issue_no=signal['issue_no'],phase='admission',
+                        observed_at=now,occurred_at=at,payload=payload,identity='event:'+str(event['id']))
+            if not latest.isdigit():mark_incomplete(conn,session['id'],'admission_cutoff_unavailable',now=now)
+        else:
+            skipped=[r for r in result.get('skipped_routes',[]) if r.get('route_id')==session['route_id']]
+            context=auto_trigger_context or {}
+            explicitly_selected=(context.get('rule_id')==session['rule_id'] and subscription_id==session['subscription_id'])
+            if not skipped and not explicitly_selected:continue
+            reason=next((r.get('reason') for r in skipped if r.get('reason')),result.get('skip_reason') or 'not_dispatched')
+            if not isinstance(reason,str) or not _CODE.fullmatch(reason):reason='not_dispatched'
+            payload=dict(metric=signal['bet_type'],signal_id=signal_id,accepted=False,reason=reason,
+                         bet_value=signal['bet_value'],decision_at=now,
+                         feature_issue_no=latest if latest.isdigit() else None)
+            day=_moment(now).astimezone(timezone(timedelta(hours=8))).date().isoformat()
+            payload['risk_day']=_day_snapshot(conn,session,day)
+            record_fact(conn,side='rule',rule_id=session['rule_id'],issue_no=signal['issue_no'],phase='admission',
+                        observed_at=now,payload=payload)
+
+
+@_guard_observation
+def record_delivery(conn, *, job_id, now, identity, reported_status=None, executed_at=None, ignored=False, attempt_no=None):
+    if not conn.execute("SELECT 1 FROM execution_observation_sessions WHERE side='rule' LIMIT 1").fetchone():return
+    row=_row(conn.execute('''SELECT j.id,j.signal_id,j.progression_event_id,j.status,j.acceptance_status,j.betting_protocol_json,j.expire_at,
+        e.auto_trigger_rule_id,e.issue_no FROM execution_jobs j JOIN subscription_progression_events e ON e.id=j.progression_event_id WHERE j.id=?''',(job_id,)))
+    if not row or not row['auto_trigger_rule_id']:return
+    protocol=json.loads(row['betting_protocol_json'] or '{}').get('mode','legacy')
+    acceptance='unknown' if protocol=='legacy' else row['acceptance_status'] or 'unknown'
+    payload=dict(job_id=job_id,event_id=row['progression_event_id'],signal_id=row['signal_id'],
+                 transport_status=row['status'],acceptance_status=acceptance,protocol_mode=protocol,
+                 reported_status=reported_status or row['status'],effective_status=row['status'],
+                 ignored=ignored,late=timestamp(now)>=timestamp(row['expire_at']),
+                 executed_at=executed_at or now,expires_at=row['expire_at'])
+    if attempt_no is not None:payload['attempt_no']=int(attempt_no)
+    record_fact(conn,side='rule',rule_id=row['auto_trigger_rule_id'],issue_no=row['issue_no'],phase='delivery',
+                observed_at=now,occurred_at=executed_at or now,payload=payload,identity=str(identity))
+
+
+@_guard_observation
+def record_settlement(conn, *, event_id, now, funding_repository=None):
+    if not conn.execute("SELECT 1 FROM execution_observation_sessions WHERE side='rule' LIMIT 1").fetchone():return
+    event=_row(conn.execute('SELECT * FROM subscription_progression_events WHERE id=?',(event_id,)))
+    if not event or not event['auto_trigger_rule_id'] or event['execution_contract_version']!=2:return
+    if event['status'] not in ('settled','void','reset'):return
+    for session in sessions_for(conn,side='rule',rule_id=event['auto_trigger_rule_id']):
+        day=event['accounting_stat_date']
+        risk=_day_snapshot(conn,session,day)
+        context=json.loads(event['result_context_json'] or '{}')
+        runtime=None
+        if event['auto_trigger_runtime_run_id']:
+            runtime=_row(conn.execute('SELECT * FROM auto_trigger_route_subscription_runtime_runs WHERE id=?',
+                                     (event['auto_trigger_runtime_run_id'],)))
+        reason=risk.get('stop_reason') or ((runtime or {}).get('end_reason') if (runtime or {}).get('status')=='closed' else '') or ''
+        if not _CODE.fullmatch(reason):reason=''
+        payload=dict(event_id=event_id,status=event['status'],result_type=event['resolved_result_type'],
+                     net_cents=round(event['net_delta']*100),stake_cents=round(event['stake_amount']*100),
+                     admission_day=event['admission_stat_date'],accounting_day=day or None,
+                     draw_open_at=event['draw_open_at'],result_available_at=event['result_available_at'],
+                     settled_at=event['settled_at'],risk_day=risk,stop_reason=reason,
+                     stop_scope='day' if risk.get('stop_reason') else 'round' if reason else '')
+        payload['funds']=_funding_snapshot(conn,session,funding_repository)
+        record_fact(conn,side='rule',rule_id=session['rule_id'],issue_no=event['issue_no'],phase='settlement',
+                    observed_at=now,occurred_at=event['settled_at'] or now,payload=payload,
+                    identity='event:'+str(event_id)+':'+event['status'])
+
+
+@_guard_observation
+def record_report(conn, *, members, now, reported_status, executed_at, attempt_no, funding_repository=None):
+    if not has_observation(conn,side='rule'):return
+    for member in members:
+        attempt=conn.execute('SELECT id FROM execution_attempts WHERE job_id=? ORDER BY id DESC LIMIT 1',(member,)).fetchone()
+        if not attempt:continue
+        record_delivery(conn,job_id=member,now=now,identity='attempt:'+str(attempt[0]),
+                        reported_status=reported_status,executed_at=executed_at,attempt_no=attempt_no)
+        event=conn.execute('SELECT progression_event_id FROM execution_jobs WHERE id=?',(member,)).fetchone()
+        if event and event[0]:record_settlement(conn,event_id=event[0],now=now,funding_repository=funding_repository)
+
+
+@_guard_observation
+def maintenance(conn, *, now):
+    if conn.execute('SELECT 1 FROM execution_observation_sessions LIMIT 1').fetchone():
+        return prune(conn,now=now,limit=500)
+    return dict(deleted_events=0,deleted_sessions=0)

@@ -354,7 +354,7 @@ class RuleLabWorker:
             self._commit(work,progress={'status':'completed','phase':'idle','total_issues':work['batch']['processed_issues']})
 
     @staticmethod
-    def _decisions(work, features, prediction, *, decided_at, issue, target_open_at=None):
+    def _decisions(work, features, prediction, *, decided_at, issue, target_open_at=None, observations=None, observe_ids=()):
         value = prediction.get(work['batch']['metric'])
         decisions = []
         match_cache = {}
@@ -367,6 +367,12 @@ class RuleLabWorker:
             round_mode=work['batch'].get('risk_policy',{}).get('mode')=='round'
             continuing=round_mode and bool(experiment.get('risk_runtime',{}).get('active_round'))
             restarting=experiment.get('staking_runtime',{}).get('state')=='continuation'
+            if observations is not None and experiment['id'] in observe_ids:
+                observations.append(dict(experiment_id=experiment['id'],issue_no=issue,payload=dict(
+                    metric=work['batch']['metric'],bet_value=value,condition_evaluated=True,
+                    condition_matched=matched['matched'],condition_value=matched['value'],continuing=continuing or restarting,
+                    feature_issue_no=features['latest_issue_no'],decision_at=decided_at,
+                    reason='conditions_matched' if matched['matched'] else 'continuing_round' if continuing or restarting else 'condition_unmatched')))
             if matched['matched'] or continuing or restarting:
                 risk_date=(resolve_execution_dates(work['batch']['risk_policy'],decision_at=decided_at)['admission_day']
                     if _v2(work['batch']) else _time(target_open_at or decided_at).astimezone(SHANGHAI).date().isoformat())
@@ -388,7 +394,7 @@ class RuleLabWorker:
     def _group_decisions(self, work, prediction, **kwargs):
         return self._timed_decisions(work, prediction, **kwargs)
 
-    def _timed_decisions(self,work,prediction,*,issue,target_open_at,live_at=None):
+    def _timed_decisions(self,work,prediction,*,issue,target_open_at,live_at=None,observations=None,observe_ids=()):
         """Each experiment can enter a window at a different observable time."""
         from pc28touzhu.domain.rule_lab_group import selected_value,source_value
         from pc28touzhu.domain.rule_lab_entry import entry_candidate
@@ -440,6 +446,12 @@ class RuleLabWorker:
             prepared=prepare_staking_day(policy,funds,risk,stat_date=risk_date,issue_no=issue,at=at)
             continuing=bool(prepared['risk_runtime'].get('active_round'))
             restarting=prepared['runtime'].get('state')=='continuation'
+            if observations is not None and experiment['id'] in observe_ids:
+                observations.append(dict(experiment_id=experiment['id'],issue_no=issue,payload=dict(
+                    metric=batch['metric'],bet_value=value,condition_evaluated=True,
+                    condition_matched=matched['matched'],condition_value=matched['value'],continuing=continuing or restarting,
+                    feature_issue_no=features['latest_issue_no'],decision_at=at,
+                    reason='conditions_matched' if matched['matched'] else 'continuing_round' if continuing or restarting else 'condition_unmatched')))
             if not (matched['matched'] or continuing or restarting):continue
             planned=plan_stake(policy,prepared['runtime'],base_stake_cents=batch['stake_cents'],issue_no=issue,
                 feature_issue_no=features['latest_issue_no'],stat_date=risk_date,starting=not continuing)
@@ -451,7 +463,20 @@ class RuleLabWorker:
     def _observe_live(self, batch_id):
         work = self._work_item(batch_id)
         batch, cursor = work['batch'], dict(work['batch']['cursor'])
+        observe_ids=self.store.observation_experiment_ids(batch_id)
+        def observed_skip(issue,reason,latest=None):
+            if observe_ids:
+                self.store.record_observation_candidates(batch_id,[dict(experiment_id=eid,issue_no=issue,payload=dict(
+                    metric=batch['metric'],reason=reason,condition_evaluated=False,condition_matched=None,
+                    feature_issue_no=latest,decision_at=self._now)) for eid in observe_ids],now=self._now)
         if batch['status'] != 'running' or self.store.get_pending_decisions(batch_id, limit=1):
+            if observe_ids and batch['status']=='running':
+                try:
+                    pending_latest=self._source('latest_draw',observed_at=self._now)
+                    if pending_latest:observed_skip(str(int(pending_latest['issue_no'])+1),'risk_scope_pending_settlement',pending_latest['issue_no'])
+                except RuleLabError:
+                    from pc28touzhu.services.execution_observation import _remember_failure
+                    _remember_failure()
             return
         if self._source('get_predictor', batch['predictor_id']) is None:
             self._mark_error(batch_id, '来源已停用或不再共享逐期预测，请核对后恢复')
@@ -463,6 +488,7 @@ class RuleLabWorker:
         if cursor.get('last_decided_issue') and int(cursor['last_decided_issue']) >= int(target):
             return
         if self._reference > _time(latest['open_at']) + timedelta(seconds=170):
+            observed_skip(target,'closed_window',latest['issue_no'])
             if cursor.get('last_skip_target') != target:
                 cursor['last_skip_target'] = target
                 self._commit(work, cursor=cursor, progress={'phase': 'observing', 'skip_counts_delta': {'closed_window': 1}})
@@ -471,6 +497,7 @@ class RuleLabWorker:
         prediction = next(iter(predictions['items']), None)
         source_metric='combo' if batch['metric']=='kill_group' else batch['metric']
         if not prediction or prediction['status'] != 'pending' or _time(prediction['created_at']) > self._reference or not prediction.get(source_metric):
+            observed_skip(target,'prediction_missing' if not prediction else 'prediction_unavailable',latest['issue_no'])
             return
         history_page = self._source('history_draws', before_issue=target, limit=100, observed_at=self._now)
         history_draws = history_page['items']
@@ -493,6 +520,7 @@ class RuleLabWorker:
         if freeze_time > _time(latest['open_at']) + timedelta(seconds=170):
             return
         decided_at = _stamp(freeze_time)
+        observations=[] if observe_ids else None
         if _v2(batch):
             from pc28touzhu.domain.rule_lab_entry import execution_opportunities
             opportunity=execution_opportunities(prediction,history,issue_no=target,
@@ -500,12 +528,16 @@ class RuleLabWorker:
             if not opportunity['opportunities'] or opportunity['opportunities'][0]!=decided_at:return
         if uses_entry_timing(batch.get('staking_policy')):
             decisions,_,entry_skips=self._timed_decisions(work,prediction,issue=target,live_at=decided_at,
-                target_open_at=_stamp(_time(latest['open_at'])+timedelta(seconds=210)))
+                target_open_at=_stamp(_time(latest['open_at'])+timedelta(seconds=210)),observations=observations,observe_ids=observe_ids)
             if entry_skips.get('waiting_schedule_window'):return
         else:
             entry_skips={}
             decisions = self._decisions(work, features, prediction, decided_at=decided_at, issue=target,
-                target_open_at=_stamp(_time(latest['open_at'])+timedelta(seconds=210)))
+                target_open_at=_stamp(_time(latest['open_at'])+timedelta(seconds=210)),observations=observations,observe_ids=observe_ids)
+        for observed in observations or []:
+            observed['payload'].update(predictor_id=batch['predictor_id'],published_at=prediction['created_at'],
+                source_created_at=prediction['created_at'],source_observed_at=self._now,
+                source_available_at=prediction.get('external_fetched_at') or prediction['created_at'])
         cursor = dict(work['batch']['cursor'])
         if not _v2(batch):cursor.update(last_decided_issue=target, last_issue_no=target)
         already_observed=cursor.get('execution_observed_issue')==target
@@ -520,7 +552,7 @@ class RuleLabWorker:
             skipped={}  # Retrying an unchanged target is not another observed period.
         self._commit(work, cursor=cursor, decisions=decisions,
                      progress={'processed_issues_delta': 0 if _v2(batch) and already_observed else 1,
-                               'skip_counts_delta': skipped, 'phase': 'observing'})
+                               'skip_counts_delta': skipped, 'phase': 'observing'},observations=observations or ())
 
     def _start_backtest(self, work):
         batch = work['batch']
@@ -813,6 +845,7 @@ class RuleLabWorker:
         self._result = dict(processed_issues=0, inserted_decisions=0, settled=0, skipped=0,
                             captured_periods=0, capture_pending=False, maintenance_pending=False,
                             maintenance_rows=0, freed_bytes=0, state='idle', message='', elapsed_ms=0.0)
+        self.store.observation_maintenance(now=self._now)
         try:
             maintenance=self.store.management_maintenance(now=self._now,limit=500,max_pages=256)
             self._result.update(maintenance_pending=maintenance['maintenance_pending'],

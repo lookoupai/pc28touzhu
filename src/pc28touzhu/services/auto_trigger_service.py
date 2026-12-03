@@ -1538,6 +1538,10 @@ def _record_event(
     latest_issue_no: Optional[str] = None,
     schedule_snapshot: Optional[dict] = None,
 ) -> Dict[str, Any]:
+    if status in {'skipped','failed'} and hasattr(repository,'_connect') and rule.get('_observation_now'):
+        from pc28touzhu.services.execution_observation import record_rule_candidate,observe_repository
+        observe_repository(repository,record_rule_candidate,rule=rule,subscription=subscription,performance=performance,
+            reason=reason,now=rule['_observation_now'],draw_clock=rule.get('_observation_clock'))
     source = subscription.get("source") if isinstance(subscription.get("source"), dict) else {}
     latest_issue_no = str(
         latest_issue_no if latest_issue_no is not None else (performance or {}).get("latest_settled_issue") or ""
@@ -2545,6 +2549,7 @@ def evaluate_auto_trigger_rule(
     draw_clock: Optional[Dict[str, Any]] = None,
     draw_fetcher=None, _draw_data_cache: Optional[dict] = None, _skip_roll: bool = False,
 ) -> Dict[str, Any]:
+    rule={**rule,'_observation_now':(now or datetime.now(timezone.utc)).isoformat(),'_observation_clock':draw_clock}
     # One evaluation may create several independent subscription runtimes.
     # Its private repository copy carries a fresh batch proof through nested
     # transactions; persisted events retain it for executor revalidation.
@@ -2785,6 +2790,11 @@ def evaluate_auto_trigger_rule(
                 continue
 
             trigger_match = _resolve_trigger_match(rule, performance)
+            if hasattr(repository,'_connect'):
+                from pc28touzhu.services.execution_observation import record_rule_candidate,observe_repository
+                observe_repository(repository,record_rule_candidate,rule=rule,subscription=subscription,performance=performance,
+                    reason='conditions_matched' if trigger_match else 'condition_unmatched',matched=bool(trigger_match),
+                    now=rule['_observation_now'],draw_clock=condition_draw_clock)
             if not trigger_match:
                 continue
             matched = trigger_match.get("matched_conditions") or []
@@ -3058,4 +3068,7 @@ def run_auto_trigger_cycle(
         runs_cutoff=runtime_cutoffs["runs"],
         stats_cutoff=runtime_cutoffs["stats"],
     )
+    if hasattr(repository,'_connect'):
+        from pc28touzhu.services.execution_observation import maintenance,observe_repository
+        observe_repository(repository,maintenance,now=(now or datetime.now(timezone.utc)).isoformat())
     return result

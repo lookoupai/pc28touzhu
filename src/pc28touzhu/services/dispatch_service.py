@@ -1260,11 +1260,16 @@ def dispatch_signal(
 ) -> Dict[str, Any]:
     transaction = repository.transaction() if hasattr(repository, "transaction") else nullcontext(repository)
     with transaction as unit:
-        return _dispatch_signal(
+        result = _dispatch_signal(
             unit, signal_id, subscription_id=subscription_id,
             auto_trigger_context=auto_trigger_context, draw_clock=draw_clock,
             retry_active_routes_only=retry_active_routes_only,
         )
+        if hasattr(unit,'_connect'):
+            from pc28touzhu.services.execution_observation import record_dispatch,observe_repository
+            observe_repository(unit,record_dispatch,signal_id=signal_id,result=result,now=_utc_now().isoformat(),
+                draw_clock=draw_clock,subscription_id=subscription_id,auto_trigger_context=auto_trigger_context,funding_repository=unit)
+        return result
 
 
 def _dispatch_signal(

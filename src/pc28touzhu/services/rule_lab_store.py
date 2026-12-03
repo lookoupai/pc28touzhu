@@ -1050,7 +1050,34 @@ class RuleLabStore:
                   'ON CONFLICT(experiment_id,stat_date) DO UPDATE SET '+','.join(updates),
                   [experiment_id,day]+values)
 
-    def commit_step(self,batch_id,expected_revision,*,cursor,now,draws=(),predictions=(),decisions=(),outcomes=(),progress=None,tail_settlement=None):
+    def observation_experiment_ids(self,batch_id):
+        from pc28touzhu.services.execution_observation import _remember_failure
+        try:
+            with self._connect() as c:
+                return {r[0] for r in c.execute("SELECT experiment_id FROM execution_observation_sessions WHERE side='lab' AND batch_id=? AND state IN ('pending','active')",(batch_id,))}
+        except RuleLabError:
+            _remember_failure()
+            return set()
+
+    def record_observation_candidates(self,batch_id,candidates,*,now):
+        if not candidates:return
+        from pc28touzhu.services.execution_observation import record_lab_candidates,_remember_failure
+        try:
+            with self._connect(write=True) as c:record_lab_candidates(c,batch_id,candidates,now=now)
+        except RuleLabError:
+            _remember_failure()
+
+    def observation_maintenance(self,*,now):
+        from pc28touzhu.services.execution_observation import maintenance,_remember_failure
+        try:
+            with self._connect() as c:
+                if not c.execute('SELECT 1 FROM execution_observation_sessions LIMIT 1').fetchone():return None
+            with self._connect(write=True) as c:return maintenance(c,now=now)
+        except RuleLabError:
+            _remember_failure()
+            return None
+
+    def commit_step(self,batch_id,expected_revision,*,cursor,now,draws=(),predictions=(),decisions=(),outcomes=(),progress=None,tail_settlement=None,observations=()):
         if len(draws)>200 or len(predictions)>200 or len(decisions)>20000 or len(outcomes)>20000:
             raise ValueError('单次处理超过批量限制')
         progress=dict(progress or {})
@@ -1066,6 +1093,8 @@ class RuleLabStore:
                 return {**result,'reason':'stale_revision'}
             if batch['status']=='deleting':
                 return {**result,'reason':'batch_deleting'}
+            from pc28touzhu.services.execution_observation import record_lab_candidates,record_lab_admission,record_lab_settlement,has_observation as observation_probe
+            has_observation=observation_probe(c,side='lab',batch_id=batch_id)
             if tail_settlement is not None:
                 from pc28touzhu.services.rule_lab_tail import settlement_plan
                 if batch['status']!='running' or settlement_plan(c,batch)!=tail_settlement:
@@ -1107,6 +1136,7 @@ class RuleLabStore:
             from pc28touzhu.services.rule_lab_history import validate_step_inputs as validate_history_inputs
             frozen_inputs=continuous or validate_history_inputs(c,batch,draws,predictions,decisions,outcomes)
             if not frozen_inputs:self._cache(c,draws,predictions)
+            if observations:record_lab_candidates(c,batch_id,observations,now=now)
             experiment_ids={item['experiment_id'] for item in decisions}
             experiment_ids.update(item['experiment_id'] for item in outcomes)
             experiments={}
@@ -1174,6 +1204,8 @@ class RuleLabStore:
                         raise ValueError('新版风险准入日期必须等于决策日期')
                     if pending_counts.get(eid,0):
                         result['risk_blocked']=result.get('risk_blocked',0)+1
+                        if has_observation:record_lab_admission(c,batch=batch,decision=decision,accepted=False,
+                            reason='risk_scope_pending_settlement',now=now)
                         continue
                 conflict=False if frozen_inputs else c.execute('''SELECT COALESCE((SELECT conflict FROM lab_predictions WHERE predictor_id=? AND issue_no=?),0)
                     OR COALESCE((SELECT conflict FROM lab_draws WHERE issue_no=?),0)''',
@@ -1193,6 +1225,7 @@ class RuleLabStore:
                                 raise ValueError('下注方向与冻结预测不一致')
                 round_no=None;risk_date=decision.get('risk_date') if execution_v2 else None;staking_context={}
                 if funding and conflict:
+                    if has_observation:record_lab_admission(c,batch=batch,decision=decision,accepted=False,reason='input_conflict',now=now)
                     continue  # 冲突输入未成为有效下注，不冻结任何资金。
                 if round_mode and not conflict:
                     risk_date=decision.get('risk_date') or _day(decision.get('target_open_at') or decision['decided_at'])
@@ -1213,6 +1246,8 @@ class RuleLabStore:
                         if admitted['allowed']:runtimes[eid]=admitted['runtime']
                     if not admitted['allowed']:
                         result['risk_blocked']=result.get('risk_blocked',0)+1
+                        if has_observation:record_lab_admission(c,batch=batch,decision=decision,accepted=False,
+                            reason=admitted.get('reason') or 'risk_blocked',now=now,day=admitted.get('day'),funds=funds.get(eid))
                         continue
                     round_no=runtimes[eid]['active_round']['round_no']
                     self._save_risk_day(c,eid,admitted['day'])
@@ -1223,6 +1258,8 @@ class RuleLabStore:
                     (eid,str(decision['issue_no']),issue,decision['bet_value'],decision['stake_cents'],decision['decided_at'],decision['decision_mode'],
                      decision.get('feature_issue_no'),_dump(decision.get('condition_value')),round_no,risk_date,_dump(staking_context)))
                 if cur.rowcount:
+                    if has_observation:record_lab_admission(c,batch=batch,decision=decision,accepted=True,reason='execution_admitted',now=now,
+                        day=risk_day_cache.get((eid,risk_date)),funds=funds.get(eid))
                     stats[eid]['trigger_count']+=1; dirty.add(eid);result['inserted_decisions']+=1
                     experiments[eid]['last_decided_issue']=issue
                     c.execute('UPDATE lab_experiments SET last_decided_issue=? WHERE id=?',(issue,eid))
@@ -1232,6 +1269,7 @@ class RuleLabStore:
                         input_conflict_outcomes.append(dict(experiment_id=eid,issue_no=decision['issue_no'],status='skipped',
                             settled_at=now,result_type=None,net_cents=None,direction_hit=False,refund_reason='',skip_reason='input_conflict'))
             for outcome in sorted(input_conflict_outcomes+list(outcomes),key=lambda o:(_issue(o['issue_no']),o['experiment_id'])):
+                closed=None
                 eid=outcome['experiment_id'];issue=_issue(outcome['issue_no'])
                 if eid not in experiments or outcome.get('status') not in {'settled','skipped'}:
                     raise ValueError('结算与实验不一致')
@@ -1293,6 +1331,8 @@ class RuleLabStore:
                     risk_day_cache[(eid,stat_date)]=settled_risk['day']
                     self._save_round(c,eid,closed or runtimes[eid]['active_round'],now)
                 dirty.add(eid)
+                if has_observation:record_lab_settlement(c,batch=batch,pending=pending,outcome=outcome,now=now,
+                    day=risk_day_cache.get((eid,_day(outcome['settled_at']))),funds=funds.get(eid),closed=closed)
                 # Persist results and remove their pending input in the same
                 # transaction. Last-decided/settled watermarks survive deletion.
                 c.execute('DELETE FROM lab_decisions WHERE id=?',(pending['id'],))

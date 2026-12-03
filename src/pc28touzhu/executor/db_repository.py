@@ -2596,15 +2596,19 @@ class DatabaseRepository:
                         if event['progression_event_id']:
                             unit._sync_progression_event_delivery_status(conn,progression_event_id=event['progression_event_id'],now=stamp)
                     unit._refresh_archive_delivery_status(conn,members,stamp)
-            conn.execute('''INSERT INTO execution_reconciliation_audits
+            reconciliation_id=conn.execute('''INSERT INTO execution_reconciliation_audits
                 (leader_job_id,user_id,executor_id,reconciliation_token,original_attempt_token,outcome,
                  delivery_status,evidence_json,reason,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)''',
                 (leader['id'],leader['user_id'],executor_id,token,payload.get('original_attempt_token'),outcome,status,
-                 _safe_json_dumps(evidence),reason,stamp))
+                 _safe_json_dumps(evidence),reason,stamp)).lastrowid
             delay=min(3600,30*2**min(int(lease['check_count']),7))
             conn.execute('''UPDATE execution_reconciliation_state SET lease_until=NULL,check_count=check_count+1,
                 next_check_at=?,last_outcome=?,last_reason=?,updated_at=? WHERE leader_job_id=?''',
                 (_format_iso8601(now+timedelta(seconds=delay)),outcome,reason,stamp,leader['id']))
+            from pc28touzhu.services.execution_observation import record_delivery
+            for member in members:
+                record_delivery(conn,job_id=member,now=stamp,identity='reconciliation:%s:%s'%(reconciliation_id,member),
+                    reported_status=status,executed_at=evidence.get('telegram_message_date') or stamp)
         return {'job_id':str(leader['id']),'delivery_status':status,'outcome':outcome}
 
     def upsert_auto_trigger_cycle_session(self, *, rule_id: int, subscription_id: int, user_id: int, values: dict) -> dict:
@@ -5003,6 +5007,7 @@ class DatabaseRepository:
                     if previous["bet_value"] != bet_value:
                         raise ValueError("同源同一期的组玩法方向已冻结，不能用冲突信号覆盖或追加下注")
                     return int(previous["id"])
+            signal_published_at=published_at or _utc_now_iso()
             cur = conn.execute(
                 """
                 INSERT INTO normalized_signals(
@@ -5020,9 +5025,12 @@ class DatabaseRepository:
                     confidence,
                     _safe_json_dumps(normalized_payload or {}),
                     status,
-                    published_at or _utc_now_iso(),
+                    signal_published_at,
                 ),
             )
+            from pc28touzhu.services.execution_observation import record_source
+            record_source(conn,source_id=int(source_id),signal_id=int(cur.lastrowid),issue_no=issue_no,
+                metric=bet_type,bet_value=bet_value,published_at=signal_published_at,observed_at=_utc_now_iso())
             return int(cur.lastrowid)
 
     def create_signal_record(
@@ -10760,10 +10768,15 @@ class DatabaseRepository:
         result_context: Optional[dict] = None,
     ) -> Dict[str, Any]:
         with self.transaction() as unit:
-            return unit._settle_progression_event(
+            result = unit._settle_progression_event(
                 subscription_id=subscription_id, user_id=user_id, result_type=result_type,
                 progression_event_id=progression_event_id, result_context=result_context,
             )
+            event=(result or {}).get('event') or {}
+            if event.get('id') or progression_event_id:
+                from pc28touzhu.services.execution_observation import record_settlement
+                record_settlement(unit._transaction_connection,event_id=event.get('id') or progression_event_id,now=_utc_now_iso(),funding_repository=unit)
+            return result
 
     def _execution_wait(self, event, reason):
         return dict(event=event,state={},financial={},subscription=self.get_subscription(event['subscription_id']) or {},
@@ -11744,6 +11757,8 @@ class DatabaseRepository:
             completed=unit.finalize_auto_trigger_risk_group(user_id=event['user_id'],group_id=event['risk_group_id'])
             if completed['group_complete']:
                 unit.apply_auto_trigger_execution_risk(user_id=event['user_id'],group_id=event['risk_group_id'])
+        from pc28touzhu.services.execution_observation import record_settlement
+        record_settlement(conn,event_id=progression_event_id,now=now,funding_repository=self)
 
     def list_execution_jobs(
         self,
@@ -12787,6 +12802,9 @@ class DatabaseRepository:
                 conn.executemany("UPDATE execution_jobs SET status='sending',claim_token=?,claim_until=?,claim_executor=?,telegram_random_id=?,send_fingerprint=? WHERE id=? AND status='pending'",
                     [(token,_format_iso8601(now+timedelta(seconds=60)),executor_id,random_id,fingerprint,m) for m in members])
                 item.update(attempt_token=token,attempt_no=attempt_no,telegram_random_id=random_id)
+                from pc28touzhu.services.execution_observation import record_delivery
+                for member in members:
+                    record_delivery(conn,job_id=member,now=_format_iso8601(now),identity='claim:%s:%s'%(member,attempt_no),attempt_no=attempt_no)
                 claimed.append(item)
                 if len(claimed) >= max(1,min(int(limit),100)):
                     break
@@ -12954,6 +12972,7 @@ class DatabaseRepository:
             raise ValueError('job_id 不合法')
         now = _utc_now_iso()
         raw = dict(raw_result or {})
+        observation_reported_status=delivery_status
         token = raw.get('attempt_token')
         with self.transaction() as unit:
             conn=unit._transaction_connection
@@ -12985,8 +13004,14 @@ class DatabaseRepository:
                     VALUES(?,?,?,?,?,?,?,?,?,?,?)''',
                     (leader['id'],executor_id,str(token or ''),int(attempt_no),delivery_status,leader['status'],
                      remote_message_id,_safe_json_dumps(raw),error_message,executed_at,now))
+                from pc28touzhu.services.execution_observation import record_delivery
+                record_delivery(conn,job_id=leader['id'],now=now,identity='ignored:%s:%s'%(leader['id'],attempt_no),
+                    reported_status=delivery_status,executed_at=executed_at,ignored=True,attempt_no=attempt_no)
                 return {'job_id':normalized_job_id,'executor_id':executor_id,'delivery_status':leader['status'],'ignored':True}
             if conn.execute("SELECT 1 FROM execution_attempts WHERE job_id IN (%s) AND delivery_status='delivered' LIMIT 1" % ','.join('?' for _ in members),members).fetchone() and delivery_status!='delivered':
+                from pc28touzhu.services.execution_observation import record_delivery
+                record_delivery(conn,job_id=leader['id'],now=now,identity='ignored:%s:%s:%s'%(leader['id'],attempt_no,delivery_status),
+                    reported_status=delivery_status,executed_at=executed_at,ignored=True,attempt_no=attempt_no)
                 return {'job_id':normalized_job_id,'executor_id':executor_id,'delivery_status':'delivered','ignored':True}
             if delivery_status=='pending':
                 if token and raw.get('deferred') and leader['status'] in ('pending','expired'):
@@ -13034,6 +13059,9 @@ class DatabaseRepository:
             for event in conn.execute('SELECT DISTINCT progression_event_id FROM execution_jobs WHERE id IN (%s)' % ','.join('?' for _ in members),members):
                 if event['progression_event_id']:
                     unit._sync_progression_event_delivery_status(conn,progression_event_id=event['progression_event_id'],now=now)
+            from pc28touzhu.services.execution_observation import record_report
+            record_report(conn,members=members,now=now,reported_status=observation_reported_status,
+                executed_at=executed_at,attempt_no=attempt_no,funding_repository=unit)
         return {'job_id':normalized_job_id,'executor_id':executor_id,'delivery_status':delivery_status}
 
     def upsert_executor_heartbeat(
