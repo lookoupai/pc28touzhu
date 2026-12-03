@@ -337,7 +337,9 @@
         "tests/rule_lab_auto_trigger_ui_server.py",
         "tests/test_rule_lab_auto_trigger_browser.cjs",
         "tests/test_execution_contract_browser.cjs",
-        "tests/test_cycle_ui.cjs"
+        "tests/test_cycle_ui.cjs",
+        "src/pc28touzhu/ui/rule_lab_self_service.js",
+        "src/pc28touzhu/services/rule_lab_bulk.py"
       ],
       "redTests": [
         [
@@ -389,7 +391,7 @@
         "CM6"
       ],
       "stopCondition": "任何红测仅导入失败、绿门禁失败、日期/金额/状态差分、未声明写集或生产写入/真实发送时停止本波并修复；不得宣布上线。",
-      "status": "backend_passed_frontend_pending",
+      "status": "passed",
       "rootBackendVerification": {
         "tests": 97,
         "exitCode": 0,
@@ -403,8 +405,24 @@
         "evidence/w5-preset-red.log",
         "evidence/w5-backend-green.log",
         "evidence/w5-backend-regression.log",
-        "evidence/w5-switch-final.log"
-      ]
+        "evidence/w5-switch-final.log",
+        "evidence/w5-ui-red.log",
+        "evidence/w5-bulk-red.log",
+        "evidence/w5-bulk-green.log",
+        "evidence/w5-browser.log",
+        "evidence/w5-adoption-browser.log",
+        "evidence/w5-cycle-ui.log",
+        "evidence/w5-preview-roundtrip-red.log",
+        "evidence/w5-preview-roundtrip-green.log"
+      ],
+      "rootFrontendVerification": {
+        "dom": "node tests/test_execution_contract_ui.cjs",
+        "browser": "node tests/test_execution_contract_browser.cjs",
+        "exitCode": 0,
+        "pythonTests": 32,
+        "pythonSeconds": 8.105,
+        "pythonCommand": "PYTHONPATH=src python3 -m unittest tests.test_execution_conversion tests.test_rule_lab_self_service_api tests.test_rule_lab_self_service_qa -q"
+      }
     },
     {
       "id": "W6",
@@ -424,7 +442,12 @@
         "tests/test_cross_day_execution_parity.py",
         "tests/cross_day_execution_fixture.py",
         ".boss/cross-day-execution-parity/qa-report.md",
-        ".boss/cross-day-execution-parity/release-preparation.md"
+        ".boss/cross-day-execution-parity/release-preparation.md",
+        "src/pc28touzhu/services/auto_trigger_service.py",
+        "src/pc28touzhu/services/pc28_auto_settlement_service.py",
+        "src/pc28touzhu/executor/db_repository.py",
+        "tests/test_execution_admission.py",
+        "tests/test_execution_cycle_dates.py"
       ],
       "redTests": [
         [
@@ -469,7 +492,11 @@
         "CM7"
       ],
       "stopCondition": "任何红测仅导入失败、绿门禁失败、日期/金额/状态差分、未声明写集或生产写入/真实发送时停止本波并修复；不得宣布上线。",
-      "status": "pending"
+      "status": "pending",
+      "confirmedIntegrationFindings": [
+        "持续运行的普通轮次被重新记触发，刷新冷却导致闭轮后入场差异",
+        "单轮金额风控关闭 v2 route runtime 后未同步过关 cycle 状态"
+      ]
     }
   ]
 }

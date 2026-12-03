@@ -118,3 +118,29 @@ class ExecutionConversionTests(PromotionFixture):
         with self.assertRaises(RuleLabError) as caught:self.service.edit_batch(self.uid,self.batch['id'],payload,now=NOW)
         self.assertEqual(caught.exception.code,'execution_contract_locked')
 
+    def test_visible_bulk_creation_preserves_template_provenance_and_opts_into_current_contract(self):
+        template=self.service.save_template(self.uid,dict(request_id='bulk-v1-template',kind='risk',name='original risk',
+            description='',definition=dict(metrics=['combo'],policy=self.batch['risk_policy'])),now=NOW)['template']
+        payload=dict(mode='backtest',sources=[15],start_date='2026-11-01',end_date='2026-11-30',stake_amount=1,
+            current_execution_contract=True,metric_configs=[dict(metric='combo',condition_selection=dict(
+                template_ref=dict(kind='builtin',key='basic_v2',metric='combo'),expected_revision=2),
+                risk_selection=dict(template_ref=template['ref'],expected_revision=template['revision']))])
+        try:preview=self.service.preview_bulk(self.uid,payload,now=NOW)
+        except RuleLabError as exc:self.fail('Visible bulk current-contract request rejected: '+str(exc))
+        self.assertEqual(preview['batches'][0]['risk_policy']['execution_contract_version'],2)
+        self.assertEqual(preview['batches'][0]['risk_template_snapshot']['ref'],template['ref'])
+        created=self.service.create_bulk(self.uid,dict(payload,request_id='bulk-current-create',
+            preview_revision=preview['preview_revision'],enqueue=False),now=NOW)
+        self.assertEqual(created['batches'][0]['risk_policy']['execution_contract_version'],2)
+        self.assertNotIn('execution_contract_version',self.service.get_template(self.uid,template['id'])['template']['definition']['policy'])
+        for bad in (1,'true',None):
+            with self.assertRaises(RuleLabError):self.service.preview_bulk(self.uid,dict(payload,current_execution_contract=bad),now=NOW)
+
+    def test_current_preview_roundtrip_does_not_claim_required_financial_basis_was_edited(self):
+        self.source_v2()
+        preview=self.current_preview()
+        self.assertFalse(any(row['code']=='edited_risk' and row['field']=='day_risk' for row in preview['differences']))
+        draft=copy.deepcopy(preview['draft']);draft['day_risk']['loss_limit']=30
+        changed=self.service.preview_auto_trigger(self.uid,dict(origin=self.origin,draft=draft,current_execution_contract=True))
+        self.assertTrue(any(row['code']=='edited_risk' and row['field']=='day_risk' for row in changed['differences']))
+

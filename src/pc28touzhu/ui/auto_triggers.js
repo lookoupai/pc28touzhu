@@ -16,6 +16,7 @@
         eventStatusFilter: "all",
         linkedSubscriptionId: new URLSearchParams(location.search).get("subscription_id") || "",
         editingCyclePolicy: null,
+        editingExecutionContract: {},
     };
     let currentUserLoadToken = 0;
     let dataLoadToken = 0;
@@ -139,6 +140,7 @@
         });
         const data = await response.json().catch(function () { return {}; });
         if (!response.ok) {
+            if (data.code === 'execution_contract_locked') throw new Error('这条规则已有执行历史，不能直接更改执行口径。请保留原设置，或先停用并通过受控切换处理。');
             if (!data || !Object.keys(data).length) {
                 throw new Error("服务器返回了非预期的响应（HTTP " + response.status + "），请求可能被网站防火墙拦截，请联系管理员处理。");
             }
@@ -377,7 +379,8 @@
         }
         const gate = payload.hit_rate_gate || {};
         if (gate.enabled) {
-            parts.push("实赔命中率 < " + String(gate.threshold) + "% 时熔断（实赔＋全亏满 " + String(gate.min_settled_count) + " 单）");
+            parts.push((gate.basis === 'financial' ? '整期盈利率' : '预测覆盖命中率') + ' < ' + gate.threshold +
+                '% 时熔断（有效样本满 ' + gate.min_settled_count + (gate.basis === 'financial' ? ' 期）' : ' 单）'));
         }
         return parts.length ? ("每日风控：" + parts.join(" / ")) : "";
     }
@@ -411,15 +414,34 @@
         }
         let text = "已结算 " + String(stat.settled_event_count || 0) + " 单，命中 " + String(stat.hit_count || 0) +
             " / 未中 " + String(stat.miss_count || 0) + " / 回本 " + String(stat.refund_count || 0);
+        const financialAvailable = ['financial_hit_count','financial_miss_count','financial_refund_count'].every(key => Number.isFinite(stat[key]));
+        if (stat.execution_contract_version === 2) {
+            text = '预测覆盖：已结算 ' + (stat.settled_event_count || 0) + ' 笔，命中 ' + (stat.hit_count || 0) +
+                ' / 未中 ' + (stat.miss_count || 0) + ' / 退本 ' + (stat.refund_count || 0);
+            text += financialAvailable ? '；整期盈亏：完成 ' + (stat.financial_settled_count ?? stat.financial_hit_count + stat.financial_miss_count + stat.financial_refund_count) +
+                ' 期，盈利 ' + stat.financial_hit_count + ' / 亏损 ' + stat.financial_miss_count + ' / 持平 ' + stat.financial_refund_count : '；整期盈亏统计未提供';
+        }
         const control = rule.daily_risk_control || {}, gate = control.hit_rate_gate || {};
         if (control.enabled && gate.enabled) {
-            const hits = Number(stat.hit_count || 0), sample = hits + Number(stat.miss_count || 0);
+            const financial = gate.basis === 'financial';
+            if (financial && !financialAvailable) return text + '；整期盈亏统计未提供，暂不显示熔断有效样本和盈利率';
+            const hits = Number(stat[financial ? 'financial_hit_count' : 'hit_count'] || 0), sample = hits + Number(stat[financial ? 'financial_miss_count' : 'miss_count'] || 0);
             const minimum = Number(gate.min_settled_count || 1);
-            text += "；熔断有效样本 " + sample + " / " + minimum + " 单，实赔命中率 " +
+            text += "；熔断有效样本 " + sample + " / " + minimum + (financial ? ' 期，整期盈利率 ' : ' 单，预测覆盖命中率 ') +
                 (sample ? (100 * hits / sample).toFixed(2) + "%" : "—") +
-                "（回本不计入；" + (sample < minimum ? "样本未满" : "样本已满") + "）";
+                (financial ? '（持平不计入；' : '（回本不计入；') + (sample < minimum ? "样本未满" : "样本已满") + "）";
         }
         return text;
+    }
+
+    function executionContract(policy = {}) {
+        return Object.fromEntries(['execution_contract_version','stat_date_basis','admission_date_basis']
+            .filter(key => Object.hasOwn(policy,key)).map(key => [key,policy[key]]));
+    }
+
+    function executionContractText(policy = {}) {
+        return policy.execution_contract_version === 2 ? '当前口径 v2 · 按开奖日记账，按决策日准入' :
+            '旧版口径 v1 · 按' + (policy.stat_date_basis === 'settlement' ? '结算日期' : '开轮日期') + '归账';
     }
 
     function dailyStatusText(rule) {
@@ -749,6 +771,9 @@
                     (guardGroups ? '<p class="meta-line">同时达成：' + escapeHtml(guardGroups) + '</p>' : '') +
                     '<p class="meta-line rule-settlement-summary">' + escapeHtml(ruleLaunchSummary(rule)).replace(/\n/g, '<br>') + '</p>' +
                     '<p class="meta-line">' + escapeHtml(actionText(rule.action)) + '</p>' +
+                    '<p class="meta-line">当前规则：' + escapeHtml(executionContractText(rule.daily_risk_control)) + '</p>' +
+                    (rule.daily_stat ? '<p class="meta-line">所选日：' + escapeHtml(executionContractText(rule.daily_stat)) + '</p>' : '') +
+                    (rule.execution_contract_switch ? '<p class="meta-line">' + escapeHtml(rule.execution_contract_switch.effective_stat_date) + ' 起切换为当前口径，之前的历史口径保留。</p>' : '') +
                     (routeCount ? '<p class="meta-line">投注路由：' + escapeHtml(routeCount) + ' 条' + (stoppedRouteCount ? '，今日已停 ' + escapeHtml(stoppedRouteCount) + ' 条' : '') + '</p>' : '') +
                     (dailyRiskText(rule) ? '<p class="meta-line">' + escapeHtml(dailyRiskText(rule)) + '</p>' : '') +
                     '<p class="meta-line">' + escapeHtml(dailyProfitText(rule)) + '</p>' +
@@ -1016,7 +1041,7 @@
                         '<label class="field"><span>命中率熔断阈值(%)</span><input class="text-input route-hit-rate-threshold" type="number" min="1" max="99" step="0.1" value="' + escapeHtml((routeRiskControl.hit_rate_gate || {}).threshold || 50) + '"></label>' +
                         '<label class="field"><span>熔断最少实赔＋全亏单数（不含回本）</span><input class="text-input route-hit-rate-min-settled" type="number" min="1" step="1" value="' + escapeHtml((routeRiskControl.hit_rate_gate || {}).min_settled_count || 20) + '"></label>' +
                         '<label class="field"><span>命中率统计口径</span><select class="text-input route-hit-rate-basis">' + options([["", "沿用原有口径"], ["financial", "按整期盈亏"], ["prediction", "按预测覆盖"]], (routeRiskControl.hit_rate_gate || {}).basis || "") + '</select></label>' +
-                        '<label class="field"><span>日风控日期归属</span><select class="text-input route-risk-date-basis">' + options([["", "沿用规则口径"], ["trigger", "按开轮日期"], ["settlement", "按结算日期"]], routeRiskControl.stat_date_basis || "") + '</select></label>' +
+                        '<label class="field"><span>日风控日期归属</span><select class="text-input route-risk-date-basis">' + options([["", "沿用规则口径"], ["trigger", "按开轮日期"], ["settlement", "按结算日期"], ["draw", "按开奖日期（当前口径）"]], state.editingExecutionContract.execution_contract_version === 2 ? 'draw' : routeRiskControl.stat_date_basis || "") + '</select></label>' +
                         '<label class="check-row"><input class="route-hit-rate-gate-enabled" type="checkbox"' + ((routeRiskControl.hit_rate_gate || {}).enabled ? " checked" : "") + '><span>当日命中率低于阈值时熔断该路由</span></label>' +
                     '</div>' +
                     '<label class="field"><span>方案风控</span><select class="text-input route-subscription-risk-mode">' + options([["inherit_rule", "继承规则默认"], ["inherit_subscription", "继承跟单方案"], ["override", "单独设置"], ["disabled", "关闭"]], subscriptionRiskMode) + '</select></label>' +
@@ -1046,6 +1071,7 @@
     }
 
     function updateRouteRowVisibility(card) {
+        card.querySelector('.route-risk-date-basis').disabled = state.editingExecutionContract.execution_contract_version === 2;
         const riskMode = card.querySelector(".route-risk-mode").value;
         const subscriptionRiskMode = card.querySelector(".route-subscription-risk-mode").value;
         const settlementMode = card.querySelector(".route-settlement-mode").value;
@@ -1192,7 +1218,7 @@
             target.append(originNode('p',(item.condition_changed?'条件已调整':'条件与创建时一致')+'；'+(item.execution_changed?'执行配置已调整或无法核对':'执行配置与创建时一致')));
             if(item.source_available===true&&/^\/(?!\/)/.test(item.experiment_url||'')){const a=originNode('a','查看来源实验');a.href=item.experiment_url;target.append(a);}else target.append(originNode('p',item.source_available===false?'原实验已不可用，保留创建时快照。':'暂时无法核对原实验，创建时快照仍可查看。'));
             const snapshot=item.snapshot||{},source=snapshot.source||{},experiment=snapshot.experiment||{},sub=snapshot.execution_subscription||snapshot.subscription||{},savedRule=snapshot.rule||{},odds=experiment.settlement_snapshot?.resolved_odds||experiment.settlement_snapshot?.implemented_odds||source.settlement_odds||{};
-            const frozen=originNode('details');frozen.append(originNode('summary','查看创建时配置'),originSummary([['预测来源',source.predictor_name||'未记录'],['实验条件',conditionText(source.condition||item.original_condition||{})],['实验赔率',(source.settlement_rule_name||'')+' · '+originValue(odds[source.metric]??odds)],['实验注额',originMoney(source.stake_amount)],['实验单轮风控',originRisk(source.risk_policy?.round)],['实验日风控',originRisk(source.risk_policy?.day)],['实验资金设置',source.staking_policy?.mode?originValue(source.staking_policy):'固定金额，无有限本金约束'],['采用跟单方案',snapshot.subscription_name||item.subscription_name],['采用资金策略',originStaking(sub.staking_policy)],['采用结算设置',originSettlement(snapshot.creation_settlement_snapshot,source.metric,sub.settlement_policy)],['采用单轮风控',originRisk(sub.risk_control)],['采用日风控',originRisk(savedRule.daily_risk_control)],['冷却与启动次数',(savedRule.cooldown_issues??0)+' 期；'+(savedRule.cycle_policy?.max_starts_per_day===0?'每日开轮不限':'每日最多 '+(savedRule.cycle_policy?.max_starts_per_day??'未记录')+' 次')]]));
+            const frozen=originNode('details');frozen.append(originNode('summary','查看创建时配置'),originSummary([['预测来源',source.predictor_name||'未记录'],['实验条件',conditionText(source.condition||item.original_condition||{})],['实验赔率',(source.settlement_rule_name||'')+' · '+originValue(odds[source.metric]??odds)],['实验注额',originMoney(source.stake_amount)],['实验执行口径',executionContractText(experiment.risk_policy||source.risk_policy)],['实验单轮风控',originRisk(source.risk_policy?.round)],['实验日风控',originRisk(source.risk_policy?.day)],['实验资金设置',source.staking_policy?.mode?originValue(source.staking_policy):'固定金额，无有限本金约束'],['采用跟单方案',snapshot.subscription_name||item.subscription_name],['采用资金策略',originStaking(sub.staking_policy)],['采用结算设置',originSettlement(snapshot.creation_settlement_snapshot,source.metric,sub.settlement_policy)],['采用单轮风控',originRisk(sub.risk_control)],['创建时规则口径',executionContractText(savedRule.daily_risk_control)],['采用日风控',originRisk(savedRule.daily_risk_control)],['冷却与启动次数',(savedRule.cooldown_issues??0)+' 期；'+(savedRule.cycle_policy?.max_starts_per_day===0?'每日开轮不限':'每日最多 '+(savedRule.cycle_policy?.max_starts_per_day??'未记录')+' 次')]]));
             if(snapshot.differences?.length){const list=originNode('ul');snapshot.differences.forEach(d=>list.append(originNode('li',d.message)));frozen.append(originNode('h4','创建时已确认的差异'),list);}target.append(frozen);
             if(item.differences?.length){const changed=originNode('details');changed.append(originNode('summary','查看配置变化'));const names={conditions:'入场条件',guard_groups:'附加条件',trigger_mode:'触发方式',schedule:'触发时段',action:'启动动作',daily_risk_control:'规则日风控',cooldown_issues:'冷却期数',cycle_policy:'轮次设置',routes:'投递路由',staking_policy:'资金策略',settlement_policy:'结算赔率',risk_control:'单轮风控',play_filter:'玩法筛选',source_id:'预测来源',subscription:'跟单方案',scope_mode:'作用范围',subscription_ids:'关联方案',dispatch:'投递目标'};item.differences.forEach(d=>{const key=String(d.field||'').split('.').pop();changed.append(originNode('h4',names[key]||'执行配置'),originNode('p','创建时：'+originValue(d.before,d.field)),originNode('p','当前：'+originValue(d.after,d.field)));});target.append(changed);}
         } catch(error) { if(revision===labOriginRevision){target.replaceChildren(originNode('h3','来源实验'),originNode('p','出处暂时读取失败：'+error.message));const retry=originNode('button','重试读取');retry.type='button';retry.className='button secondary';retry.addEventListener('click',()=>renderLabOrigin(rule));target.append(retry);} }
@@ -1201,6 +1227,8 @@
     function resetForm(rule) {
         const form = $("ruleForm");
         const item = rule || {};
+        state.editingExecutionContract = rule ? executionContract(item.daily_risk_control || {}) :
+            {execution_contract_version:2,stat_date_basis:'draw',admission_date_basis:'decision'};
         state.editingRuleId = item.id ? String(item.id) : "";
         form.elements.rule_id.value = state.editingRuleId;
         form.elements.name.value = item.name || "";
@@ -1239,8 +1267,11 @@
         form.elements.daily_hit_rate_gate_enabled.checked = Boolean(dailyGate.enabled);
         form.elements.daily_hit_rate_threshold.value = String(dailyGate.threshold || 50);
         form.elements.daily_hit_rate_min_settled.value = String(dailyGate.min_settled_count || 20);
-        form.elements.daily_hit_rate_basis.value = dailyGate.basis || "";
-        form.elements.daily_stat_date_basis.value = dailyRisk.stat_date_basis || "";
+        form.elements.daily_hit_rate_basis.value = dailyGate.basis || (rule ? '' : 'financial');
+        form.elements.daily_stat_date_basis.value = state.editingExecutionContract.stat_date_basis || '';
+        form.elements.daily_stat_date_basis.disabled = state.editingExecutionContract.execution_contract_version === 2;
+        $('ruleExecutionContractHint').textContent = executionContractText(state.editingExecutionContract) +
+            (state.editingExecutionContract.execution_contract_version === 2 ? '；开轮次数按开轮日计算。' : '；保存编辑保留原有口径。');
         form.elements.daily_cancel_pending_jobs.checked = dailyRisk.cancel_pending_jobs !== false;
         renderSubscriptionOptions(item.subscription_ids || (state.linkedSubscriptionId ? [Number(state.linkedSubscriptionId)] : []));
         renderConditions(item.conditions || []);
@@ -1426,7 +1457,9 @@
                         min_settled_count: Number(card.querySelector(".route-hit-rate-min-settled").value || 20),
                         ...(basis ? {basis} : {}),
                     },
+                    ...executionContract(savedRoute.route_risk_control || savedRoute.risk_control || {}),
                     ...(dateBasis ? {stat_date_basis: dateBasis} : {}),
+                    ...(state.editingExecutionContract.execution_contract_version === 2 ? state.editingExecutionContract : {}),
                     timezone: "Asia/Shanghai",
                     cancel_pending_jobs: true,
                 };
@@ -1493,6 +1526,7 @@
                 skip_multiple_metrics_matched: form.elements.skip_multiple_metrics_matched.checked,
             },
             daily_risk_control: {
+                ...state.editingExecutionContract,
                 enabled: form.elements.daily_risk_enabled.checked,
                 profit_target: Number(form.elements.daily_profit_target.value || 0),
                 loss_limit: Number(form.elements.daily_loss_limit.value || 0),

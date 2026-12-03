@@ -468,12 +468,14 @@ def _build(service,repo,uid,origin,source,frozen,raw_draft,*,current_execution_c
             _issue(differences,'edited_stake','stake_amount','原实验起注'+str(source['stake_amount'])+'元；实盘起注'+str(draft['stake_amount'])+'元')
         if draft['round_risk']!=_default_risk(risk.get('round')):
             _issue(differences,'edited_risk','round_risk','实盘单轮风控已按当前表单调整')
-    if draft['day_risk']!=_default_risk(risk.get('day'),True):
+    expected_day_risk=_default_risk(risk.get('day'),True)
+    if draft['subscription_mode']!='existing':
+        expected_day_risk['hit_rate_gate']['basis']='financial'
+        draft['day_risk']['hit_rate_gate']['basis']='financial'
+    if draft['day_risk']!=expected_day_risk:
         _issue(differences,'edited_risk','day_risk','实盘每日风控已按当前表单调整')
     if len(draft['delivery_target_ids'])>1:
         _issue(differences,'multiple_targets','delivery_target_ids','多个投递目标分别下注；每个路由各自拥有一份执行预算，资金暴露会随目标数增加；本规则日风控合计所有目标的实盘结算，与实验单份下注的日统计不同')
-    if draft['subscription_mode']!='existing':
-        draft['day_risk']['hit_rate_gate']['basis']='financial'
     rule_day_risk={**draft['day_risk'],**(dict(execution_contract_version=2,stat_date_basis='draw',
         admission_date_basis='decision') if target_version==2 else dict(stat_date_basis='settlement'))}
     condition=normalize_condition(frozen['metric'],frozen['condition'])

@@ -39,7 +39,9 @@ def blockers_for(cap):
 
 
 def _bulk_rows(service,user_id,payload,now):
-    validate_request(payload,BULK_FIELDS,optional=('name_pattern','names','staking_policy'))
+    validate_request(payload,BULK_FIELDS,optional=('name_pattern','names','staking_policy','current_execution_contract'))
+    if 'current_execution_contract' in payload and type(payload['current_execution_contract']) is not bool:
+        raise RuleLabError('invalid_input','当前执行口径须为开关')
     sources=payload['sources'];metrics=payload['metric_configs'];warnings=[]
     if not isinstance(sources,list) or not 1<=len(sources)<=20 or any(type(pid) is not int or pid<1 for pid in sources):
         raise RuleLabError('invalid_input','请选择1至20个有效来源')
@@ -73,6 +75,7 @@ def _bulk_rows(service,user_id,payload,now):
             draft={k:payload[k] for k in ('mode','start_date','end_date','stake_amount')}
             draft.update(name='批量实验',predictor_id=pid,**metric)
             if 'staking_policy' in payload:draft['staking_policy']=payload['staking_policy']
+            if 'current_execution_contract' in payload:draft['current_execution_contract']=payload['current_execution_contract']
             config,predictor,experiments=service._resolve_definition(user_id,draft,now=now)
             label={'big_small':'大小','odd_even':'单双','combo':'组合','kill_group':'杀组'}[metric['metric']]
             template=config.get('template_snapshot',{}).get('name',config['template_pack'])
@@ -115,7 +118,7 @@ def preview_bulk(service,user_id,payload,*,now):
 
 
 def create_bulk(service,user_id,payload,*,now):
-    validate_request(payload,BULK_FIELDS+('request_id','preview_revision','enqueue'),optional=('name_pattern','names','staking_policy'))
+    validate_request(payload,BULK_FIELDS+('request_id','preview_revision','enqueue'),optional=('name_pattern','names','staking_policy','current_execution_contract'))
     if type(payload['enqueue']) is not bool or not isinstance(payload['preview_revision'],str):raise RuleLabError('invalid_input','预览版本或入队开关无效')
     with service.store._connect() as c:
         previous=receipt(c,user_id,'bulk.create',payload)

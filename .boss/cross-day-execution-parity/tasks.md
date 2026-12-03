@@ -3,7 +3,7 @@
 ## 摘要
 
 - 12 项顺序任务，W1–W6；复杂度高，预计约 120–220 次工具调用。一次仅一名编码代理，根代理独立验收。
-- Blast Radius：高，52 个生产／工具／测试／文档路径（以文件写集并集为准），涉及账本、任务许可和加法 schema；无依赖安装、无删除、无生产写入。
+- Blast Radius：高，54 个生产／工具／测试／文档路径（以文件写集并集为准），涉及账本、任务许可和加法 schema；无依赖安装、无删除、无生产写入。
 - 风险确认：核心修改已由批准设计及“那开始修改吧”授权；上级指令要求不重复询问本地可逆修改。部署与规则切换另属后续发布动作，本轮仅准备。
 - 文件输出是所有权清单；共享文件串行交接，未列文件要先补清单，不能让两名 owner 同时写。
 
@@ -214,3 +214,7 @@ W4 写集补充：rule_lab_entry.py 的可见机会/预计开奖窗口辅助逻�
 W5 写集补充：API app.py 将专用版本冲突转为 409；rule_lab_service.py 在新建版本入口接受显式当前契约并保留预设版本；auto_triggers.html 补充新版日期口径选项。均在 W4 交接后由 W5 owner 顺序修改。
 
 W5 浏览器写集补充：已有实验转换浏览器夹具显式建立 v2 样本并保留独立旧样本；test_execution_contract_browser.cjs 验证旧版提示、新建版本和规则保存真实 API 往返。既有 test_rule_lab_auto_trigger_browser.cjs 与 test_cycle_ui.cjs 仅在新建默认口径断言需要时调整，旧版回归不得删除。
+
+W5 可见入口补充：实际新建实验使用 rule_lab_self_service.js 批量表单，因此同步声明该文件及 rule_lab_bulk.py 的显式 current_execution_contract 布尔参数转发；保留模板引用、版本和快照，缺省旧 API 行为不变。由当前 W5 owner 串行修改，并通过新浏览器用例真实预览和保存。
+
+W6 双跑复现修复写集：根代理在真实双引擎临时库探针发现普通持续轮次重复记触发、刷新冷却，以及 v2 单轮金额风控只关闭 runtime 未收口 cycle。声明 auto_trigger_service.py、pc28_auto_settlement_service.py、db_repository.py 与两个对应执行测试模块，由 W6 owner 在 UI 完成后串行修复；只改 v2 行为，保留原轮归属和多路由独立停止。证据为本地 32 期对照，正式测试须先复现差异。
