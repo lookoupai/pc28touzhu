@@ -1,0 +1,105 @@
+{
+  "artifact": "ui-design",
+  "mode": "wireframe",
+  "feature": "lab-auto-trigger-parity",
+  "version": 1,
+  "tokens": {
+    "inherits": ["rule_lab.css", "auto_triggers.css", "app_shell.css"],
+    "color": {"text": "--text", "muted": "--muted", "surface": "--surface", "line": "--line", "primary": "--primary", "primaryPressed": "--primary-strong", "error": "--danger"},
+    "spacing": ["--lab-xs", "--lab-sm", "--lab-md", "--lab-lg", "--lab-xl", "--origin-space", "--origin-small", "--origin-medium"],
+    "typography": ["--lab-body", "--lab-caption", "--lab-semibold", "--lab-line-height"],
+    "shape": ["--radius-md"],
+    "interaction": ["--lab-touch", "--lab-focus-width", "--lab-focus-offset"],
+    "breakpoints": {"summaryStackMax": 620, "tabletMax": 960}
+  },
+  "pages": [
+    {"path": "/rule-lab", "anchor": "labAutoTriggerPanel", "reuse": "existing shared creation drawer", "components": ["execution-preview", "amount-field", "mapping-feedback"], "requirements": ["UI-01", "UI-02", "UI-03", "UI-04", "UI-05", "UI-07"]},
+    {"path": "/auto-triggers", "anchor": "ruleForm", "reuse": "existing rule editor", "components": ["current-execution-summary", "rule-origin-summary", "preserved-policy-fields"], "requirements": ["UI-01", "UI-02", "UI-03", "UI-04", "UI-05", "UI-06"]}
+  ],
+  "components": {
+    "execution-preview": {
+      "anchor": "labAutoTriggerPreviewResult",
+      "reuse": "lab-auto-summary",
+      "authority": "server mapped rule and execution subscription",
+      "rows": [
+        {"label": "开轮时段", "bindings": ["mapped.rule.trigger_mode", "mapped.rule.schedule"], "copy": "北京时间 · 每天 00:00–00:59；时段内满足条件才开新轮", "hint": "时段只限制新轮启动，已运行轮次按策略继续完成。"},
+        {"label": "信号有效期", "bindings": ["mapped.rule.schedule.allow_pre_window_signal", "mapped.rule.schedule.signal_max_age_seconds"], "visibleWhen": "timed trigger"},
+        {"label": "启动次数", "bindings": ["mapped.rule.cycle_policy.max_starts_per_day", "mapped.rule.cycle_policy.max_starts_per_window"], "zeroText": "不限"},
+        {"label": "结束动作", "bindings": ["mapped.rule.cycle_policy.on_target", "mapped.rule.cycle_policy.on_bust"], "visibleWhen": "win_streak_roll"},
+        {"label": "金额", "bindings": ["mapped.subscription.staking_policy", "source.metric"], "formatter": "amount-basis"},
+        {"label": "执行预算与限额", "bindings": ["mapped.subscription.staking_policy.execution_limits"], "formatter": "execution-limits"},
+        {"label": "本规则日风控", "bindings": ["mapped.rule.daily_risk_control"], "formatter": "risk-with-basis"}
+      ],
+      "longText": "wrap fully",
+      "ariaLive": "polite"
+    },
+    "amount-field": {
+      "anchor": "labAutoTriggerStake",
+      "payloadField": "stake_amount",
+      "labels": {"ordinary": "每注／起注金额（元）", "killRegular": "每份／起注金额（元）", "killRoll": "每轮起始总额（元）", "singleRoll": "每轮起始金额（元）"},
+      "examples": {"killRegular10": "每份 10.00 元 × 3，合计 30.00 元", "killRoll10": "每轮起始 10.00 元；首注每份 3.00 元 × 3，合计 9.00 元，余款 1.00 元留在策略余额中"},
+      "preserveTwoLegStructureCopy": true
+    },
+    "execution-limits": {
+      "binding": "staking_policy.execution_limits",
+      "optional": true,
+      "schema": {"version": 1, "initial_capital": "number", "max_stake": "number", "day_transition": "carry"},
+      "labels": {"initial_capital": "初始执行预算", "max_stake_kill": "每份上限", "max_stake_single": "单注上限", "carry": "跨日延续"},
+      "absentCopy": "未配置独立执行预算",
+      "readOnly": true,
+      "inferFromSourceExperiment": false,
+      "representsExternalWallet": false
+    },
+    "risk-with-basis": {
+      "binding": "hit_rate_gate.basis",
+      "optional": true,
+      "labels": {"financial": "按整期盈亏", "prediction": "按预测覆盖"},
+      "descriptions": {"financial": "盈利记成功、亏损记失败、净额为零不计入有效笔数", "prediction": "按预测方向是否覆盖计命中，可能与整期盈亏不同"},
+      "absentCopy": "沿用原有统计口径",
+      "disabledCopy": "关闭",
+      "unknownCopy": "统计口径无法识别",
+      "readOnly": true
+    },
+    "current-execution-summary": {"reuse": "existing launch and route summaries", "rows": ["开轮时段", "启动次数", "结束动作", "执行预算与限额", "熔断统计口径"], "authority": "current server rule and effective route strategy", "readonlyHint": "保存其他字段时保留"},
+    "rule-origin-summary": {"anchor": "ruleLabOrigin", "reuse": "existing source snapshot disclosure", "rows": ["采用开轮时段", "采用结束动作", "采用执行预算与限额", "采用熔断口径"], "authority": "creation snapshot only", "neverOverwriteWithCurrentRule": true},
+    "preserved-policy-fields": {
+      "preservePaths": ["routes[].staking_policy.execution_limits", "daily_risk_control.hit_rate_gate.basis", "routes[].route_risk_control.hit_rate_gate.basis"],
+      "legacyMissingFieldsRemainAbsent": true,
+      "savePattern": "merge editable fields into saved server policy; preserve untouched optional fields",
+      "neverInferBudgetOrBasisFromOrigin": true
+    },
+    "mapping-feedback": {
+      "reuse": "existing blockers/differences and preview receipt flow",
+      "conditionOnlyCopy": "下注金额、资金策略、赔率和单轮风控采用所选方案；日风控和本规则开轮设置以本次预览为准。",
+      "unsupportedBlocksSaving": true,
+      "clientBypass": false,
+      "saveLabel": "保存未启用规则",
+      "autoEnable": false
+    }
+  },
+  "stateContract": {
+    "inputs": {"default": "saved value with correct unit", "hover": "existing input border", "focus": "visible existing focus ring", "active": "native editing", "disabled": "native disabled when inherited or busy", "loading": "locked during preview", "error": "aria-invalid and text; preserve input", "empty": "required validation before preview"},
+    "summaries": {"default": "server effective values", "hover": "not applicable", "focus": "disclosure title only", "active": "native disclosure toggle", "disabled": "not applicable", "loading": "正在读取实验配置…", "error": "explicit missing data or server blocker", "empty": "explicit no configured limit; no inferred defaults"},
+    "actions": {"default": "existing flow", "hover": "existing button token", "focus": "visible focus", "active": "single request", "disabled": "invalid preview, blockers, unacknowledged differences or busy", "loading": "aria-busy and action text", "error": "preserve draft; exact retry for unknown save result", "empty": "save disabled without preview"}
+  },
+  "prototype": {
+    "kind": "existing-product-flow",
+    "standalonePrototype": false,
+    "flows": [
+      {"id": "midnight-kill-three", "steps": ["open experiment 2350", "choose full experiment adoption", "read schedule and execution constraints", "preview", "save inactive", "open rule", "edit name", "save", "verify constraint preservation"]},
+      {"id": "condition-only", "steps": ["open experiment", "choose condition-only", "read actual selected plan and rule settings", "preview differences", "acknowledge", "save inactive"]},
+      {"id": "legacy-fixed", "steps": ["open existing fixed rule", "read original financial settings", "edit name", "save", "verify no new optional constraints"]}
+    ]
+  },
+  "implementationHints": {
+    "apiAuthority": "architecture.md",
+    "noNewFramework": true,
+    "noNewVisualSystem": true,
+    "dynamicTextAsText": true,
+    "invalidatePreviewOnConfigEdit": true,
+    "keepExactSaveRetry": true,
+    "responsive": {"mobile": "single-column labels/values and wrapping actions", "tablet": "two-column summary and at most two-column form", "desktop": "existing drawer/editor width and two-column summary"},
+    "accessibility": {"bodyContrastMinimum": 4.5, "largeTextContrastMinimum": 3, "visibleFocus": true, "touchToken": "--lab-touch", "nativeControls": true, "fieldLabelsRequired": true, "statusLiveRegion": "polite"},
+    "verification": ["midnight window and daily/window quota", "kill per-combo vs cycle-total money", "financial gate basis and disabled gate", "name/amount/threshold edits retain execution limits and basis", "legacy absent optional fields stay absent", "condition-only actual preview", "unsupported mapping remains blocked", "mobile/tablet/desktop overflow and keyboard"]
+  }
+}

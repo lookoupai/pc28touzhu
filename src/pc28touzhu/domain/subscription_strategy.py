@@ -46,11 +46,16 @@ def normalize_hit_rate_gate(value: Any, field_name: str = "hit_rate_gate") -> Di
     if enabled:
         if threshold is None or not 0 < threshold < 100:
             raise ValueError("%s.threshold 启用时必须为 0~100 之间的命中率百分比" % field_name)
-    return {
+    result = {
         "enabled": enabled,
         "threshold": float(threshold or 0.0),
         "min_settled_count": min_settled,
     }
+    if "basis" in data:
+        if data["basis"] not in {"financial", "prediction"}:
+            raise ValueError("%s.basis 仅支持 financial 或 prediction" % field_name)
+        result["basis"] = data["basis"]
+    return result
 
 
 def hit_rate_gate_stop_reason(
@@ -58,14 +63,23 @@ def hit_rate_gate_stop_reason(
     *,
     hit_count: Any,
     miss_count: Any,
+    financial_hit_count: Any = None,
+    financial_miss_count: Any = None,
 ) -> str:
     """按当日已结算计数判定命中率熔断是否触发；未达标样本数时不生效。"""
     gate = _to_object(_to_object(risk_control).get("hit_rate_gate"))
     if not bool(gate.get("enabled")):
         return ""
+    basis = gate.get("basis") or "prediction"
     try:
-        hits = int(hit_count or 0)
-        misses = int(miss_count or 0)
+        if basis == "financial":
+            if financial_hit_count is None or financial_miss_count is None:
+                return ""
+            hits = int(financial_hit_count or 0)
+            misses = int(financial_miss_count or 0)
+        else:
+            hits = int(hit_count or 0)
+            misses = int(miss_count or 0)
     except (TypeError, ValueError):
         return ""
     settled = hits + misses
@@ -188,7 +202,7 @@ def _normalize_staking_policy_v2(payload: Any) -> Dict[str, Any]:
 
     if mode == "win_streak_roll":
         roll_policy = normalize_win_streak_roll_policy(data, field_prefix="strategy.staking_policy")
-        return {
+        result = {
             "mode": mode,
             "fixed_amount": None,
             "base_stake": None,
@@ -198,51 +212,56 @@ def _normalize_staking_policy_v2(payload: Any) -> Dict[str, Any]:
             "cap_action": _normalize_cap_action(data.get("cap_action"), "strategy.staking_policy.cap_action"),
             **roll_policy,
         }
-
-    fixed_amount = _to_optional_positive_float(data.get("fixed_amount"), "strategy.staking_policy.fixed_amount")
-    base_stake = _to_optional_positive_float(data.get("base_stake"), "strategy.staking_policy.base_stake")
-    multiplier = _to_optional_non_negative_float(data.get("multiplier"), "strategy.staking_policy.multiplier")
-    max_steps_raw = data.get("max_steps")
-    max_steps = None
-    if max_steps_raw not in {None, ""}:
-        try:
-            max_steps = int(max_steps_raw)
-        except (TypeError, ValueError):
-            raise ValueError("strategy.staking_policy.max_steps 必须为整数")
-        if max_steps < 1:
-            raise ValueError("strategy.staking_policy.max_steps 必须大于 0")
-
-    if mode == "fixed":
-        if fixed_amount is None:
-            raise ValueError("strategy.staking_policy.fixed_amount 必须大于 0")
-        normalized_fixed_amount = round(float(fixed_amount), 2)
-        normalized_base_stake = None
-        normalized_multiplier = 2.0
-        normalized_max_steps = 1
-    elif mode == "martingale":
-        if base_stake is None:
-            raise ValueError("strategy.staking_policy.base_stake 必须大于 0")
-        normalized_fixed_amount = None
-        normalized_base_stake = round(float(base_stake), 2)
-        normalized_multiplier = round(float(multiplier or 2.0), 4)
-        if normalized_multiplier <= 1:
-            raise ValueError("strategy.staking_policy.multiplier 必须大于 1")
-        normalized_max_steps = int(max_steps or 1)
     else:
-        normalized_fixed_amount = None
-        normalized_base_stake = None
-        normalized_multiplier = 2.0
-        normalized_max_steps = 1
+        fixed_amount = _to_optional_positive_float(data.get("fixed_amount"), "strategy.staking_policy.fixed_amount")
+        base_stake = _to_optional_positive_float(data.get("base_stake"), "strategy.staking_policy.base_stake")
+        multiplier = _to_optional_non_negative_float(data.get("multiplier"), "strategy.staking_policy.multiplier")
+        max_steps_raw = data.get("max_steps")
+        max_steps = None
+        if max_steps_raw not in {None, ""}:
+            try:
+                max_steps = int(max_steps_raw)
+            except (TypeError, ValueError):
+                raise ValueError("strategy.staking_policy.max_steps 必须为整数")
+            if max_steps < 1:
+                raise ValueError("strategy.staking_policy.max_steps 必须大于 0")
 
-    return {
-        "mode": mode,
-        "fixed_amount": normalized_fixed_amount,
-        "base_stake": normalized_base_stake,
-        "multiplier": normalized_multiplier,
-        "max_steps": normalized_max_steps,
-        "refund_action": _normalize_refund_action(data.get("refund_action"), "strategy.staking_policy.refund_action"),
-        "cap_action": _normalize_cap_action(data.get("cap_action"), "strategy.staking_policy.cap_action"),
-    }
+        if mode == "fixed":
+            if fixed_amount is None:
+                raise ValueError("strategy.staking_policy.fixed_amount 必须大于 0")
+            normalized_fixed_amount = round(float(fixed_amount), 2)
+            normalized_base_stake = None
+            normalized_multiplier = 2.0
+            normalized_max_steps = 1
+        elif mode == "martingale":
+            if base_stake is None:
+                raise ValueError("strategy.staking_policy.base_stake 必须大于 0")
+            normalized_fixed_amount = None
+            normalized_base_stake = round(float(base_stake), 2)
+            normalized_multiplier = round(float(multiplier or 2.0), 4)
+            if normalized_multiplier <= 1:
+                raise ValueError("strategy.staking_policy.multiplier 必须大于 1")
+            normalized_max_steps = int(max_steps or 1)
+        else:
+            normalized_fixed_amount = None
+            normalized_base_stake = None
+            normalized_multiplier = 2.0
+            normalized_max_steps = 1
+
+        result = {
+            "mode": mode,
+            "fixed_amount": normalized_fixed_amount,
+            "base_stake": normalized_base_stake,
+            "multiplier": normalized_multiplier,
+            "max_steps": normalized_max_steps,
+            "refund_action": _normalize_refund_action(data.get("refund_action"), "strategy.staking_policy.refund_action"),
+            "cap_action": _normalize_cap_action(data.get("cap_action"), "strategy.staking_policy.cap_action"),
+        }
+    if "execution_limits" in data:
+        from pc28touzhu.domain.auto_trigger_funding import normalize_execution_limits
+        result["execution_limits"] = normalize_execution_limits(
+            data["execution_limits"], field_prefix="strategy.staking_policy.execution_limits")
+    return result
 
 
 def _normalize_settlement_policy_v2(payload: Any) -> Dict[str, Any]:
@@ -285,6 +304,8 @@ def _normalize_risk_control_v2(payload: Any) -> Dict[str, Any]:
     loss_limit = round(float(_to_optional_non_negative_float(data.get("loss_limit"), "strategy.risk_control.loss_limit") or 0), 2)
     play_limits = _normalize_risk_control_play_limits(data.get("play_limits", data.get("play_thresholds")))
     hit_rate_gate = normalize_hit_rate_gate(data.get("hit_rate_gate"), "strategy.risk_control.hit_rate_gate")
+    if hit_rate_gate.get("basis") == "financial":
+        raise ValueError("strategy.risk_control.hit_rate_gate.basis=financial 须由自动规则按规则流水统计")
     has_play_limit = any(
         item["profit_target"] > 0 or item["loss_limit"] > 0
         for item in play_limits.values()

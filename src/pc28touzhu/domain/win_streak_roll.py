@@ -219,7 +219,7 @@ def normalize_win_streak_roll_policy(payload: Any, field_prefix: str = "staking_
     extra = normalize_roll_play(data) if normalized_structure == SINGLE_PLAY else {}
     if extra and base_amount < play_unit_count({'structure': SINGLE_PLAY, **extra}):
         raise ValueError('起始金额不足以覆盖每笔至少 1 的投注')
-    return {
+    result = {
         **extra,
         "base_amount": round(base_amount, 2),
         "main_share": round(main_share, 4),
@@ -235,6 +235,11 @@ def normalize_win_streak_roll_policy(payload: Any, field_prefix: str = "staking_
             data.get("stop_policy"), field_prefix="%s.stop_policy" % field_prefix
         ),
     }
+    if "execution_limits" in data:
+        from pc28touzhu.domain.auto_trigger_funding import normalize_execution_limits
+        result["execution_limits"] = normalize_execution_limits(
+            data["execution_limits"], field_prefix=field_prefix + ".execution_limits")
+    return result
 
 
 def structure_for_period(policy: Dict[str, Any], signal: Optional[Dict[str, Any]] = None) -> str:

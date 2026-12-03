@@ -639,11 +639,22 @@
     function ruleLaunchSummary(rule) {
         const subs = state.subscriptions.filter(item => rule.scope_mode === 'all_subscriptions' ? item.status !== 'archived' : (rule.subscription_ids || []).includes(Number(item.id)));
         const labels = Object.fromEntries(settlementRuleOptions);
+        const ruleMetrics = [...(rule.conditions || []), ...(rule.guard_groups || []).flatMap(group => group.conditions || [])]
+            .map(condition => condition.metric).filter(Boolean);
+        if (rule.action?.play_filter_action === 'fixed_metric' && rule.action.fixed_metric) ruleMetrics.push(rule.action.fixed_metric);
         return subs.map(sub => {
             const routes = (rule.routes || []).filter(route => route.status === 'active');
             const details = (rule.routes?.length ? routes : [null]).map(route => {
                 const stakingOverride = route?.staking_mode === 'override';
                 const staking = stakingOverride ? route.staking_policy || {} : sub.strategy_v2?.staking_policy || {};
+                const metric = route?.play_filter_mode === 'fixed_metric' ? route.play_filter?.fixed_metric :
+                    staking.play_type || (ruleMetrics.length && new Set(ruleMetrics).size === 1 ? ruleMetrics[0] : '');
+                const executionLimits = staking.execution_limits;
+                const limitSummary = executionLimits?.version === 1
+                    ? ' · 执行预算 ' + Number(executionLimits.initial_capital).toFixed(2) + ' 元；' +
+                        (['kill_group', 'double_group'].includes(metric) ? '每份' : '单注') +
+                        '上限 ' + Number(executionLimits.max_stake).toFixed(2) + ' 元；跨日延续'
+                    : '';
                 const base = staking.base_amount || staking.fixed_amount || staking.base_stake;
                 const cycle = staking.mode === 'win_streak_roll' ? '过 ' + staking.target_streak + ' 关 · ' : '';
                 const amount = base != null ? '起始 ' + base : '跟随来源金额';
@@ -652,7 +663,7 @@
                 const text = policy.rule_source === 'follow_signal' || !policy.settlement_rule_id ? '跟随来源赔率' : labels[policy.settlement_rule_id] || policy.settlement_rule_id;
                 const custom = Object.keys(policy.odds_overrides || {}).length ? '（含自定义赔率）' : '';
                 return (route?.name ? route.name + '：' : '') + cycle + amount + (stakingOverride ? '（路由金额）' : '') +
-                    ' · 新轮结算：' + text + custom + (override ? '（路由覆盖）' : '（继承方案）');
+                    limitSummary + ' · 新轮结算：' + text + custom + (override ? '（路由覆盖）' : '（继承方案）');
             }).join('；');
             return (sub.name || '方案 #' + sub.id) + ' · ' + (details || '尚无启用的投递路由');
         }).join('\n');
@@ -979,6 +990,11 @@
         const settlementPolicy = item.settlement_policy || {};
         const oddsValues = routeOddsValues(settlementPolicy.settlement_rule_id || "pc28_netdisk_regular", settlementPolicy.odds_overrides);
         const stakingPolicy = item.staking_policy || {};
+        const executionLimits = stakingPolicy.execution_limits || {};
+        const executionLimitSummary = executionLimits.version === 1
+            ? '本路由执行预算 ' + Number(executionLimits.initial_capital).toFixed(2) + ' 元；' +
+                (['kill_group', 'double_group'].includes(item.play_filter?.fixed_metric || stakingPolicy.play_type) ? '每份' : '单注') + '上限 ' + Number(executionLimits.max_stake).toFixed(2) + ' 元；跨日延续'
+            : '';
         const amountLabel = stakingPolicy.mode === 'martingale' ? '起注金额（倍投）' : stakingPolicy.mode === 'win_streak_roll' ? '每轮起始金额（过关）' : '固定金额（双组/杀组按每组合）';
         const overrideLabel = {martingale:'独立金额（倍投）',win_streak_roll:'独立金额（过关）',follow_source:'跟随来源金额（独立设置）'}[stakingPolicy.mode] || '固定金额';
         const playFilter = item.play_filter || {};
@@ -999,6 +1015,8 @@
                         '<label class="field"><span>路由止损</span><input class="text-input route-loss-limit" type="number" min="0" step="0.01" value="' + escapeHtml(routeRiskControl.loss_limit || 0) + '"></label>' +
                         '<label class="field"><span>命中率熔断阈值(%)</span><input class="text-input route-hit-rate-threshold" type="number" min="1" max="99" step="0.1" value="' + escapeHtml((routeRiskControl.hit_rate_gate || {}).threshold || 50) + '"></label>' +
                         '<label class="field"><span>熔断最少实赔＋全亏单数（不含回本）</span><input class="text-input route-hit-rate-min-settled" type="number" min="1" step="1" value="' + escapeHtml((routeRiskControl.hit_rate_gate || {}).min_settled_count || 20) + '"></label>' +
+                        '<label class="field"><span>命中率统计口径</span><select class="text-input route-hit-rate-basis">' + options([["", "沿用原有口径"], ["financial", "按整期盈亏"], ["prediction", "按预测覆盖"]], (routeRiskControl.hit_rate_gate || {}).basis || "") + '</select></label>' +
+                        '<label class="field"><span>日风控日期归属</span><select class="text-input route-risk-date-basis">' + options([["", "沿用规则口径"], ["trigger", "按开轮日期"], ["settlement", "按结算日期"]], routeRiskControl.stat_date_basis || "") + '</select></label>' +
                         '<label class="check-row"><input class="route-hit-rate-gate-enabled" type="checkbox"' + ((routeRiskControl.hit_rate_gate || {}).enabled ? " checked" : "") + '><span>当日命中率低于阈值时熔断该路由</span></label>' +
                     '</div>' +
                     '<label class="field"><span>方案风控</span><select class="text-input route-subscription-risk-mode">' + options([["inherit_rule", "继承规则默认"], ["inherit_subscription", "继承跟单方案"], ["override", "单独设置"], ["disabled", "关闭"]], subscriptionRiskMode) + '</select></label>' +
@@ -1018,6 +1036,7 @@
                     '</div>' +
                     '<label class="field"><span>投注</span><select class="text-input route-staking-mode">' + options([["inherit", "继承跟单方案"], ["override", overrideLabel]], stakingMode) + '</select></label>' +
                     '<label class="field route-staking-field"><span>' + amountLabel + '</span><input class="text-input route-fixed-amount" type="number" min="0.01" step="0.01" value="' + escapeHtml(stakingPolicy[routeStakeAmountKey(stakingPolicy)] ?? 10) + '"></label>' +
+                    (executionLimitSummary ? '<p class="field-hint route-execution-limits">' + escapeHtml(executionLimitSummary) + '</p>' : '') +
                     '<label class="field"><span>玩法</span><select class="text-input route-play-filter-mode">' + options([["inherit", "继承规则动作"], ["keep", "保持跟单方案"], ["matched_metric", "命中玩法"], ["fixed_metric", "固定玩法"]], playFilterMode) + '</select></label>' +
                     '<label class="field route-fixed-metric-field"><span>固定玩法</span><select class="text-input route-fixed-metric">' + options(metricOptions, playFilter.fixed_metric || "big_small") + '</select></label>' +
                     '<label class="field"><span>模板</span><select class="text-input route-template-mode">' + options([["target_default", "群组默认"], ["override", "单独模板"]], templateMode) + '</select></label>' +
@@ -1132,7 +1151,7 @@
     let labOriginRevision = 0;
     function originNode(tag, text) { const node = document.createElement(tag); if (text !== undefined) node.textContent = text; return node; }
     function originMoney(value) { return value === null || value === undefined ? '未记录' : Number(value).toFixed(2) + ' 元'; }
-    function originRisk(risk) { if (!risk?.enabled) return '关闭'; return [risk.profit_target ? '止盈 ' + originMoney(risk.profit_target) : '', risk.loss_limit ? '止损 ' + originMoney(risk.loss_limit) : '', risk.hit_rate_gate?.enabled ? '命中率低于 ' + risk.hit_rate_gate.threshold + '%（至少 ' + risk.hit_rate_gate.min_settled_count + ' 笔）' : ''].filter(Boolean).join('；') || '已启用'; }
+    function originRisk(risk) { const gate=risk?.hit_rate_gate||{}, basis=gate.basis==='financial'?'按整期盈亏':gate.basis==='prediction'?'按预测覆盖':gate.basis?'未知口径':'沿用原有口径';if (!risk?.enabled) return gate.basis?'关闭；熔断口径记录为'+basis:'关闭'; return [risk.profit_target ? '止盈 ' + originMoney(risk.profit_target) : '', risk.loss_limit ? '止损 ' + originMoney(risk.loss_limit) : '', gate.enabled ? basis+'命中率低于 ' + gate.threshold + '%（至少 ' + gate.min_settled_count + ' 笔）' : ''].filter(Boolean).join('；') || '已启用'; }
     function originStaking(p={}) {
         if (p.mode === 'win_streak_roll') return '过关 · ' + (p.structure === 'single_play' ? ((metricOptions.find(x=>x[0]===p.play_type)||[])[1] || p.play_type) + '单玩法' : '主注单双、辅注组合 · 结构 ' + (p.structure || '跟随信号')) + ' · 起始 ' + originMoney(p.base_amount) + ' · ' + p.target_streak + ' 关 · ' + (p.roll_mode === 'all_in' ? '本轮余额全押' : '链条滚动');
         if (p.mode === 'martingale') return '倍投 · 起注 ' + originMoney(p.base_stake) + ' · ' + p.multiplier + ' 倍 · ' + p.max_steps + ' 层';
@@ -1220,6 +1239,8 @@
         form.elements.daily_hit_rate_gate_enabled.checked = Boolean(dailyGate.enabled);
         form.elements.daily_hit_rate_threshold.value = String(dailyGate.threshold || 50);
         form.elements.daily_hit_rate_min_settled.value = String(dailyGate.min_settled_count || 20);
+        form.elements.daily_hit_rate_basis.value = dailyGate.basis || "";
+        form.elements.daily_stat_date_basis.value = dailyRisk.stat_date_basis || "";
         form.elements.daily_cancel_pending_jobs.checked = dailyRisk.cancel_pending_jobs !== false;
         renderSubscriptionOptions(item.subscription_ids || (state.linkedSubscriptionId ? [Number(state.linkedSubscriptionId)] : []));
         renderConditions(item.conditions || []);
@@ -1392,6 +1413,9 @@
                 template_mode: templateMode,
             };
             if (riskMode === "override") {
+                const savedGate = savedRoute.route_risk_control?.hit_rate_gate || savedRoute.risk_control?.hit_rate_gate || {};
+                const basis = card.querySelector(".route-hit-rate-basis").value || savedGate.basis;
+                const dateBasis = card.querySelector(".route-risk-date-basis").value || savedRoute.route_risk_control?.stat_date_basis;
                 route.route_risk_control = {
                     enabled: true,
                     profit_target: Number(card.querySelector(".route-profit-target").value || 0),
@@ -1400,7 +1424,9 @@
                         enabled: card.querySelector(".route-hit-rate-gate-enabled").checked,
                         threshold: Number(card.querySelector(".route-hit-rate-threshold").value || 0),
                         min_settled_count: Number(card.querySelector(".route-hit-rate-min-settled").value || 20),
+                        ...(basis ? {basis} : {}),
                     },
+                    ...(dateBasis ? {stat_date_basis: dateBasis} : {}),
                     timezone: "Asia/Shanghai",
                     cancel_pending_jobs: true,
                 };
@@ -1474,7 +1500,10 @@
                     enabled: form.elements.daily_hit_rate_gate_enabled.checked,
                     threshold: Number(form.elements.daily_hit_rate_threshold.value || 0),
                     min_settled_count: Number(form.elements.daily_hit_rate_min_settled.value || 20),
+                    ...(form.elements.daily_hit_rate_basis.value ? {basis: form.elements.daily_hit_rate_basis.value} : {}),
                 },
+                ...(form.elements.daily_stat_date_basis.value
+                    ? {stat_date_basis: form.elements.daily_stat_date_basis.value} : {}),
                 timezone: "Asia/Shanghai",
                 cancel_pending_jobs: form.elements.daily_cancel_pending_jobs.checked,
             },

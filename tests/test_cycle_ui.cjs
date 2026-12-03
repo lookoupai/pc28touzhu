@@ -120,6 +120,10 @@ async function domChecks() {
         submit(w);
         await until(() => writes.length === 1 && !d.getElementById('saveRuleBtn').disabled, 'rule saved');
         assert.deepEqual(writes[0].body.cycle_policy, {mode: 'rule', max_starts_per_day: 4, max_starts_per_window: 1, on_target: 'new_cycle', on_bust: 'close_day'});
+        assert.equal(Object.hasOwn(writes[0].body.daily_risk_control.hit_rate_gate, 'basis'), false,
+            'legacy rules without an explicit basis must not acquire one during editing');
+        assert.equal(Object.hasOwn(writes[0].body.daily_risk_control, 'stat_date_basis'), false,
+            'legacy rules without explicit settlement-date ownership must remain unchanged');
         assert.equal(form.elements.cycle_max_starts.value, '4');
         change(w, form.elements.trigger_mode, 'schedule');
         assert.equal(d.getElementById('cycleWindowQuotaField').hidden, false);
@@ -478,6 +482,17 @@ async function streakDomChecks() {
     let rule = fixtureRule(33, {
         conditions: [{type: 'miss_streak', metric: 'big_small', operator: 'lte', threshold: 0}],
         guard_groups: [{name: '附加条件', conditions: [{type: 'hit_streak', metric: 'big_small', prediction_value: '小', operator: 'gte', threshold: 2}]}],
+        daily_risk_control: {enabled: true, profit_target: 20, loss_limit: 20,
+            stat_date_basis: 'settlement',
+            hit_rate_gate: {enabled: true, threshold: 20, min_settled_count: 20, basis: 'financial'}},
+        routes: [{id: 71, delivery_target_id: 44, status: 'active', route_risk_mode: 'override',
+            route_risk_control: {enabled: true, profit_target: 10, loss_limit: 10,
+                stat_date_basis: 'trigger',
+                hit_rate_gate: {enabled: true, threshold: 30, min_settled_count: 15, basis: 'prediction'}},
+            subscription_risk_mode: 'inherit_subscription', staking_mode: 'override',
+            staking_policy: {mode: 'fixed', fixed_amount: 1, execution_limits: {version: 1,
+                initial_capital: 1000, max_stake: 500, day_transition: 'carry'}},
+            settlement_mode: 'inherit', play_filter_mode: 'fixed_metric', play_filter: {fixed_metric: 'kill_group'}}],
     });
     const writes = [];
     const dom = mountRulePage(async (requestPath, opts = {}) => {
@@ -485,6 +500,7 @@ async function streakDomChecks() {
         if (requestPath === '/api/auth/me') data = {user: {id: 1, username: 'local-test'}};
         else if (requestPath === '/api/platform/sources') data = {items: [{id: 17, name: '来源', status: 'active'}]};
         else if (requestPath === '/api/platform/subscriptions/summary') data = {items: [subscription], launch_workflow: 'explicit_start_v1'};
+        else if (requestPath === '/api/platform/delivery-targets') data = {items: [{id: 44, target_name: '测试目标', status: 'active'}]};
         else if (requestPath.startsWith('/api/platform/auto-trigger-rules')) {
             if (opts.method === 'POST') {
                 writes.push(JSON.parse(opts.body));
@@ -504,6 +520,12 @@ async function streakDomChecks() {
     try {
         await until(() => d.querySelector('.edit-rule-btn'), 'streak rules loaded');
         d.querySelector('.edit-rule-btn').click();
+        assert.equal(d.querySelector('.route-hit-rate-basis')?.value, 'prediction', 'route prediction gate remains visible while editing');
+        assert.equal(d.querySelector('.route-risk-date-basis')?.value, 'trigger', 'route date assignment remains visible while editing');
+        assert.match(d.getElementById('ruleLaunchPreview').textContent,
+            /执行预算 1000\.00 元；每份上限 500\.00 元；跨日延续/,
+            'effective inherited budget and grouped-stake limit stay visible');
+        assert.equal(d.querySelector('.route-hit-rate-basis')?.value, 'prediction', 'route prediction basis remains visible while editing');
         let row = d.querySelector('#conditionRows .condition-row');
         let guard = d.querySelector('#guardGroupRows .condition-row');
         assert.equal(row.querySelector('.condition-draw-value').value, '', 'old miss rule stays unrestricted');
@@ -528,6 +550,12 @@ async function streakDomChecks() {
         assert.equal(writes[0].guard_groups[0].conditions[0].type, 'draw_absence');
         assert.equal(writes[0].guard_groups[0].conditions[0].bet_value, '大双');
         assert.equal(writes[0].guard_groups[0].conditions[0].prediction_value, undefined);
+        assert.equal(writes[0].daily_risk_control.hit_rate_gate.basis, 'financial');
+        assert.equal(writes[0].daily_risk_control.stat_date_basis, 'settlement');
+        assert.equal(writes[0].routes[0].route_risk_control.hit_rate_gate.basis, 'prediction');
+        assert.equal(writes[0].routes[0].route_risk_control.stat_date_basis, 'trigger');
+        assert.deepEqual(writes[0].routes[0].staking_policy.execution_limits,
+            {version: 1, initial_capital: 1000, max_stake: 500, day_transition: 'carry'});
         d.querySelector('.edit-rule-btn').click();
         row = d.querySelector('#conditionRows .condition-row');
         guard = d.querySelector('#guardGroupRows .condition-row');

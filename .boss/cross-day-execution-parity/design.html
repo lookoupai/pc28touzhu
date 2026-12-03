@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>规则与实验跨日一致性设计</title>
+<style>
+:root{color-scheme:light;--ink:#172b3a;--muted:#536875;--line:#d8e1e6;--accent:#135c55;--paper:#fff;--bg:#f3f6f5}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.8 system-ui,-apple-system,"Segoe UI",sans-serif}main{max-width:1060px;margin:auto;background:var(--paper);padding:40px 44px 70px}h1{font-size:30px;line-height:1.4;margin:8px 0 14px}h2{font-size:22px;margin:36px 0 14px;border-top:1px solid var(--line);padding-top:22px}h3{font-size:18px;margin:22px 0 8px}p{margin:10px 0}small,.meta{color:var(--muted)}.lead{border-left:4px solid var(--accent);background:#eef6f2;padding:14px 20px}.table{overflow:auto}table{border-collapse:collapse;width:100%;font-size:14px;margin:14px 0}th,td{border:1px solid var(--line);padding:10px 12px;text-align:left;vertical-align:top}th{background:#eef3f5}code{font-family:ui-monospace,monospace;font-size:.9em;overflow-wrap:anywhere}li{margin:7px 0}a{color:var(--accent)}.flow{display:flex;flex-wrap:wrap;gap:10px;align-items:center}.step{padding:10px 16px;background:#eef3f5;border:1px solid var(--line);border-radius:6px}.arrow{color:var(--muted)}details{border:1px solid var(--line);padding:12px 16px;margin:18px 0}summary{cursor:pointer;font-weight:600}@media(max-width:640px){main{padding:22px 18px 45px}h1{font-size:25px}table{min-width:660px}}@media print{body{background:white}main{max-width:none;padding:0}details{break-inside:avoid}h2{break-after:avoid}tr{break-inside:avoid}}
+</style>
+<main>
+<p class="meta">2026-12-03 · 设计提案 · 已完成代码核对与隔离反例，尚未实施</p>
+<h1>让高频规则与实验使用同一套跨日执行契约</h1>
+<p class="lead">推荐统一采用<strong>开奖所属日记盈亏、实际决策日查准入、实际开轮日计次数</strong>。结果何时可见单独记录。实验和实跑共用日期、风控和状态转换函数，并以同一输入流逐期对照验收。午夜不清空在途轮次；昨日迟到结果不能封停今日的新轮。</p>
+<p>本次范围是重新设计解决方案。没有修改运行代码、规则配置、生产数据库、保存开关、服务或计划。文中的新字段、流程、门禁均为待实施内容；不能将本设计视为问题已修复。</p>
+
+<h2>1. 已确认的问题与证据</h2>
+<div class="table"><table><thead><tr><th>问题</th><th>当前证据</th><th>影响</th></tr></thead><tbody>
+<tr><td>两边“结算日”定义不同</td><td>实验 <code>rule_lab_worker._outcome</code> 使用 <code>draw.open_at</code>；实跑 <code>db_repository._settle_auto_trigger_route_progression_event</code> 的 settlement 分支使用处理时的 <code>now</code>。</td><td>23:59 开奖、次日 00:01 处理，实验与实跑会计入不同日。</td></tr>
+<tr><td>准入日期也不一致</td><td>普通实验 <code>RuleLabWorker._decisions</code> 使用目标开奖日；实跑日检查涉及当前日，路由和运行轮次还使用启动日。隔离调用已确认 23:59:40 决策、00:00:20 开奖时，普通实验取次日。</td><td>昨日已经止损时，实验可能提前使用次日准入额度；只改最终记账日期无法消除差异。</td></tr>
+<tr><td>日停止和开轮归属仍耦合</td><td><code>_apply_auto_trigger_rule_daily_risk</code>、取消待发送任务的 SQL 仍含 <code>run.stat_date</code>／<code>event.auto_trigger_stat_date</code> 条件；周期收工恢复也引用启动日。</td><td>改日账后，需要一起验证跨日旧轮能否正确停下、次日新轮是否被误伤。此项为代码路径风险，尚未宣称所有路径均已复现。</td></tr>
+<tr><td>已有验证不能证明完整等价</td><td>已有新增测试覆盖映射和实跑生命周期；跨日测试未以真实实验 worker 的同一输入完整结果作为逐期对照。</td><td>通过测试只证明指定断言成立，不能证明真实日期和入场序列一致。</td></tr>
+<tr><td>生产实验没有终态逐笔流水</td><td>存储为 <code>results_only</code>，<code>commit_step</code> 入账后删除决策；实验 1471、3092 当前均无终态明细。长期输入保留开关关闭。</td><td>历史汇总不能反推出具体下注和停轮过程。</td></tr>
+</tbody></table></div>
+<p>已有隔离反例：北京时间 12 月 2 日 23:55 发送，23:59 开奖，次日 00:01 处理；下注“大”、10 元，结果 2+4+6。两边都亏 10 元，实验在 12 月 2 日触发日止损，实跑在 12 月 3 日触发。该反例在临时库内执行，没有真实发送。之前只读抽查规则 16 的 764 笔记录，开奖日与处理日未发现不同，故不能把这一新边界直接认定为历史 23 笔差值的原因。</p>
+
+<h2>2. 口径选择</h2>
+<div class="table"><table><thead><tr><th>选择</th><th>优点</th><th>代价与结论</th></tr></thead><tbody>
+<tr><td>全部归开轮日</td><td>能复现旧规则 16 的日期方式</td><td>一轮连续跨日会不断写回旧日，不符合每天从零累计日风险的当前方向；仅保留为旧版复盘语义。</td></tr>
+<tr><td>全部归处理日</td><td>容易按服务器运行时间统计</td><td>服务延迟、重启、补结算会改每日成绩，历史实验无法知道当时未保存的处理时间；不推荐。</td></tr>
+<tr><td><strong>按开奖日记账，处理时间只留审计</strong></td><td>同一期归属稳定，可重复计算，不随 worker 调度漂移</td><td><strong>推荐</strong>。同时统一准入时钟、可见性和停止作用范围；需要两边一起改，不能单改日期赋值。</td></tr>
+</tbody></table></div>
+<p>这不是把现有实验实现直接当标准。新契约会纠正实跑处理日归账，也会纠正普通实验用未来目标开奖日提前查询日准入的行为。保留现有分钱、赔率、退本算法及已验证的金额限制，并明确版本切换。</p>
+
+<h2>3. 时间与日期必须分开</h2>
+<div class="table"><table><thead><tr><th>概念</th><th>定义</th><th>用途</th></tr></thead><tbody>
+<tr><td>开奖时间 <code>draw_open_at</code></td><td>同一期经校验的来源开奖时间，归一为 UTC</td><td><code>accounting_day = Asia/Shanghai(draw_open_at)</code>，用于日盈亏、已结算胜负、退款。</td></tr>
+<tr><td>结果可见时间 <code>result_available_at</code></td><td>系统可以使用该结果的最早时刻；实跑取实际观察证据，历史实验取来源记录的可见证据</td><td>到达该时刻后才能更新风控和后续决策，不能提前使用未来结果。</td></tr>
+<tr><td>决策时间 <code>decision_at</code></td><td>本次实际评估和派单准入的时间；同一事务传入同一时刻</td><td><code>admission_day</code> 用于决定此刻是否允许发送、开轮及续投。</td></tr>
+<tr><td>开轮时间 <code>started_at</code></td><td>第一笔有效派单创建所属轮次时的时刻</td><td>每日／每窗口开轮计次；跨日旧轮不重复扣次。</td></tr>
+<tr><td>处理时间 <code>processed_at</code></td><td>实际写库时间；原 <code>settled_at</code> 继续保留它的审计意义</td><td>排查延迟、重试、停机；不再充当新契约的日风控归属。</td></tr>
+</tbody></table></div>
+<p>零点切换为新的日账键，不执行“全局清零”。上一日的结果、未结单和停止原因保留。单轮盈亏、倍投步数、过关进度、资金预算不因零点重置。日盈亏与金融胜负采用同一 <code>accounting_day</code>；开轮次数采用 <code>start_day</code>，不再复用一个 <code>stat_date</code> 表示全部含义。</p>
+
+<h2>4. 午夜与迟到结果的明确行为</h2>
+<div class="table"><table><thead><tr><th>场景（北京时间）</th><th>统一行为</th></tr></thead><tbody>
+<tr><td>23:59 开奖，00:01 才收到</td><td>00:01 才允许更新状态，盈亏计入昨日。若触发昨日止损，封住昨日的日账；结束该结果所属的旧轮。今日新轮仍依据今日账、当前条件和未结单屏障重新准入。</td></tr>
+<tr><td>23:59 下注，00:02 开奖</td><td>发送时检查昨日的准入状态，结果记今日。午夜前已停投时不能借目标开奖日提前启用明日额度；零点后若信号仍在可投窗口，才允许重新评估。</td></tr>
+<tr><td>午夜前一轮尚未结束、没有触发止损</td><td>结清旧单后继续原轮，保留金额与进度；下一次发送检查新的准入日，不重复计算开轮次数。</td></tr>
+<tr><td>跨日旧轮的今日结算触发今日日止损</td><td>封住今日所有受该规则日风控覆盖的准入，包含昨日启动仍在运行的轮。停止的作用范围不能靠“轮次启动日等于今天”筛选。</td></tr>
+<tr><td>昨日已达到日止损</td><td>零点后不是立即发送；先解决相关未结单，再检查今日账、时段、最新条件、额度和人工停止状态。开启新轮时不继承昨日停止标记。</td></tr>
+<tr><td>过关达标／耗尽要求“当天收工”</td><td>收工归完成该期的开奖日；启动次数仍归开轮日。单轮退出则只结束所属轮次，记录作用范围，不能从“止盈”字样猜测日停或轮停。</td></tr>
+<tr><td>开奖时间缺失或来源冲突</td><td>该事件等待可信时间证据，暂停依赖其结果的后续发送；不给它悄悄填当前时间。备用源只有结果而没有开奖时间时，应补齐同一期可信时间后再结算。</td></tr>
+<tr><td>官方开奖延迟至次日</td><td>按照经确认的实际开奖时间归日，不能用事后实际开奖时间回写过去的准入决定。预测时间仅用于发送窗口，保留预测与最终时间差。</td></tr>
+</tbody></table></div>
+<p>这里的“结束旧轮”只作用于结果记录中的原始轮次 ID。历史补结算不得把新轮余额、进度或人工停止状态改掉。旧日风险行可继续补入最终结果，但不会重新开放已经停止的那一天。</p>
+
+<h2>5. 高频连续投注的执行顺序</h2>
+<div class="flow" aria-label="统一处理顺序"><span class="step">接收可见预测／开奖</span><span class="arrow">→</span><span class="step">按期结算已有下注</span><span class="arrow">→</span><span class="step">更新日账／单轮／预算</span><span class="arrow">→</span><span class="step">判断停止和恢复</span><span class="arrow">→</span><span class="step">重新评估当前可投期</span></div>
+<ol>
+<li>相关较早下注未结算或发送结果不明确时，后续投注等待。规则级日风控启用时，屏障覆盖共享这本日账的全部路由／方案；只配置路由日风控时使用路由范围。不同规则互不阻塞。</li>
+<li>同一规则、同一期、同一次触发的多路由／多腿先形成一组；组内都可执行，不能第一条 pending 就挡住同组其他腿。组结束前不进入下一期。分组包含规则、方案、路由及期号身份，不能仅靠期号去重。</li>
+<li>实跑批处理按规则及期号顺序结算。存在更早未决结果时，不能绕过它先提交后面一期，从而改变止损先后。多个方案共享规则账时，不能继续以“先处理完整方案 A，再处理方案 B”作为最终经济顺序。</li>
+<li>多腿合计盈亏完成后再更新一次整期金融胜负和过关进度。明细腿仍各自记账；金额风控覆盖实际接受的全部金额。多个投递目标保持合计规则风险，实验单目标结果只和对应目标比较，或明确模拟同样目标数量与接受结果。</li>
+<li>结算写入、幂等标记、风险行版本及停止标记在同一事务提交。准入创建任务在事务内再次检查风险版本、未结屏障和预算。执行器领取及真正发送前再次验证许可；已确认发出的单继续结算，发送中／不明的单不能当未发单释放资金。</li>
+<li>日停止按明确的 <code>scope + blocked_day</code> 撤销未发送任务的准入许可；单轮停止按 <code>runtime_run_id</code> 处理。取消操作不得再按开轮日期直接替代所有权与准入日期。</li>
+</ol>
+<p>外部发送与本地数据库不能成为一个原子事务。已经越过发送边界的任务可能在风险刚触发时仍被对端接受，必须作为在途暴露记录并结算；回放用相同接受结果重现它，不承诺任何情况下都能把日亏损精确卡在阈值。上述顺序的目标是消除系统内部不必要的抢跑和日期错配。</p>
+
+<h2>6. 共用判定内核，保留现有服务结构</h2>
+<p>继续使用现有 Python 单体、SQLite、WSGI API、原生 HTML／JavaScript 页面和 systemd workers，不新增服务、消息队列或框架。核对环境为 Python 3.12.3；项目声明 Python ≥3.8，现有代码实际语法更高，实施不借本任务扩大运行时升级范围。</p>
+<p>将日期归属、金额／命中率日风控、准入和停止作用范围提取为无数据库副作用的共享函数。实跑和实验分别负责读取输入、保存状态，使用同一内核返回的金额、日期、准入决定和状态转换。已有结算赔率模块继续复用，避免另写算法。</p>
+<div class="table"><table><thead><tr><th>位置（拟定）</th><th>职责</th></tr></thead><tbody>
+<tr><td><code>domain/execution_calendar.py</code>（新增）</td><td>可信时间解析、上海日期、准入日／开奖日／开轮日的纯函数。禁止内部读取系统时钟或缺省日期。</td></tr>
+<tr><td><code>domain/execution_risk.py</code>（新增）</td><td>输入明确的规则、作用域、日账、轮次和事件；返回允许／等待／停止、原因及作用日。金额用整数分。</td></tr>
+<tr><td><code>domain/rule_lab_risk.py</code>、<code>rule_lab_staking.py</code></td><td>适配共享契约，拆开准入日和开奖归属日；保留资金与过关模型。</td></tr>
+<tr><td><code>rule_lab_worker.py</code>、<code>services/rule_lab_store.py</code></td><td>正常均注、倍投与时段玩法统一可见性、机会时间和事件顺序；新增契约版本，旧成绩保持旧版本。</td></tr>
+<tr><td><code>services/pc28_draw_service.py</code>、<code>platform_service.py</code></td><td>沿自动结算链路传递可信开奖时间、观察时间与来源；手工结算也要使用同一期证据，不能直接绕过归属校验。</td></tr>
+<tr><td><code>executor/db_repository.py</code></td><td>幂等结算、风险日账、事务准入、多腿聚合、任务撤销和领取验证；同时覆盖显式路由和历史无路由执行路径。</td></tr>
+<tr><td><code>services/auto_trigger_service.py</code>、<code>dispatch_service.py</code>、<code>auto_trigger_cycle_service.py</code>、<code>pc28_auto_settlement_service.py</code></td><td>条件检查、日闸、周期停止与恢复接收明确日期／作用域；不在下游重新猜日期。</td></tr>
+<tr><td><code>services/rule_lab_auto_trigger.py</code> 与相关页面</td><td>转换携带完整契约和统计定义；展示生效版本、日账含义及验证状态。</td></tr>
+<tr><td><code>tests/test_cross_day_execution_parity.py</code>（新增）</td><td>通过实际实验 worker 和真实临时实跑账本进行差分回放；外部执行器使用本地模拟接受。</td></tr>
+</tbody></table></div>
+<p>普通实验目前固定“开奖前 40 秒”做判断，实跑可能更早拿到信号。新版本用于实跑对照时，必须复用相同的候选机会与截止规则，并在首次满足条件、数据已可见且窗口允许的机会评估。已有研究回测若继续使用固定 40 秒，明确标为不同调度模型，不能授予“逐期一致”结论。</p>
+
+<h2>7. 数据契约与版本</h2>
+<p>新增 <code>execution_contract_version=2</code>，明确 <code>stat_date_basis=draw</code>、<code>admission_date_basis=decision</code> 和整期胜负定义。不要悄悄把现有 <code>settlement</code> 从处理日改成开奖日。新旧版本有明确边界，但最终目标是完成全部适用规则迁移，不长期保留用户不知情的混用。</p>
+<ul>
+<li>实跑事件增加可索引的契约版本、准入日、开奖时间、最终归账日和可见时间。已有开轮归属字段保持原义；原处理时间保留。冻结的规则配置、赔率、金额计划与事件关联。</li>
+<li>新增按版本隔离的风险日账 <code>auto_trigger_risk_days</code>：作用域、用户、规则／路由、日期、金额、金融胜负、预测命中、停止原因、状态版本。唯一键包含契约版本，避免把旧处理日汇总和新开奖日汇总混在一行。</li>
+<li>已有总体／每日展示通过适配器读取对应版本；金融胜负和预测命中明确分列。多腿一期间的金融笔数只加一次；首次见到全部接受／终态信息后落账。</li>
+<li>运行轮次保留 <code>start_day</code>；停止证据另存 <code>stop_scope</code>、<code>blocked_day</code>、<code>cause_event_id</code>。更新原轮和停止今日准入是两个明确动作。</li>
+<li>规则 16、既有实验和历史日报不能因升级被改写。新的重算结果保存为新版本，并携带输入来源、输入哈希和执行契约。差分读取新旧结果时必须显示版本。</li>
+</ul>
+
+<h2>8. 没有历史流水也能验收，但不能伪造历史</h2>
+<p>保留现有“只保存实验成绩”的常态存储。增加范围明确的临时对账：只对选定的 2–3 条规则及实验保存同一份输入和逐期决策，不扩散到所有实验。建议保留 7 天，单次对账上限 50,000 条或 64 MiB，以先到者为准；容量到限时停止对账并标注证据不完整，不能静默删掉未比较记录。具体大小在实施中用样本测量后复核。</p>
+<p>逐期对账至少包含：期号、玩法／方向、目标、输入与配置哈希、条件样本截止期、可见时间、决策时间、是否下注／跳过原因、下注金额、实际接受状态、开奖日、每笔净额、有效胜负计数、单轮状态、日风控停止／恢复原因。结束后留下差异数量、首个差异位置和摘要哈希；仅摘要哈希不能代替逐期比较的通过证据。</p>
+<p>区分两类验证：</p>
+<ol>
+<li><strong>同输入离线双跑</strong>：同一批冻结预测、开奖、可见时间和模拟接受事件，分别驱动真实实验 worker 与真实临时实跑路径。逐项比较全部决定和状态，而非只检查月底净额。</li>
+<li><strong>实跑影子对照</strong>：只读捕获选定规则实际看见的输入，实验影子使用同一可见事件流。影子不发真实单；真实发送拒绝、过期、未确认分别记录。不能把当前来源的理想回测称为当时实跑的精确复现。</li>
+</ol>
+<p>对历史样本的现状：实验 1471 的 2026-10-18 至 12-02 当前来源完整性预检通过，允许在副本冻结当前来源后重算；原冻结输入已经不完整，结果只能叫“当前来源重算”。实验 3092 的完整历史预检失败，不能通过缩短区间或把缺档当无预测来假装复现；需要完整可验证的较短样本并明确起点状态，或采用新的同步采集样本。历史 23 笔差值仍需独立溯源。</p>
+
+<h2>9. 验收矩阵与发布门槛</h2>
+<div class="table"><table><thead><tr><th>类别</th><th>必须覆盖</th><th>通过条件</th></tr></thead><tbody>
+<tr><td>高频玩法</td><td>大小、单双分别均注；再加倍投、杀组、多腿过关、特殊退本。连续至少 7 个交易日、多个午夜，含长期未触发单轮停止的连续轮。</td><td>同输入同配置时，每期是否下注、方向、金额、净额、归属日、状态、停止原因一致。</td></tr>
+<tr><td>午夜边界</td><td>23:59:59、00:00:00、00:00:01；午夜前下注后开奖；午夜前开奖后处理；昨日止损后次日目标期；旧轮今日触发日停。</td><td>无错归日、提前借明日额度、次日误封或跨日重复开轮。</td></tr>
+<tr><td>迟到与重试</td><td>延迟 1 秒、2 分钟、10 分钟；乱序到达；重复回执；worker 重启；缺时间；时间冲突；缺失旧结果后补到。</td><td>无提前读取未来结果、重复入账或跳过更早未决结果；若输入可见性不同，差异可解释且不会冒充同输入等价。</td></tr>
+<tr><td>并发与作用域</td><td>规则日停／路由日停／单轮停／人工停；多方案、多目标、多腿；停止与领取发送交错。</td><td>命中正确作用范围；已发送保留、未发送重验；同一组不会自阻塞，其他规则不受影响。</td></tr>
+<tr><td>保存与迁移</td><td>创建、复用、只改名称保存、旧无路由规则、跨日未结单、规则 16 与规则 17。</td><td>契约和日期字段不丢失，旧记录不被默改，未结账户没有中途切换语义。</td></tr>
+<tr><td>线上观察</td><td>离线通过后，选定大小／单双样本进行至少 72 小时、覆盖 3 次午夜且每个玩法不少于 1,000 次候选评估的影子对照。</td><td>内部结算与风险逻辑差异为 0；外部执行差异逐项有证据。条件不够时延长观察，不能以时间到了代替通过。</td></tr>
+</tbody></table></div>
+<p>第一阶段即把已复现的两类午夜反例固化为失败测试；再改共享契约，不能调整断言去迁就现有实现。已知测试互相依赖的新旧行为要按版本分别验证。验证“同输入完全一致”与评估“真实运行接近历史回测”是两项指标，后者受真实预测到达和接受情况影响，不能承诺利润或命中率相同。</p>
+
+<h2>10. 实施与切换顺序</h2>
+<ol>
+<li><strong>建立基线</strong>：固化当前代码版本、现有规则快照、已知反例；复制必要输入到隔离目录。先完成双跑工具和当前差异清单。</li>
+<li><strong>统一核心</strong>：实现时间／日期契约和共享日风险函数；普通实验也改为实际决策日准入；对原结算金额进行回归。</li>
+<li><strong>贯穿执行链</strong>：增加事件字段与分版本日账，修复停轮、取消、领取、跨日恢复及多腿顺序。完成全部离线门禁。</li>
+<li><strong>准备上线包</strong>：数据库加法迁移在副本演练，测量索引构建和锁时间；准备可理解新字段的回退代码。代码可先部署，但未切换规则继续使用其原契约。</li>
+<li><strong>选定规则切换</strong>：明确暂停新准入，已发送旧单按旧契约结清；待本规则及其风险范围没有发送中、未确认、未结事件后，在北京自然日边界切换。跨界旧单迟迟不清则延后，不强行抹除。午夜不是升级成功条件。</li>
+<li><strong>重建实验与对照</strong>：新规则绑定新契约实验版本；规则 16 使用经核对的显式配置导入，不能因名字相同伪造实验来源。开始上述有限影子对照，完成后逐步迁移其余适用规则。</li>
+</ol>
+<p>如果必须日内切换，另行生成可审计的当日基线并标注版本边界；本方案首选等待完整日边界，避免混算。不能把旧日报重分日期后拿来继续驱动风控。回退时先阻止新准入并处理在途记录；不了解 v2 字段的旧执行器不能直接接管已运行 v2 的规则。</p>
+
+<details><summary>代码定位与现有设计参考</summary><ul>
+<li><code>src/pc28touzhu/rule_lab_worker.py</code>：<code>_outcome</code>、<code>_decisions</code>、<code>_timed_decisions</code>、<code>_settle_pending</code>。</li>
+<li><code>src/pc28touzhu/services/rule_lab_store.py</code>：<code>commit_step</code>、<code>get_experiment_detail</code>。</li>
+<li><code>src/pc28touzhu/services/rule_lab_auto_trigger.py</code>：目前直接映射 <code>stat_date_basis=settlement</code>。</li>
+<li><code>src/pc28touzhu/executor/db_repository.py</code>：<code>_apply_auto_trigger_rule_daily_risk</code>、<code>_settle_auto_trigger_route_progression_event</code>、非路由结算、<code>cancel_pending_auto_trigger_*_jobs</code>、<code>claim_ready_jobs</code>、<code>validate_execution_claim</code>。</li>
+<li><code>src/pc28touzhu/services/platform_service.py</code>：<code>collect_pending_pc28_progressions</code> 当前按订阅优先排序；<code>resolve_subscription_progression</code> 传递开奖快照。</li>
+<li><code>src/pc28touzhu/services/pc28_draw_service.py</code>：部分备用来源缺少 <code>open_time</code>，新契约不能静默回退到处理时间。</li>
+<li><code>.boss/rule-lab-result-storage/design.md</code>：结果存储与临时测试轨迹；<code>.boss/rule-lab-history-retention/prd.md</code>：输入保留与完整性。</li>
+<li><code>.boss/cycle-isolation/prd.md</code> FR-011 原有设计提到结算日，但与旧代码归属不一致；本方案以明确新契约消除歧义。</li>
+</ul></details>
+</main></html>

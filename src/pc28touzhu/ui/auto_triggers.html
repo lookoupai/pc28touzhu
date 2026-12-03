@@ -152,9 +152,25 @@
                                     <span>熔断最少实赔＋全亏单数（不含回本）</span>
                                     <input class="text-input" name="daily_hit_rate_min_settled" type="number" min="1" step="1" value="20">
                                 </label>
+                                <label class="field">
+                                    <span>命中率统计口径</span>
+                                    <select class="text-input" name="daily_hit_rate_basis">
+                                        <option value="">沿用原有口径</option>
+                                        <option value="financial">按整期盈亏</option>
+                                        <option value="prediction">按预测覆盖</option>
+                                    </select>
+                                </label>
+                                <label class="field">
+                                    <span>日风控日期归属</span>
+                                    <select class="text-input" name="daily_stat_date_basis">
+                                        <option value="">沿用原有开轮日期</option>
+                                        <option value="trigger">按开轮日期</option>
+                                        <option value="settlement">按结算日期</option>
+                                    </select>
+                                </label>
                                 <label class="check-row">
                                     <input name="daily_hit_rate_gate_enabled" type="checkbox">
-                                    <span>当日实赔＋全亏满N单且实赔命中率低于阈值时，今日停止触发（回本不计入，次日自动恢复）</span>
+                                    <span>当日有效结算达到最少笔数后，按所选统计口径判断命中率；低于阈值时今日停止触发（次日自动恢复）</span>
                                 </label>
                                 <label class="check-row">
                                     <input name="daily_cancel_pending_jobs" type="checkbox" checked>

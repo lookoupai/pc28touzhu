@@ -1,0 +1,250 @@
+{
+  "environment": {
+    "PYTHONPATH": "src"
+  },
+  "waves": [
+    {
+      "id": "W1-lifecycle",
+      "title": "过关风控生命周期",
+      "scope": "T-01",
+      "writeSet": [
+        "src/pc28touzhu/services/auto_trigger_cycle_service.py",
+        "src/pc28touzhu/services/pc28_auto_settlement_service.py",
+        "tests/test_cycle_risk_parity.py"
+      ],
+      "redTests": [
+        [
+          "python3",
+          "-m",
+          "unittest",
+          "tests.test_cycle_risk_parity",
+          "-q"
+        ]
+      ],
+      "greenGates": [
+        [
+          "python3",
+          "-m",
+          "unittest",
+          "tests.test_cycle_risk_parity",
+          "tests.test_cycle_runtime",
+          "tests.test_cycle_qa",
+          "tests.test_cycle_recovery_qa",
+          "-q"
+        ]
+      ],
+      "contractRows": [
+        "CM-1",
+        "CM-2"
+      ],
+      "stopCondition": "人工/迁移阻塞被自动恢复、在途腿被新轮接管或单轮风控误用爆仓动作时停止。",
+      "dependsOn": [],
+      "status": "passed"
+    },
+    {
+      "id": "W2-contracts",
+      "title": "可选资金约束和统计口径",
+      "scope": "T-02",
+      "writeSet": [
+        "src/pc28touzhu/domain/subscription_strategy.py",
+        "src/pc28touzhu/domain/win_streak_roll.py",
+        "src/pc28touzhu/domain/auto_trigger_funding.py",
+        "tests/test_auto_trigger_funding.py"
+      ],
+      "redTests": [
+        [
+          "python3",
+          "-m",
+          "unittest",
+          "tests.test_auto_trigger_funding",
+          "-q"
+        ]
+      ],
+      "greenGates": [
+        [
+          "python3",
+          "-m",
+          "unittest",
+          "tests.test_auto_trigger_funding",
+          "tests.test_win_streak_roll",
+          "tests.test_generic_roll",
+          "-q"
+        ]
+      ],
+      "contractRows": [
+        "CM-3",
+        "CM-4"
+      ],
+      "stopCondition": "旧无字段配置输出变化或非法数值被接受时停止。",
+      "dependsOn": [],
+      "status": "passed"
+    },
+    {
+      "id": "W3-ledger-promotion-ui",
+      "title": "账本、转换及页面",
+      "scope": "T-03,T-05,T-06",
+      "writeSet": [
+        "src/pc28touzhu/executor/db_repository.py",
+        "src/pc28touzhu/services/rule_lab_auto_trigger.py",
+        "src/pc28touzhu/services/auto_trigger_service.py",
+        "src/pc28touzhu/ui/rule_lab_auto_trigger.js",
+        "src/pc28touzhu/ui/auto_triggers.js",
+        "tests/test_auto_trigger_funded_ledger.py",
+        "tests/test_rule_lab_auto_trigger_parity.py",
+        "tests/test_rule_lab_auto_trigger_parity_ui.cjs"
+      ],
+      "redTests": [
+        [
+          "python3",
+          "-m",
+          "unittest",
+          "tests.test_auto_trigger_funded_ledger",
+          "tests.test_rule_lab_auto_trigger_parity",
+          "-q"
+        ],
+        [
+          "node",
+          "tests/test_rule_lab_auto_trigger_parity_ui.cjs"
+        ]
+      ],
+      "greenGates": [
+        [
+          "python3",
+          "-m",
+          "unittest",
+          "tests.test_auto_trigger_funded_ledger",
+          "tests.test_rule_lab_auto_trigger_parity",
+          "tests.test_rule_lab_auto_trigger",
+          "tests.test_rule_lab_auto_trigger_reuse",
+          "tests.test_rule_lab_auto_trigger_api",
+          "tests.test_rule_lab_auto_trigger_qa",
+          "-q"
+        ],
+        [
+          "node",
+          "tests/test_rule_lab_auto_trigger_parity_ui.cjs"
+        ],
+        [
+          "node",
+          "tests/test_rule_lab_auto_trigger_ui.cjs"
+        ]
+      ],
+      "contractRows": [
+        "CM-3",
+        "CM-4",
+        "CM-5",
+        "CM-6",
+        "CM-7",
+        "CM-8"
+      ],
+      "stopCondition": "预算重复扣款、预览不能创建目标样本、保存丢字段或现有规则回归时停止。",
+      "dependsOn": [
+        "W2-contracts"
+      ],
+      "status": "passed"
+    },
+    {
+      "id": "W4-dispatch",
+      "title": "派单资金约束集成",
+      "scope": "T-04;T-01按owner补接口",
+      "writeSet": [
+        "src/pc28touzhu/services/dispatch_service.py",
+        "tests/test_auto_trigger_funded_dispatch.py"
+      ],
+      "redTests": [
+        [
+          "python3",
+          "-m",
+          "unittest",
+          "tests.test_auto_trigger_funded_dispatch",
+          "-q"
+        ]
+      ],
+      "greenGates": [
+        [
+          "python3",
+          "-m",
+          "unittest",
+          "tests.test_auto_trigger_funded_dispatch",
+          "tests.test_group_dispatch",
+          "tests.test_generic_roll",
+          "tests.test_cycle_runtime",
+          "tests.test_rule_lab_auto_trigger_parity",
+          "-q"
+        ]
+      ],
+      "contractRows": [
+        "CM-1",
+        "CM-2",
+        "CM-4",
+        "CM-5"
+      ],
+      "stopCondition": "超过限额或余额仍产生任务、跨路由污染、重复请求消耗预算时停止。",
+      "dependsOn": [
+        "W1-lifecycle",
+        "W3-ledger-promotion-ui"
+      ],
+      "status": "passed"
+    },
+    {
+      "id": "W5-acceptance",
+      "title": "隔离完整流程验收",
+      "scope": "T-07与根代理",
+      "writeSet": [
+        ".boss/lab-auto-trigger-parity/qa-report.md"
+      ],
+      "redTests": [],
+      "greenGates": [
+        [
+          "python3",
+          "-m",
+          "unittest",
+          "tests.test_cycle_risk_parity",
+          "tests.test_auto_trigger_funding",
+          "tests.test_auto_trigger_funded_ledger",
+          "tests.test_auto_trigger_funded_dispatch",
+          "tests.test_rule_lab_auto_trigger_parity",
+          "tests.test_rule_lab_auto_trigger_reuse",
+          "tests.test_rule_lab_auto_trigger_qa",
+          "-q"
+        ],
+        [
+          "node",
+          "tests/test_rule_lab_auto_trigger_browser.cjs"
+        ],
+        [
+          "node",
+          "tests/test_cycle_ui.cjs"
+        ],
+        [
+          "node",
+          "tests/test_rule_lab_auto_trigger_parity_ui.cjs"
+        ],
+        [
+          "node",
+          "tests/test_rule_lab_auto_trigger_ui.cjs"
+        ],
+        [
+          "git",
+          "diff",
+          "--check"
+        ]
+      ],
+      "contractRows": [
+        "CM-1",
+        "CM-2",
+        "CM-3",
+        "CM-4",
+        "CM-5",
+        "CM-6",
+        "CM-7",
+        "CM-8"
+      ],
+      "stopCondition": "任一行为回归失败不可交付；严禁真实库写入、真实发送和部署。",
+      "dependsOn": [
+        "W4-dispatch"
+      ],
+      "status": "passed"
+    }
+  ]
+}
