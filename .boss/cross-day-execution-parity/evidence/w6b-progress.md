@@ -11,8 +11,8 @@
 
 初次实际七日大小单双各2880候选无差异，394.702秒；此证据未包含方向/腿明细与单轮原因，最终应由完善版重新生成覆盖。
 
-独立review发现相反方向可被旧比较字段忽略（P1验收漏洞），已将metric/bet_value/planned_legs列为必需；缺字段 incomplete，相反方向 different。方向和腿从实验实际决策/context、实跑实际signal/event snapshot读取。新增反例和四玩法/退款/可见条件/延迟重启门禁17通过0失败0跳过，36.411秒。最终完整七日证据运行中：`/tmp/pc28-cross-day-final-evidence`。
+独立review发现相反方向可被旧比较字段忽略（P1验收漏洞），已将metric/bet_value/planned_legs列为必需；缺字段 incomplete，相反方向 different。方向和腿从实验实际决策/context、实跑实际signal/event snapshot读取。新增反例和四玩法/退款/可见条件/延迟重启门禁17通过0失败0跳过，36.411秒。最终完整七日证据已通过（399.915s、5760候选零差异）：`/tmp/pc28-cross-day-final-evidence`。
 
 ## 独立审查
 
-contract_review再次只读检查，原late-delivered诊断1通过，额外4项计账/人工停/route隔离通过，5.106秒。确认两条真实链路、只读捕获、历史缺失不伪报通过；未下注具体原因范围限制如上。无需把内部不同reason标识强行当成接受行为差异。最终验证后更新qa-report。
+contract_review再次只读检查，原late-delivered诊断1通过，额外4项计账/人工停/route隔离通过，5.106秒。确认两条真实链路、只读捕获、历史缺失不伪报通过；未下注具体原因范围限制如上。无需把内部不同reason标识强行当成接受行为差异。最终稳定覆盖门禁66通过，主回归1879通过/0失败/2跳过，详见qa-report。

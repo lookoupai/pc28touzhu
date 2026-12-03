@@ -492,10 +492,36 @@
         "CM7"
       ],
       "stopCondition": "任何红测仅导入失败、绿门禁失败、日期/金额/状态差分、未声明写集或生产写入/真实发送时停止本波并修复；不得宣布上线。",
-      "status": "pending",
+      "status": "passed",
       "confirmedIntegrationFindings": [
         "持续运行的普通轮次被重新记触发，刷新冷却导致闭轮后入场差异",
-        "单轮金额风控关闭 v2 route runtime 后未同步过关 cycle 状态"
+        "单轮金额风控关闭 v2 route runtime 后未同步过关 cycle 状态",
+        "超时void后合法迟到回执须重开整期风险组",
+        "比较必须包含真实玩法、方向与各腿金额"
+      ],
+      "rootVerification": {
+        "codeCommit": "6b70ae7",
+        "fullTests": 1881,
+        "fullPassed": 1879,
+        "fullSkipped": 2,
+        "fullFailed": 0,
+        "fullExitCode": 0,
+        "fullSeconds": 696.08,
+        "newTests": 19,
+        "sevenDayCandidates": 5760,
+        "sevenDayDifferences": 0,
+        "sevenDaySeconds": 399.915,
+        "changedLineCoverage": 90.93,
+        "newCoreCoverage": 94.94
+      },
+      "independentReview": "evidence/independent-final-review.md",
+      "evidence": [
+        "evidence/w6a-red.log",
+        "evidence/w6a-root-green.log",
+        "evidence/w6-full-final.log",
+        "evidence/w6-supplement-final.log",
+        "evidence/w6-seven-day-final.log",
+        "evidence/pc28-cross-day-final-coverage-summary.json"
       ]
     }
   ]
