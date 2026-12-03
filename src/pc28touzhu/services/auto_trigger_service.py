@@ -289,6 +289,13 @@ def _normalize_action(value: Any) -> dict:
 
 def _normalize_daily_risk_control(value: Any) -> dict:
     payload = value if isinstance(value, dict) else {}
+    from pc28touzhu.domain.execution_calendar import normalize_execution_contract
+    execution_contract = normalize_execution_contract(payload)
+    if execution_contract.get('execution_contract_version') == 2:
+        from pc28touzhu.domain.execution_risk import daily_stop_reason
+        # Validate raw v2 inputs before legacy coercion can clamp or round them.
+        daily_stop_reason(payload, net_cents=0, hit_count=0, miss_count=0,
+                          financial_hit_count=0, financial_miss_count=0)
     enabled = bool(payload.get("enabled", False))
     profit_target = max(0.0, _round_money(payload.get("profit_target")))
     loss_limit = max(0.0, _round_money(payload.get("loss_limit")))
@@ -306,11 +313,7 @@ def _normalize_daily_risk_control(value: Any) -> dict:
         "timezone": timezone_name,
         "cancel_pending_jobs": bool(payload.get("cancel_pending_jobs", True)),
     }
-    if "stat_date_basis" in payload:
-        basis = payload["stat_date_basis"]
-        if basis not in {"trigger", "settlement"}:
-            raise ValueError("daily_risk_control.stat_date_basis 仅支持 trigger 或 settlement")
-        result["stat_date_basis"] = basis
+    result.update(execution_contract)
     return result
 
 

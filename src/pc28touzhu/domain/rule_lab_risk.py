@@ -4,6 +4,7 @@ from __future__ import annotations
 import copy
 from decimal import Decimal
 
+from pc28touzhu.domain.execution_calendar import EXECUTION_CONTRACT_FIELDS, normalize_execution_contract
 from pc28touzhu.domain.subscription_strategy import hit_rate_gate_stop_reason
 
 
@@ -56,13 +57,14 @@ def _control(value, *, day=False):
 def normalize_risk_policy(value, *, allow_natural_exit=False):
     if value is None:
         return dict(version=1,mode='legacy')
-    p=_object(value,('version','mode','round','day','additional_day_guards','cooldown_issues','source'),'风控')
+    p=_object(value,('version','mode','round','day','additional_day_guards','cooldown_issues','source')+EXECUTION_CONTRACT_FIELDS,'风控')
+    execution_contract=normalize_execution_contract(p,allow_legacy_bases=False)
     if type(p.get('version',1)) is not int or p.get('version',1)!=1 or p.get('mode') not in ('legacy','round'):
         raise ValueError('风控版本或模式无效')
     if p['mode']=='legacy':
-        if set(p)-{'version','mode'}:
+        if set(p)-{'version','mode',*EXECUTION_CONTRACT_FIELDS}:
             raise ValueError('逐期对照模式不能混入按轮风控')
-        return dict(version=1,mode='legacy')
+        return dict(version=1,mode='legacy',**execution_contract)
     guards=p.get('additional_day_guards',[])
     if not isinstance(guards,list) or len(guards)>1:
         raise ValueError('最多保留一套附加规则日保护')
@@ -81,6 +83,7 @@ def normalize_risk_policy(value, *, allow_natural_exit=False):
     controls=[result['round'],result['day']]+result['additional_day_guards']
     if not allow_natural_exit and not any(c['enabled'] and any(c[k]>0 for k in ('profit_target','loss_limit','max_bets')) for c in controls):
         raise ValueError('尚未设置退出条件：请启用至少一项单轮或日止盈、止损、最多下注')
+    result.update(execution_contract)
     return result
 
 
