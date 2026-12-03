@@ -1,0 +1,106 @@
+{
+  "observation_default_off": true,
+  "/rule-lab": {
+    "status": 200,
+    "bytes": 51286,
+    "sha256": "0e52e3db0f7dcb06d6b51ee460b9cdb196a1525af56cd0c98da09b594effef38"
+  },
+  "/assets/execution_observation.js": {
+    "status": 200,
+    "bytes": 19745,
+    "sha256": "cfbb65fffc1ad5fc8f595a238f5a5938ea12fae1c1849380f50d68f3acd744ab"
+  },
+  "/assets/rule_lab.css": {
+    "status": 200,
+    "bytes": 35135,
+    "sha256": "a3be77fc52c6c56fae9bd717e16e71a43eb37232c7b26c7a62107a68b46282f2"
+  },
+  "trial_lease_count": 0,
+  "rules": [
+    {
+      "id": 4,
+      "status": "active",
+      "execution_contract_version": 1
+    },
+    {
+      "id": 5,
+      "status": "active",
+      "execution_contract_version": 1
+    },
+    {
+      "id": 6,
+      "status": "active",
+      "execution_contract_version": 1
+    },
+    {
+      "id": 7,
+      "status": "active",
+      "execution_contract_version": 1
+    },
+    {
+      "id": 8,
+      "status": "active",
+      "execution_contract_version": 1
+    },
+    {
+      "id": 9,
+      "status": "active",
+      "execution_contract_version": 1
+    },
+    {
+      "id": 10,
+      "status": "active",
+      "execution_contract_version": 1
+    },
+    {
+      "id": 11,
+      "status": "active",
+      "execution_contract_version": 1
+    },
+    {
+      "id": 12,
+      "status": "active",
+      "execution_contract_version": 1
+    },
+    {
+      "id": 13,
+      "status": "active",
+      "execution_contract_version": 1
+    },
+    {
+      "id": 14,
+      "status": "active",
+      "execution_contract_version": 1
+    },
+    {
+      "id": 15,
+      "status": "active",
+      "execution_contract_version": 1
+    },
+    {
+      "id": 16,
+      "status": "active",
+      "execution_contract_version": 1
+    },
+    {
+      "id": 17,
+      "status": "active",
+      "execution_contract_version": 1
+    }
+  ],
+  "services": {
+    "pc28touzhu-source-sync.service": "active",
+    "pc28touzhu-auto-trigger.service": "active",
+    "pc28touzhu-telegram-executor@executor-001.service": "active",
+    "pc28touzhu-pc28-auto-settlement.service": "active",
+    "pc28touzhu-rule-lab.service": "active",
+    "pc28touzhu-alert-notifier.service": "active",
+    "pc28touzhu-telegram-bot.service": "active",
+    "pc28touzhu-telegram-report.service": "active",
+    "pc28touzhu-platform.service": "active"
+  },
+  "lab_resource_limit": [
+    "CPUQuotaPerSecUSec=1s",
+    "MemoryMax=268435456"
+  ]
+}
