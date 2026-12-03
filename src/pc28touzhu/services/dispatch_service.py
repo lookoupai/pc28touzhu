@@ -6,6 +6,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Dict
 
 from pc28touzhu.domain.auto_trigger_cycle import auto_roll_policy
+from pc28touzhu.domain.auto_trigger_funding import evaluate_execution_limits
 from pc28touzhu.domain.pc28_play_filter import PLAY_FILTER_KEYS_BY_METRIC, strategy_matches_signal
 from pc28touzhu.domain.pc28_group_play import group_selection_for_signal, group_stake_legs
 from pc28touzhu.domain.roll_play import SINGLE_PLAY
@@ -321,6 +322,53 @@ def _route_is_stopped(repository: Any, *, route: Dict[str, Any], user_id: int, s
     return str(stat.get("status") or "") == "stopped"
 
 
+def _execution_limit_verdict(
+    repository: Any,
+    strategy: Dict[str, Any],
+    *,
+    user_id: int,
+    subscription_id: int,
+    auto_trigger_context: Dict[str, Any] | None,
+    route_id: int | None,
+    planned_amount: float,
+    base_amount: float = 0,
+    starting: bool = False,
+    stake_units: int = 1,
+    planned_legs: list[dict] | None = None,
+) -> dict:
+    """Enforce an opt-in budget exactly where an automatic route creates its bet."""
+    limits = (strategy.get("staking_policy") or {}).get("execution_limits")
+    if not limits:
+        return {"allowed": True, "reason": ""}
+    context = auto_trigger_context if isinstance(auto_trigger_context, dict) else {}
+    rule_id = int(context.get("rule_id") or 0)
+    if rule_id <= 0 or route_id is None:
+        return {"allowed": False, "reason": "execution_limits_require_automatic_route"}
+    if not hasattr(repository, "get_auto_trigger_execution_funding_ledger"):
+        raise RuntimeError("automatic finite budget requires the transactional execution ledger")
+    to_cents = lambda value: int(round(float(value) * 100))
+    ledger = repository.get_auto_trigger_execution_funding_ledger(
+        user_id=int(user_id), rule_id=rule_id, subscription_id=int(subscription_id),
+        route_id=int(route_id), initial_capital_cents=to_cents(limits["initial_capital"]))
+    verdict = evaluate_execution_limits(
+        limits, available_cents=int(ledger["available_cents"]),
+        planned_amount_cents=to_cents(planned_amount),
+        base_amount_cents=to_cents(base_amount), starting=bool(starting),
+        stake_units=int(stake_units),
+    )
+    if not verdict["allowed"]:
+        return verdict
+    for leg in planned_legs or []:
+        leg_verdict = evaluate_execution_limits(
+            limits, available_cents=int(ledger["available_cents"]),
+            planned_amount_cents=to_cents(leg["amount"]), base_amount_cents=0,
+            starting=False, stake_units=int(leg["units"]),
+        )
+        if not leg_verdict["allowed"]:
+            return leg_verdict
+    return verdict
+
+
 def _route_subscription_is_stopped(
     repository: Any,
     *,
@@ -525,6 +573,9 @@ def _dispatch_signal_for_auto_trigger_routes(
                 subscription_id=int(subscription_id), user_id=user_id, route_id=route_id)
             if roll_state and int(roll_state.get("rule_run_id") or 0) == int(route_rule_run_id or 0):
                 strategy = dict((roll_state.get("policy") or {}).get("_strategy_snapshot") or strategy)
+        if (strategy.get("staking_policy") or {}).get("execution_limits") and not auto_trigger_context.get("rule_id"):
+            _skip_route(route, "execution_limits_require_automatic_route")
+            continue
         # 玩法不一致时按路由固定玩法在同期号内换选信号：触发选单取的是“最新一条”，
         # 逐期发多种玩法的源会拿到非路由玩法（如最新是组合、路由只收单双），
         # 同期里通常有匹配玩法的信号，换选即可派单；换不到才按玩法不匹配跳过。
@@ -629,6 +680,18 @@ def _dispatch_signal_for_auto_trigger_routes(
                 route_signal,
                 current_step=int(progression_state.get("current_step") or 1),
             )
+            limit_verdict = _execution_limit_verdict(
+                repository, strategy, user_id=user_id, subscription_id=int(subscription_id),
+                auto_trigger_context=auto_trigger_context, route_id=route_id,
+                planned_amount=float(stake_plan_preview["amount"]),
+                base_amount=float(stake_plan_preview.get("base_stake") or stake_plan_preview["amount"]),
+                starting=int(stake_plan_preview.get("current_step") or 1) <= 1,
+                stake_units=int((stake_plan_preview.get("group_play") or {}).get("unit_count") or 1),
+            )
+            if not limit_verdict["allowed"]:
+                _skip_route(route, str(limit_verdict["reason"]),
+                            planned_amount=float(stake_plan_preview["amount"]))
+                continue
             settlement_policy = resolve_settlement_runtime_policy(strategy, route_signal.get("normalized_payload"))
             progression_event = repository.create_progression_event_record(
                 subscription_id=int(subscription_id),
@@ -945,6 +1008,56 @@ def _dispatch_win_streak_roll_legs(
             "created_count": 0, "existing_count": 0, "skipped_count": 1,
             "skip_reason": "cycle_insufficient_stake", "jobs": [],
         }
+    execution_limits = (strategy.get("staking_policy") or {}).get("execution_limits")
+    if execution_limits:
+        planned_legs = []
+        for key in ("main", "aux"):
+            leg = plan.get(key)
+            if not isinstance(leg, dict):
+                continue
+            group = group_selection_for_signal(leg)
+            planned_legs.append({
+                "amount": float(leg.get("stake") or 0),
+                "units": int((group or {}).get("unit_count") or 1),
+            })
+        verdict = _execution_limit_verdict(
+            repository, strategy, user_id=int(user_id), subscription_id=int(subscription_id),
+            auto_trigger_context=auto_trigger_context, route_id=route_id,
+            planned_amount=float(plan["stake_total"]),
+            base_amount=float(policy.get("base_amount") or 0),
+            starting=int(state.get("periods") or 0) == 0,
+            stake_units=sum(int(leg["units"]) for leg in planned_legs),
+            planned_legs=planned_legs,
+        )
+        if not verdict["allowed"]:
+            reason = str(verdict.get("reason") or "insufficient_next_stake")
+            if automatic and route_id and route_rule_run_id and state_row:
+                stopped_state = {
+                    **state,
+                    "status": "stopped",
+                    "stop_reason": reason,
+                    "last_cycle_stop_reason": reason,
+                }
+                repository.upsert_auto_trigger_cycle_state(
+                    **cycle_owner, rule_run_id=int(route_rule_run_id), state=stopped_state,
+                    policy=policy, pending_plan=None,
+                )
+                close_runtime = getattr(repository, "stop_auto_trigger_route_round_runtime", None)
+                if callable(close_runtime):
+                    close_runtime(
+                        user_id=int(user_id), rule_id=int(automatic_rule_id),
+                        subscription_id=int(subscription_id), route_id=int(route_id),
+                        rule_run_id=int(route_rule_run_id), end_reason=reason,
+                    )
+                from pc28touzhu.services.auto_trigger_cycle_service import finish_roll_session
+                finish_roll_session(repository, {
+                    **state_row, **stopped_state,
+                    "rule_id": int(automatic_rule_id), "subscription_id": int(subscription_id),
+                    "route_id": int(route_id), "user_id": int(user_id),
+                    "rule_run_id": int(route_rule_run_id),
+                }, completed_issue_no=str(signal.get("issue_no") or ""))
+            return {"created_count": 0, "existing_count": 0, "skipped_count": 1,
+                    "skip_reason": reason, "jobs": []}
     settlement_policy = resolve_settlement_runtime_policy(strategy, signal.get("normalized_payload"))
     settlement_rule_id = str(settlement_policy.get("settlement_rule_id") or "")
 
@@ -1249,6 +1362,11 @@ def _dispatch_signal(
         strategy = strategy or {}
         subscription_id = int(candidate["subscription_id"])
         resolved_auto_trigger_context = _resolve_auto_trigger_context(repository, candidate, auto_trigger_context)
+        if (strategy.get("staking_policy") or {}).get("execution_limits") and not resolved_auto_trigger_context:
+            # A finite experimental budget has no manual-subscription ledger.
+            # Fail closed instead of silently wagering without its limits.
+            skipped_count += 1
+            continue
         if not _target_allows_dispatch(
             repository, int(candidate["delivery_target_id"]), from_rule=bool(resolved_auto_trigger_context),
         ):

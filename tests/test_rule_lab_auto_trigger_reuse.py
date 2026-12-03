@@ -41,7 +41,8 @@ class ReuseExperimentTests(PromotionFixture):
         self.assertEqual(p['draft']['subscription_mode'], 'reuse')
         self.assertEqual(p['draft']['subscription_id'], sub['id'])
         self.assertEqual(p['draft']['max_starts_per_day'], 0)
-        self.assertEqual(p['draft']['day_risk']['hit_rate_gate'], dict(enabled=True, threshold=20, min_settled_count=20))
+        self.assertEqual(p['draft']['day_risk']['hit_rate_gate'],
+                         dict(enabled=True, threshold=20, min_settled_count=20, basis='financial'))
         self.assertTrue(p['draft']['day_risk']['enabled'])
 
     def test_reuse_creates_only_rule_and_snapshots_effective_execution(self):

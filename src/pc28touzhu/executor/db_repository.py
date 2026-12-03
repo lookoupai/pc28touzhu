@@ -9,6 +9,7 @@ import sqlite3
 import secrets
 import hashlib
 import math
+from decimal import Decimal
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Optional
@@ -1532,6 +1533,123 @@ class DatabaseRepository:
             WHERE rule_id=? AND subscription_id=? AND route_id=? AND user_id=?''',
             (int(rule_id), int(subscription_id), int(route_id), int(user_id)))
         return {**self._normalize_cycle_state_row(row), 'scope': 'auto'} if row else None
+
+    def get_auto_trigger_execution_funding_ledger(self, *, user_id: int, rule_id: int,
+                                                   subscription_id: int, route_id: int,
+                                                   initial_capital_cents: int) -> dict:
+        """Rebuild a route-scoped finite budget inside the dispatch transaction.
+
+        Uncertain sends reserve their original stake until the same terminal
+        delivery proof used by cycle recovery establishes that no bet exists.
+        Manual subscriptions and other automatic routes are deliberately absent.
+        """
+        if self._transaction_connection is None:
+            raise ValueError('自动资金准入必须在派单事务内读取')
+        if type(initial_capital_cents) is not int or initial_capital_cents <= 0:
+            raise ValueError('自动资金起始预算须为正分值整数')
+        self._validate_auto_cycle_owner(rule_id=rule_id, subscription_id=subscription_id,
+                                        route_id=route_id, user_id=user_id)
+        conn = self._transaction_connection
+        rows = conn.execute('''SELECT * FROM subscription_progression_events
+            WHERE user_id=? AND auto_trigger_rule_id=? AND subscription_id=? AND auto_trigger_route_id=?
+            ORDER BY id''', (int(user_id), int(rule_id), int(subscription_id), int(route_id))).fetchall()
+        settled_net_cents = 0
+        reserved_cents = 0
+        for raw in rows:
+            event = dict(raw)
+            if event.get('status') == 'settled':
+                settled_net_cents += int(round(Decimal(str(event.get('net_delta') or 0)) * 100))
+            elif not self._cycle_event_terminal(conn, event):
+                reserved_cents += int(round(Decimal(str(event.get('stake_amount') or 0)) * 100))
+        return dict(initial_capital_cents=int(initial_capital_cents), settled_net_cents=settled_net_cents,
+                    reserved_cents=reserved_cents,
+                    available_cents=int(initial_capital_cents) + settled_net_cents - reserved_cents,
+                    event_count=len(rows))
+
+    def stop_auto_trigger_route_round_runtime(self, *, user_id: int, rule_id: int,
+                                               subscription_id: int, route_id: int,
+                                               rule_run_id: int, end_reason: str) -> dict:
+        """Close only one empty active route runtime after a finite limit denial.
+
+        This is a round terminal, not daily risk. It never touches accumulated
+        financial totals, parent runs, another route, or unresolved bet events.
+        Callers run it in the dispatch write transaction before finishing the
+        corresponding rollover session.
+        """
+        if self._transaction_connection is None:
+            raise ValueError('单轮派单限制必须在事务内收口')
+        if end_reason not in {'stake_limit', 'insufficient_base',
+                              'insufficient_next_stake', 'insufficient_allocation'}:
+            raise ValueError('自动过关资金收口原因无效')
+        self._validate_auto_cycle_owner(rule_id=rule_id, subscription_id=subscription_id,
+                                        route_id=route_id, user_id=user_id, rule_run_id=rule_run_id)
+        conn = self._transaction_connection
+        pending = conn.execute('''SELECT * FROM subscription_progression_events
+            WHERE user_id=? AND auto_trigger_rule_id=? AND auto_trigger_rule_run_id=?
+              AND subscription_id=? AND auto_trigger_route_id=? AND status IN ('pending','placed')''',
+            (int(user_id), int(rule_id), int(rule_run_id), int(subscription_id), int(route_id))).fetchall()
+        if any(not self._cycle_event_terminal(conn, dict(event)) for event in pending):
+            raise ValueError('仍有未终态投注，不能因资金限制关闭过关轮')
+        row = conn.execute('''SELECT id,status,net_profit FROM auto_trigger_route_subscription_runtime_runs
+            WHERE user_id=? AND rule_id=? AND auto_trigger_rule_run_id=? AND subscription_id=?
+              AND route_id=? AND status='active' ORDER BY id DESC LIMIT 1''',
+            (int(user_id), int(rule_id), int(rule_run_id), int(subscription_id), int(route_id))).fetchone()
+        if row is None:
+            return {'closed': False, 'reason': 'route_runtime_not_active'}
+        stamp = _utc_now_iso()
+        conn.execute('''UPDATE auto_trigger_route_subscription_runtime_runs SET status='closed',
+            ended_at=COALESCE(ended_at,?),end_reason=?,updated_at=? WHERE id=? AND status='active' ''',
+            (stamp, end_reason, stamp, int(row['id'])))
+        return {'closed': True, 'runtime_run_id': int(row['id']),
+                'end_reason': end_reason, 'net_profit': _round_money(row['net_profit'])}
+
+    def get_auto_trigger_financial_hit_counts(self, *, user_id: int, rule_id: int,
+                                               stat_date: str, route_id: int | None = None,
+                                               stat_date_basis: str = 'trigger') -> dict:
+        """Derive financial win/loss counts without changing prediction reports."""
+        if stat_date_basis not in {'trigger', 'settlement'}:
+            raise ValueError('资金统计日期口径无效')
+        date_filter = ('date(settled_at, \'+8 hours\')=?' if stat_date_basis == 'settlement'
+                       else 'auto_trigger_stat_date=?')
+        where = ['user_id=?', 'auto_trigger_rule_id=?', date_filter, "status='settled'"]
+        params: list[Any] = [int(user_id), int(rule_id), str(stat_date)]
+        if route_id is not None:
+            route = self._fetch_one('SELECT id FROM auto_trigger_rule_routes WHERE id=? AND rule_id=? AND user_id=?',
+                                    (int(route_id), int(rule_id), int(user_id)))
+            if not route:
+                raise ValueError('资金风控路由归属不匹配')
+            where.append('auto_trigger_route_id=?')
+            params.append(int(route_id))
+        row = self._fetch_one('''SELECT
+            COALESCE(SUM(CASE WHEN net_delta>0 THEN 1 ELSE 0 END),0) financial_hit_count,
+            COALESCE(SUM(CASE WHEN net_delta<0 THEN 1 ELSE 0 END),0) financial_miss_count,
+            COALESCE(SUM(CASE WHEN net_delta=0 THEN 1 ELSE 0 END),0) financial_refund_count,
+            COUNT(*) financial_settled_count
+            FROM subscription_progression_events WHERE ''' + ' AND '.join(where), tuple(params)) or {}
+        return {key: int(row.get(key) or 0) for key in
+                ('financial_hit_count','financial_miss_count','financial_refund_count','financial_settled_count')}
+
+    @staticmethod
+    def _auto_trigger_financial_counts(conn: sqlite3.Connection, *, user_id: int, rule_id: int,
+                                       stat_date: str, route_id: int | None = None,
+                                       stat_date_basis: str = 'trigger') -> dict:
+        if stat_date_basis not in {'trigger', 'settlement'}:
+            raise ValueError('资金统计日期口径无效')
+        date_filter = ('date(settled_at, \'+8 hours\')=?' if stat_date_basis == 'settlement'
+                       else 'auto_trigger_stat_date=?')
+        where = ['user_id=?', 'auto_trigger_rule_id=?', date_filter, "status='settled'"]
+        params: list[Any] = [int(user_id), int(rule_id), str(stat_date)]
+        if route_id is not None:
+            where.append('auto_trigger_route_id=?')
+            params.append(int(route_id))
+        row = conn.execute('''SELECT
+            COALESCE(SUM(CASE WHEN net_delta>0 THEN 1 ELSE 0 END),0) financial_hit_count,
+            COALESCE(SUM(CASE WHEN net_delta<0 THEN 1 ELSE 0 END),0) financial_miss_count,
+            COALESCE(SUM(CASE WHEN net_delta=0 THEN 1 ELSE 0 END),0) financial_refund_count,
+            COUNT(*) financial_settled_count
+            FROM subscription_progression_events WHERE ''' + ' AND '.join(where), tuple(params)).fetchone()
+        return {key: int(row[key] or 0) for key in
+                ('financial_hit_count','financial_miss_count','financial_refund_count','financial_settled_count')}
 
     def upsert_auto_trigger_cycle_state(self, *, rule_id: int, subscription_id: int, route_id: int,
                                         user_id: int, rule_run_id: Optional[int], state: Dict[str, Any],
@@ -6832,10 +6950,18 @@ class DatabaseRepository:
             elif loss_limit > 0 and current_rule_net <= -loss_limit:
                 stop_reason = "loss_limit_hit"
             if not stop_reason:
+                financial_counts = {}
+                gate = daily_risk_control.get('hit_rate_gate') or {}
+                if gate.get('basis') == 'financial':
+                    financial_counts = self._auto_trigger_financial_counts(
+                        conn, user_id=user_id, rule_id=rule_id, stat_date=stat_date,
+                        stat_date_basis=daily_risk_control.get('stat_date_basis', 'trigger'))
                 stop_reason = hit_rate_gate_stop_reason(
                     daily_risk_control,
                     hit_count=rule_stat.get("hit_count"),
                     miss_count=rule_stat.get("miss_count"),
+                    financial_hit_count=financial_counts.get('financial_hit_count'),
+                    financial_miss_count=financial_counts.get('financial_miss_count'),
                 )
         if stop_reason:
             conn.execute(
@@ -6929,10 +7055,18 @@ class DatabaseRepository:
             )
             if str(stat.get("status") or "") == "stopped":
                 return False
+            financial_counts = {}
+            gate = daily_risk_control.get('hit_rate_gate') or {}
+            if gate.get('basis') == 'financial':
+                financial_counts = self._auto_trigger_financial_counts(
+                    conn, user_id=user_id, rule_id=rule_id, stat_date=stat_date,
+                    stat_date_basis=daily_risk_control.get('stat_date_basis', 'trigger'))
             if not hit_rate_gate_stop_reason(
                 daily_risk_control,
                 hit_count=stat.get("hit_count"),
                 miss_count=stat.get("miss_count"),
+                financial_hit_count=financial_counts.get('financial_hit_count'),
+                financial_miss_count=financial_counts.get('financial_miss_count'),
             ):
                 return False
             self._apply_auto_trigger_rule_daily_risk(
@@ -6974,6 +7108,8 @@ class DatabaseRepository:
                 risk_control = _safe_json_loads(route.get("route_risk_control_json"))
             else:
                 risk_control = _safe_json_loads(route.get("rule_control_json"))
+            rule_control = _safe_json_loads(route.get("rule_control_json"))
+            risk_control.setdefault('stat_date_basis', rule_control.get('stat_date_basis', 'trigger'))
             if not bool(risk_control.get("enabled")):
                 return False
             stat = self.get_auto_trigger_route_daily_stat(
@@ -6981,10 +7117,18 @@ class DatabaseRepository:
             )
             if str(stat.get("status") or "") == "stopped":
                 return False
+            financial_counts = {}
+            gate = risk_control.get('hit_rate_gate') or {}
+            if gate.get('basis') == 'financial':
+                financial_counts = self._auto_trigger_financial_counts(
+                    conn, user_id=user_id, rule_id=int(route['rule_id']), stat_date=stat_date,
+                    route_id=route_id, stat_date_basis=risk_control.get('stat_date_basis', 'trigger'))
             if not hit_rate_gate_stop_reason(
                 risk_control,
                 hit_count=stat.get("hit_count"),
                 miss_count=stat.get("miss_count"),
+                financial_hit_count=financial_counts.get('financial_hit_count'),
+                financial_miss_count=financial_counts.get('financial_miss_count'),
             ):
                 return False
             now = _utc_now_iso()
@@ -9398,6 +9542,14 @@ class DatabaseRepository:
                 raise ValueError("auto_trigger_route_id 对应的自动触发路由不存在")
             route = dict(route_row)
             rule_id = int(route["rule_id"])
+            rule_daily_control = _safe_json_loads(route.get("daily_risk_control_json"))
+            rule_date_basis = str(rule_daily_control.get('stat_date_basis') or 'trigger')
+            route_mode_for_date = str(route.get('route_risk_mode') or '').strip() or 'inherit_rule'
+            if route_mode_for_date == 'override':
+                route_daily_control = _safe_json_loads(route.get('route_risk_control_json'))
+            else:
+                route_daily_control = dict(rule_daily_control)
+            route_date_basis = str(route_daily_control.get('stat_date_basis') or rule_date_basis)
 
             subscription_row = conn.execute(
                 "SELECT source_id, strategy_json FROM user_subscriptions WHERE id = ? AND user_id = ? LIMIT 1",
@@ -9529,12 +9681,15 @@ class DatabaseRepository:
             # Routed auto-trigger settlements are reported through rule/route
             # statistics only.  Keeping them out of subscription_daily_stats
             # prevents manual plan reports from mixing the two data sources.
-            stat_date = str(current_event.get("auto_trigger_stat_date") or "").strip() or _shanghai_date(now)
+            event_stat_date = str(current_event.get("auto_trigger_stat_date") or "").strip() or _shanghai_date(now)
+            settled_stat_date = _shanghai_date(now)
+            rule_stat_date = settled_stat_date if rule_date_basis == 'settlement' else event_stat_date
+            route_stat_date = settled_stat_date if route_date_basis == 'settlement' else event_stat_date
             rule_stat = self.upsert_auto_trigger_rule_daily_stat(
                 conn,
                 rule_id=rule_id,
                 user_id=int(user_id),
-                stat_date=stat_date,
+                stat_date=rule_stat_date,
                 profit_delta=profit_delta,
                 loss_delta=loss_delta,
                 net_delta=net_delta,
@@ -9545,7 +9700,7 @@ class DatabaseRepository:
                 conn,
                 rule_id=rule_id,
                 user_id=int(user_id),
-                stat_date=stat_date,
+                stat_date=rule_stat_date,
                 rule_stat=rule_stat,
                 updated_at=now,
             )
@@ -9554,7 +9709,7 @@ class DatabaseRepository:
                 route_id=route_id,
                 rule_id=rule_id,
                 user_id=int(user_id),
-                stat_date=stat_date,
+                stat_date=route_stat_date,
                 profit_delta=profit_delta,
                 loss_delta=loss_delta,
                 net_delta=net_delta,
@@ -9584,6 +9739,7 @@ class DatabaseRepository:
                 route_risk_control = {"enabled": False}
             else:
                 route_risk_control = _safe_json_loads(route.get("daily_risk_control_json"))
+            route_risk_control.setdefault('stat_date_basis', route_date_basis)
 
             subscription_risk_mode = str(route.get("subscription_risk_mode") or "").strip()
             if not subscription_risk_mode:
@@ -9608,10 +9764,19 @@ class DatabaseRepository:
             else:
                 route_stop_reason = _risk_stop_reason(route_risk_control, net_profit=route_stat.get("net_profit"))
                 if not route_stop_reason:
+                    financial_counts = {}
+                    gate = route_risk_control.get('hit_rate_gate') or {}
+                    if gate.get('basis') == 'financial':
+                        financial_counts = self._auto_trigger_financial_counts(
+                            conn, user_id=user_id, rule_id=rule_id, stat_date=route_stat_date,
+                            route_id=route_id,
+                            stat_date_basis=route_risk_control.get('stat_date_basis', 'trigger'))
                     route_stop_reason = hit_rate_gate_stop_reason(
                         route_risk_control,
                         hit_count=route_stat.get("hit_count"),
                         miss_count=route_stat.get("miss_count"),
+                        financial_hit_count=financial_counts.get('financial_hit_count'),
+                        financial_miss_count=financial_counts.get('financial_miss_count'),
                     )
                 if route_stop_reason:
                     conn.execute(
@@ -9623,7 +9788,7 @@ class DatabaseRepository:
                             updated_at = ?
                         WHERE route_id = ? AND user_id = ? AND stat_date = ?
                         """,
-                        (route_stop_reason, now, now, route_id, int(user_id), stat_date),
+                        (route_stop_reason, now, now, route_id, int(user_id), route_stat_date),
                     )
             subscription_stop_reason = _risk_stop_reason(subscription_risk_control, net_profit=next_net_profit)
             stopped_reason = ""
@@ -9724,7 +9889,7 @@ class DatabaseRepository:
                 "reason": subscription_stop_reason or route_stop_reason,
                 "rule_id": rule_id,
                 "route_id": route_id,
-                "stat_date": stat_date,
+                "stat_date": route_stat_date,
                 "net_profit": next_net_profit,
                 "route_risk_mode": route_risk_mode,
                 "subscription_risk_mode": subscription_risk_mode,

@@ -298,7 +298,7 @@ def _normalize_daily_risk_control(value: Any) -> dict:
     timezone_name = str(payload.get("timezone") or "Asia/Shanghai").strip() or "Asia/Shanghai"
     if timezone_name != "Asia/Shanghai":
         raise ValueError("daily_risk_control.timezone 当前仅支持 Asia/Shanghai")
-    return {
+    result = {
         "enabled": enabled,
         "profit_target": profit_target,
         "loss_limit": loss_limit,
@@ -306,6 +306,12 @@ def _normalize_daily_risk_control(value: Any) -> dict:
         "timezone": timezone_name,
         "cancel_pending_jobs": bool(payload.get("cancel_pending_jobs", True)),
     }
+    if "stat_date_basis" in payload:
+        basis = payload["stat_date_basis"]
+        if basis not in {"trigger", "settlement"}:
+            raise ValueError("daily_risk_control.stat_date_basis 仅支持 trigger 或 settlement")
+        result["stat_date_basis"] = basis
+    return result
 
 
 def _schedule_timezone(name: Any) -> timezone:
@@ -417,7 +423,7 @@ def _normalize_route_staking_policy(value: Any) -> dict:
         raise ValueError("routes[].staking_policy.mode 仅支持 fixed、follow_source、martingale 或 win_streak_roll")
     if mode == "win_streak_roll":
         roll_policy = normalize_win_streak_roll_policy(payload, field_prefix="routes[].staking_policy")
-        return {
+        result = {
             "mode": mode,
             "fixed_amount": None,
             "base_stake": None,
@@ -427,6 +433,11 @@ def _normalize_route_staking_policy(value: Any) -> dict:
             "cap_action": "reset",
             **roll_policy,
         }
+        if "execution_limits" in payload:
+            from pc28touzhu.domain.auto_trigger_funding import normalize_execution_limits
+            result["execution_limits"] = normalize_execution_limits(
+                payload["execution_limits"], field_prefix="routes[].staking_policy.execution_limits")
+        return result
     fixed_amount = _round_money(payload.get("fixed_amount"))
     base_stake = _round_money(payload.get("base_stake"))
     multiplier = float(payload.get("multiplier") or 2)
@@ -444,7 +455,7 @@ def _normalize_route_staking_policy(value: Any) -> dict:
             raise ValueError("routes[].staking_policy.base_stake 必须大于 0")
         if multiplier <= 1:
             raise ValueError("routes[].staking_policy.multiplier 必须大于 1")
-    return {
+    result = {
         "mode": mode,
         "fixed_amount": fixed_amount if mode == "fixed" else None,
         "base_stake": base_stake if mode == "martingale" else None,
@@ -453,6 +464,11 @@ def _normalize_route_staking_policy(value: Any) -> dict:
         "refund_action": refund_action,
         "cap_action": cap_action,
     }
+    if "execution_limits" in payload:
+        from pc28touzhu.domain.auto_trigger_funding import normalize_execution_limits
+        result["execution_limits"] = normalize_execution_limits(
+            payload["execution_limits"], field_prefix="routes[].staking_policy.execution_limits")
+    return result
 
 
 def _normalize_route_play_filter(mode: str, value: Any) -> dict:
@@ -542,6 +558,9 @@ def _normalize_rule_routes(value: Any, *, source: Optional[Dict[str, Any]] = Non
             "template_mode": template_mode,
             "template_id": template_id if template_mode == "override" else None,
         }
+        if (subscription_risk_mode == "override" and
+                route["subscription_risk_control"].get("hit_rate_gate", {}).get("basis") == "financial"):
+            raise ValueError("routes[%s].subscription_risk_control.hit_rate_gate.basis=financial must be set on rule day risk" % index)
         if route_id is not None:
             route["id"] = route_id
         if delivery_target_id in seen_targets and route_id is None:
@@ -620,7 +639,21 @@ def _daily_risk_stop_reason(daily_risk_control: Dict[str, Any], *, net_profit: A
     return ""
 
 
-def _rule_day_stop_reason(daily_risk_control: Dict[str, Any], *, stat: Dict[str, Any]) -> str:
+def _gate_financial_counts(repository, control, *, rule_id, user_id, stat_date, route_id=None):
+    gate = control.get("hit_rate_gate") if isinstance(control, dict) else {}
+    if not isinstance(gate, dict) or gate.get("basis") != "financial":
+        return {}
+    reader = getattr(repository, "get_auto_trigger_financial_hit_counts", None)
+    if not callable(reader):
+        raise RuntimeError("financial hit-rate circuit breaker requires financial ledger")
+    counts = reader(user_id=user_id, rule_id=rule_id, stat_date=stat_date, route_id=route_id,
+                    stat_date_basis=control.get('stat_date_basis', 'trigger'))
+    return {key: counts[key] for key in ('financial_hit_count','financial_miss_count') if key in counts}
+
+
+def _rule_day_stop_reason(daily_risk_control: Dict[str, Any], *, stat: Dict[str, Any],
+                          repository=None, rule_id=None, user_id=None, stat_date=None,
+                          route_id=None) -> str:
     """规则日是否仍触发风控：止盈止损 + 命中率熔断共用同一恢复闸。
 
     过关玩法的收工（cycle_target_hit / cycle_balance_depleted）也走同一个闸门：
@@ -632,10 +665,15 @@ def _rule_day_stop_reason(daily_risk_control: Dict[str, Any], *, stat: Dict[str,
     reason = _daily_risk_stop_reason(daily_risk_control, net_profit=(stat or {}).get("net_profit"))
     if reason:
         return reason
+    financial = (_gate_financial_counts(repository, daily_risk_control, rule_id=rule_id,
+                  user_id=user_id, stat_date=stat_date, route_id=route_id)
+                 if repository is not None and rule_id is not None and user_id is not None and stat_date else {})
     return hit_rate_gate_stop_reason(
         daily_risk_control,
         hit_count=(stat or {}).get("hit_count"),
         miss_count=(stat or {}).get("miss_count"),
+        financial_hit_count=financial.get("financial_hit_count"),
+        financial_miss_count=financial.get("financial_miss_count"),
     )
 
 
@@ -654,6 +692,8 @@ def _route_day_gate_stop_reason(repository: Any, *, rule: Dict[str, Any], stat_d
             if route_mode == "override" and isinstance(route.get("route_risk_control"), dict)
             else rule_control
         )
+        route_control = dict(route_control)
+        route_control.setdefault("stat_date_basis", rule_control.get("stat_date_basis", "trigger"))
         stat = repository.get_auto_trigger_route_daily_stat(
             route_id=route_id,
             user_id=int(rule["user_id"]),
@@ -663,6 +703,8 @@ def _route_day_gate_stop_reason(repository: Any, *, rule: Dict[str, Any], stat_d
             route_control,
             hit_count=stat.get("hit_count"),
             miss_count=stat.get("miss_count"),
+            **_gate_financial_counts(repository, route_control, rule_id=int(rule["id"]),
+                user_id=int(rule["user_id"]), stat_date=stat_date, route_id=route_id),
         )
         if reason:
             return reason
@@ -732,7 +774,8 @@ def resume_auto_trigger_rule_day(repository: Any, *, rule_id: Any, user_id: Any,
         user_id=normalized_user_id,
         stat_date=resolved_stat_date,
     )
-    stop_reason = _rule_day_stop_reason(daily_risk_control, stat=stat)
+    stop_reason = _rule_day_stop_reason(daily_risk_control, stat=stat, repository=repository,
+        rule_id=normalized_rule_id, user_id=normalized_user_id, stat_date=resolved_stat_date)
     if not stop_reason:
         stop_reason = _route_day_gate_stop_reason(repository, rule=rule, stat_date=resolved_stat_date)
     if stop_reason:
@@ -1781,6 +1824,8 @@ def _is_rule_day_stopped(repository: Any, rule: Dict[str, Any], *, stat_date: st
         daily_risk_control,
         hit_count=stat.get("hit_count"),
         miss_count=stat.get("miss_count"),
+        **_gate_financial_counts(repository, daily_risk_control, rule_id=int(rule["id"]),
+            user_id=int(rule["user_id"]), stat_date=stat_date),
     ):
         return {"stopped": True, "stat": stat, "reason": "daily_hit_rate_low"}
     return {"stopped": False, "stat": stat}
@@ -2492,7 +2537,10 @@ def evaluate_auto_trigger_rule(
     if str(rule.get("trigger_mode") or "condition") == "schedule":
         return evaluate_scheduled_auto_trigger_rule(repository, rule, now=now, draw_clock=draw_clock)
     daily_risk_control = rule.get("daily_risk_control") if isinstance(rule.get("daily_risk_control"), dict) else {}
-    stat_date = _today_stat_date(timezone_name=str(daily_risk_control.get("timezone") or "Asia/Shanghai"))
+    stat_date = _today_stat_date(
+        now=now,
+        timezone_name=str(daily_risk_control.get("timezone") or "Asia/Shanghai"),
+    )
     # 触发前先按当日账本兜底判定命中率熔断：不达标当场落 stopped，不再开出这一轮。
     if hasattr(repository, "mark_auto_trigger_rule_day_stopped_if_hit_rate_low"):
         repository.mark_auto_trigger_rule_day_stopped_if_hit_rate_low(

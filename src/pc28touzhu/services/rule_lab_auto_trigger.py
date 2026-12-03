@@ -29,7 +29,7 @@ DRAFT_FIELDS = {'rule_name','subscription_mode','source_mode','source_id','subsc
 RULE_FIELDS = ('name','conditions','guard_groups','action','daily_risk_control','cooldown_issues',
                'cycle_policy','trigger_mode','schedule','routes','scope_mode','subscription_ids')
 CONDITION_FIELDS = ('conditions','guard_groups','trigger_mode','schedule')
-VERSION = 2
+VERSION = 3
 
 
 def _hash(value):
@@ -203,9 +203,12 @@ def _reusable(strategy,frozen):
     return True
 
 
-def _lab_daily_starts(risk):
+def _lab_daily_starts(risk,staking=None):
     limits=[int(c.get('max_rounds') or 0) for c in [risk.get('day') or {}]+risk.get('additional_day_guards',[])
             if c.get('enabled') and c.get('max_rounds')]
+    entry=(staking or {}).get('entry') or {}
+    if entry.get('enabled') and entry.get('max_starts_per_day'):
+        limits.append(int(entry['max_starts_per_day']))
     return min(limits) if limits else 0
 
 
@@ -224,10 +227,14 @@ def _risk(value,*,day=False):
     if type(value['enabled']) is not bool:raise RuleLabError('invalid_input','风控启用须为开关')
     result={**value,'profit_target':_money(value['profit_target'],'止盈'),'loss_limit':_money(value['loss_limit'],'止损')}
     if day:
-        gate=_object(value['hit_rate_gate'],{'enabled','threshold','min_settled_count'},{'enabled','threshold','min_settled_count'})
+        gate=_object(value['hit_rate_gate'],{'enabled','threshold','min_settled_count','basis'},{'enabled','threshold','min_settled_count'})
         if type(gate['enabled']) is not bool:raise RuleLabError('invalid_input','命中率熔断须为开关')
+        basis=gate.get('basis')
+        if basis is not None and basis not in ('financial','prediction'):
+            raise RuleLabError('invalid_input','命中率熔断统计口径无效')
         gate=dict(gate,threshold=_money(gate['threshold'],'命中率阈值'),
                   min_settled_count=_integer(gate['min_settled_count'],'最少结算数',1,1000000))
+        if basis is not None:gate['basis']=basis
         if gate['threshold']>100 or gate['enabled'] and not 0<gate['threshold']<100:
             raise RuleLabError('invalid_input','命中率熔断阈值无效')
         result['hit_rate_gate']=gate
@@ -254,7 +261,7 @@ def _draft(source,options,raw):
         subscription_id=selected['id'] if selected else None,
         subscription_name='' if reusable else (source['predictor_name']+' · '+{'big_small':'大小','odd_even':'单双','combo':'组合','kill_group':'杀组'}[source['metric']]+'实验方案')[:60],
         delivery_target_ids=[],stake_amount=source['stake_amount'],cooldown_issues=risk.get('cooldown_issues',0),
-        max_starts_per_day=min(1000,_lab_daily_starts(risk)),
+        max_starts_per_day=min(1000,_lab_daily_starts(risk,source.get('staking_policy'))),
         round_risk=_default_risk(risk.get('round')),day_risk=_default_risk(risk.get('day'),True))
     if raw is not None:
         _object(raw,DRAFT_FIELDS,DRAFT_FIELDS)
@@ -304,22 +311,26 @@ def _new_strategy(frozen,draft,differences,blockers):
             _issue(blockers,'unsupported_mapping','staking_policy.cap_action','实盘倍投不支持末层亏损后结束本轮；可选择已有方案仅采用条件')
     elif mode=='win_streak_roll':
         staking=dict(mode=mode,structure='single_play',play_type=metric,selection_mode='follow',base_amount=amount,
-                     target_streak=funds['target_streak'],roll_mode=funds['roll_mode'])
+                     target_streak=funds['target_streak'],roll_mode=funds['roll_mode'],
+                     on_target=funds.get('on_target','wait_condition'),
+                     on_bust=funds.get('on_bust','wait_condition'))
         if selection.get('mode') in ('fixed','filter'):
             staking.update(selection_mode=selection['mode'],fixed_value=selection['value'])
         if funds.get('cycle_funding',{}).get('mode')=='equity_percent':
             _issue(blockers,'unsupported_mapping','staking_policy.cycle_funding','按账户权益比例拨款无法对应固定实盘起注；可选择已有方案仅采用条件')
-        _issue(differences,'roll_account','staking_policy.day_transition','实盘过关按现有周期与跨日逻辑执行，不继承回测账户余额及跨日设置')
+        if funds.get('day_transition','carry')!='carry':
+            _issue(blockers,'unsupported_mapping','staking_policy.day_transition','当前实盘不支持实验重置跨日余额，不能按完整资金策略创建')
     else:
         _issue(blockers,'unsupported_mapping','staking_policy','此资金策略尚不能新建实盘方案，请选择已有方案仅采用条件')
         return None
     if metric=='kill_group' and mode!='win_streak_roll' and selection['mode']=='fixed':
         _issue(blockers,'unsupported_mapping','staking_policy.selection','普通杀组方案不支持把来源方向改为固定排除方向；可选择已有方案仅采用条件')
-    if funds:
-        _issue(differences,'finite_capital','staking_policy.initial_capital','回测初始本金和账户余额不转为实盘资金，实盘仍使用所选方案的资金执行方式')
-        _issue(differences,'stake_limit','staking_policy.max_stake','回测单注上限不作为实盘账户限额，需按实盘方案实际设置执行')
-        if (funds.get('entry') or {}).get('enabled'):
-            _issue(blockers,'unsupported_mapping','staking_policy.entry','本入口不创建新的时段计划；该实验设有开轮时段，可选择已有方案仅采用条件')
+    if funds and staking:
+        entry=funds.get('entry') or {}
+        if entry.get('enabled') and entry.get('receive_delay_seconds',0)>0:
+            _issue(blockers,'unsupported_mapping','staking_policy.entry.receive_delay_seconds','实盘自动规则尚不支持实验的开轮接收延迟')
+        staking['execution_limits']=dict(version=1,initial_capital=funds['initial_capital'],
+                                           max_stake=funds['max_stake'],day_transition='carry')
     risk=frozen['risk_policy']
     for key in ('round','day'):
         if risk.get(key,{}).get('enabled') and risk[key].get('max_bets'):
@@ -428,7 +439,8 @@ def _build(service,repo,uid,origin,source,frozen,raw_draft):
         strategy=_new_strategy(frozen,draft,differences,blockers)
     if draft['source_mode']=='existing' and draft['source_id'] in sources_by_id and sources_by_id[draft['source_id']]['status']!='active':
         _issue(differences,'source_inactive','source_id','所选预测来源尚未启用，执行前需在来源接入中心启用')
-    risk=frozen['risk_policy'];lab_max=_lab_daily_starts(risk)
+    risk=frozen['risk_policy'];funds=frozen.get('staking_policy') or {};entry=funds.get('entry') or {}
+    lab_max=_lab_daily_starts(risk,funds)
     if lab_max!=draft['max_starts_per_day']:
         _issue(differences,'daily_starts','max_starts_per_day','实验每日开轮'+('不限' if not lab_max else '最多'+str(lab_max))+'；当前设置'+('不限' if not draft['max_starts_per_day'] else '每日最多'+str(draft['max_starts_per_day'])+'次'))
     if strategy and strategy['staking_policy']['mode']!='win_streak_roll' and draft['max_starts_per_day']:
@@ -445,13 +457,17 @@ def _build(service,repo,uid,origin,source,frozen,raw_draft):
     if draft['day_risk']!=_default_risk(risk.get('day'),True):
         _issue(differences,'edited_risk','day_risk','实盘每日风控已按当前表单调整')
     if len(draft['delivery_target_ids'])>1:
-        _issue(differences,'multiple_targets','delivery_target_ids','多个投递目标分别下注，本规则日风控合计所有目标的实盘结算，与实验单份下注的日统计不同')
+        _issue(differences,'multiple_targets','delivery_target_ids','多个投递目标分别下注；每个路由各自拥有一份执行预算，资金暴露会随目标数增加；本规则日风控合计所有目标的实盘结算，与实验单份下注的日统计不同')
+    if draft['subscription_mode']!='existing':
+        draft['day_risk']['hit_rate_gate']['basis']='financial'
+    rule_day_risk={**draft['day_risk'],'stat_date_basis':'settlement'}
     condition=normalize_condition(frozen['metric'],frozen['condition'])
     mapped_condition={key:condition[key] for key in ('type','metric')}
     if condition['type']!='always':mapped_condition.update(operator=condition['operator'],threshold=condition['threshold'])
     if condition['type']=='hit_rate':mapped_condition.update(window_size=condition['window_size'],min_sample_count=condition['window_size'])
     if condition['type'] in ('draw_streak','draw_absence'):mapped_condition['bet_value']=condition['bet_value']
-    cycles=dict(mode='rule',max_starts_per_day=draft['max_starts_per_day'],max_starts_per_window=1,
+    cycles=dict(mode='rule',max_starts_per_day=draft['max_starts_per_day'],
+                max_starts_per_window=int(entry.get('max_starts_per_window',1)) if entry.get('enabled') else 1,
                 on_target='wait_condition',on_bust='wait_condition')
     if draft['subscription_mode']!='existing' and frozen.get('staking_policy',{}).get('mode')=='win_streak_roll':
         cycles.update({key:frozen['staking_policy'][key] for key in ('on_target','on_bust')})
@@ -467,10 +483,20 @@ def _build(service,repo,uid,origin,source,frozen,raw_draft):
                          subscription_risk_mode='override',subscription_risk_control=copy.deepcopy(draft['round_risk']),
                          play_filter_mode='keep' if keep_filter else 'fixed_metric',
                          play_filter={} if keep_filter else dict(fixed_metric=frozen['metric']))
+    schedule={}
+    trigger_mode='condition'
+    if draft['subscription_mode']!='existing' and entry.get('enabled'):
+        trigger_mode='condition_schedule'
+        weekdays=('Mon','Tue','Wed','Thu','Fri','Sat','Sun')
+        schedule=dict(timezone='Asia/Shanghai',weekdays=[weekdays[day-1] for day in entry['weekdays']],
+            windows=[dict(id='lab-'+str(index),start=window['start'],end=window['end'])
+                     for index,window in enumerate(entry['windows'],1)],
+            signal_max_age_seconds=entry['signal_max_age_seconds'],
+            allow_pre_window_signal=entry['allow_pre_window_signal'])
     rule=normalize_rule_payload(dict(name=draft['rule_name'],scope_mode='selected_subscriptions',
           subscription_ids=[selected_sub['id'] if selected_sub else 1],conditions=[mapped_condition],guard_groups=[],
           action=dict(play_filter_action='fixed_metric',fixed_metric=frozen['metric'],dispatch_latest_signal=True),
-          trigger_mode='condition',cooldown_issues=draft['cooldown_issues'],daily_risk_control=draft['day_risk'],
+          trigger_mode=trigger_mode,schedule=schedule,cooldown_issues=draft['cooldown_issues'],daily_risk_control=rule_day_risk,
           cycle_policy=cycles,routes=routes))
     safe_rule=_clean_rule(rule)
     chosen=sources_by_id.get(draft['source_id'])
