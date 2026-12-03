@@ -2181,6 +2181,10 @@ def evaluate_scheduled_auto_trigger_rule(
     now: Optional[datetime] = None,
     draw_clock: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
+    if hasattr(repository,'execution_trial_verdict'):
+        trial=repository.execution_trial_verdict(user_id=int(rule['user_id']),rule_id=int(rule['id']),now=now)
+        if not trial['allowed']:return dict(rule_id=int(rule['id']),reason=trial['reason'],
+            summary=dict(checked_count=1,triggered_count=0,skipped_count=1,failed_count=0),events=[])
     transaction = repository.transaction() if hasattr(repository, "transaction") else nullcontext(repository)
     with transaction as unit:
         return _evaluate_scheduled_auto_trigger_rule(unit, rule, now=now, draw_clock=draw_clock)
@@ -2550,6 +2554,10 @@ def evaluate_auto_trigger_rule(
     draw_fetcher=None, _draw_data_cache: Optional[dict] = None, _skip_roll: bool = False,
 ) -> Dict[str, Any]:
     rule={**rule,'_observation_now':(now or datetime.now(timezone.utc)).isoformat(),'_observation_clock':draw_clock}
+    if hasattr(repository,'execution_trial_verdict'):
+        trial=repository.execution_trial_verdict(user_id=int(rule['user_id']),rule_id=int(rule['id']),now=now)
+        if not trial['allowed']:return dict(rule_id=int(rule['id']),reason=trial['reason'],
+            summary=dict(checked_count=1,triggered_count=0,skipped_count=1,failed_count=0),events=[])
     # One evaluation may create several independent subscription runtimes.
     # Its private repository copy carries a fresh batch proof through nested
     # transactions; persisted events retain it for executor revalidation.

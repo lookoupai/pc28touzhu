@@ -97,6 +97,8 @@ W1先冻结共享模块API；W2挂点可按实验/规则/回执三个小提交�
 | src/pc28touzhu/api/app.py | 修改 | 共享路由 | contract_review | 独立trial API |
 | src/pc28touzhu/ui/execution_observation.js | 修改 | UI共享 | contract_review | 显示独立试跑截止，不混入recordenabled |
 | tests/test_execution_observation_trial.py | 新建 | 独占 | contract_review | 无lease等价/过期/late/权限 |
+| tests/test_execution_observation_ui.cjs | 修改 | 与W4串行共享 | contract_review | 截止表单与状态DOM验证 |
+| tests/test_execution_observation_browser.cjs | 修改 | 与W4串行共享 | contract_review | 原真实fixture中设置并展示独立截止 |
 
 依赖T4；高复杂度，8–12调用。测试未配置lease完全原行为，未来/超期/错误owner，截止前后派单和claim/send检查，到期不发送新消息，已发送/未确认/迟到回执继续正常结算；关闭采集不解除lease。此波不能用仅UI日期展示替代真实门禁。真实试跑激活仍由root等用户选择后执行。
 

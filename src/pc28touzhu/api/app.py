@@ -1669,10 +1669,10 @@ class PlatformApiApplication:
         base='/api/platform/rule-lab/execution-observations'
         suffix=str(environ.get('PATH_INFO') or '')[len(base):]
         method=str(environ.get('REQUEST_METHOD') or 'GET').upper()
-        match=re.fullmatch(r'/([0-9a-f-]{36})(?:/(stop|export\.jsonl))?',suffix)
+        match=re.fullmatch(r'/([0-9a-f-]{36})(?:/(stop|trial|export\.jsonl))?',suffix)
         if suffix and not match:return _json_response(start_response,404,{'code':'not_found','error':'采集接口不存在'},headers)
         action=match.group(2) if match else None
-        expected='POST' if action=='stop' else 'GET' if match else method if method in ('GET','POST') else 'GET'
+        expected='POST' if action in ('stop','trial') else 'GET' if match else method if method in ('GET','POST') else 'GET'
         if method!=expected:return _json_response(start_response,405,{'code':'method_not_allowed','error':'请求方法不支持'},headers)
         query={}
         if environ.get('QUERY_STRING'):
@@ -1699,6 +1699,7 @@ class PlatformApiApplication:
             return _json_response(start_response,201 if payload['created'] else 200,payload,headers)
         session_id=match.group(1)
         if action=='stop':payload=service.stop(uid,session_id,_read_json_body(environ))
+        elif action=='trial':payload=service.set_trial(uid,session_id,_read_json_body(environ))
         elif action=='export.jsonl':
             stream=service.export(uid,session_id)
             start_response('200 OK',[('Content-Type','application/x-ndjson; charset=utf-8'),

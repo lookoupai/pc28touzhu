@@ -24,17 +24,27 @@ function initialize(){
   $('labExecutionRule').disabled=working||active||!!state.pending||!state.rules.length;$('labExecutionDays').disabled=working||active||!!state.pending;
   $('labExecutionRefresh').disabled=working||state.phase==='closed';$('labExecutionRetry').hidden=!state.pending;$('labExecutionRetry').disabled=working;
   $('labExecutionSession').disabled=working;
+  if($('labExecutionTrialSave'))$('labExecutionTrialSave').disabled=working||state.phase==='denied'||!!state.pending;
+  if($('labExecutionTrialUntil'))$('labExecutionTrialUntil').disabled=working||!!state.pending;
   $('labExecutionMore').hidden=!state.cursor;$('labExecutionMore').disabled=working;
  }
  function validSession(value){if(!value||!/^[0-9a-f-]{36}$/.test(value.id||'')||!states[value.state]||typeof value.enabled!=='boolean')throw Error('采集结果不完整，请重新读取');return value;}
  function clearDetails(){$('labExecutionSummary').replaceChildren();$('labExecutionFirstDifference').replaceChildren();$('labExecutionPeriods').replaceChildren();$('labExecutionExport').hidden=true;state.cursor=null;}
  function fail(error){if(error.status===401||error.status===403){state.phase='denied';state.session=null;state.pending=null;clearDetails();$('labExecutionSessionField').hidden=true;message('权限已失效，请重新登录后读取。',true);}else message(error.message||'读取失败，请重试。',true);}
  function renderSessionSelect(){const select=$('labExecutionSession');select.replaceChildren();state.sessions.forEach(s=>{const option=node('option',date(s.started_at)+' · '+states[s.state]);option.value=s.id;select.append(option);});if(state.session)select.value=state.session.id;$('labExecutionSessionField').hidden=state.sessions.length<2;}
+ function renderTrial(box,session){const section=node('section',undefined,'lab-auto-risk');section.append(node('h4','独立试跑截止'));
+  const trial=session.trial;section.append(node('p',trial?(trial.expired?'已到期：':'截止：')+date(trial.run_until)+'（北京时间）':'尚未设置试跑截止。采集时长只控制明细记录。','lab-note'));section.lastChild.id='labExecutionTrialStatus';
+  section.append(node('p','设置截止不会启动规则。到期阻止新增执行和未发送任务，已发送记录继续回执与结算；关闭明细采集不会取消截止。','lab-muted'));
+  const field=node('div',undefined,'lab-field'),label=node('label','试跑截止时间（北京时间，最多未来 7 天）'),input=node('input');input.id='labExecutionTrialUntil';input.type='datetime-local';label.htmlFor=input.id;
+  const target=trial?.run_until||session.ends_at;if(target&&!Number.isNaN(Date.parse(target)))input.value=new Date(Date.parse(target)+8*3600000).toISOString().slice(0,16);
+  field.append(label,input);const save=node('button','保存试跑截止','lab-button');save.id='labExecutionTrialSave';save.type='button';save.addEventListener('click',()=>mutate(false,true));section.append(field,save);box.append(section);
+ }
  function renderSummary(result){const c=result.comparison,session=validSession(result.session);if(!c||!comparisonNames[c.status]||!Array.isArray(result.items))throw Error('对账结果不完整，请重新读取');state.session=session;state.cursor=result.next_cursor;const box=$('labExecutionSummary');box.replaceChildren();
   const heading=node('p',states[session.state]+' · '+comparisonNames[c.status],'lab-execution-status');heading.dataset.status=c.status;box.append(heading,node('p',date(session.started_at)+' 至 '+date(session.ends_at)+' · 北京时间','lab-muted'));
   const dl=node('dl',undefined,'lab-execution-counts');[['比较候选期',c.candidate_count],['业务差异期',c.difference_count],['实验 / 规则结算',c.lab_settled+' / '+c.rule_settled],['时间存在差异',c.timing_difference_count]].forEach(([label,value])=>{const cell=node('div');cell.append(node('dt',label),node('dd',String(value??0)));dl.append(cell);});box.append(dl);
   const counts=c.remote_acceptance_counts||{};box.append(node('p',c.acceptance_evidence==='legacy_transport_only'?'当前投递协议只证明消息送达；平台受理状态未知。':'平台受理回执：已确认 '+(counts.confirmed||0)+'，待核实 '+(counts.unknown||0)+'，拒绝 '+(counts.rejected||0)+'。','lab-note'));
   if(c.incomplete_reasons?.length)box.append(node('p',[...new Set(c.incomplete_reasons.map(code=>reasons[code]||'部分证据尚不可核对'))].join('；')+'。','lab-note'));
+  renderTrial(box,session);
   const diff=$('labExecutionFirstDifference');diff.replaceChildren();if(c.first_difference){const first=c.first_difference;diff.append(node('h4','首个业务差异 · '+first.issue_no+' 期'));const grid=node('div',undefined,'lab-execution-fields');grid.append(node('strong','差异字段'),node('strong','实验'),node('strong','规则'));first.fields.forEach(key=>{const value=(side)=>key.split('.').reduce((v,k)=>v?.[k],side);grid.append(node('span',fieldLabel(key)),node('span',display(key,value(first.lab))),node('span',display(key,value(first.rule))));});diff.append(grid);}
   $('labExecutionExport').href=base+'/'+session.id+'/export.jsonl';$('labExecutionExport').hidden=false;controls();
  }
@@ -57,13 +67,14 @@ function initialize(){
    $('labExecutionEligibility').textContent=state.session?.enabled?'正在保存选定配对的明细。规则与实验按各自原有状态运行。':!state.eligible?'开启配对需要空的实时实验，采用当前执行口径与大小或单双均注配置。':!state.rules.length?'请先用本实验完整生成一个单方案、单目标规则；生成后可保持未启用，再开启明细采集。':'先开启明细采集，再分别启动实验与所选规则。采集开关不负责启动业务。';
    state.phase='ready';renderSessionSelect();if(state.session)await loadDetail(state.session.id);else clearDetails();
   }catch(error){if(generation===state.generation){state.phase='ready';fail(error);}}finally{if(generation===state.generation)controls();}}
- async function mutate(retry=false){if(state.phase==='saving'||state.phase==='loading'||!state.origin)return;const key=JSON.stringify(state.origin);if(!state.pending){
-   if(state.session?.enabled)state.pending={url:base+'/'+state.session.id+'/stop',body:{},stop:true};
+ async function mutate(retry=false,trial=false){if(state.phase==='saving'||state.phase==='loading'||!state.origin)return;const key=JSON.stringify(state.origin);if(!state.pending){
+   if(trial){const value=$('labExecutionTrialUntil')?.value;if(!state.session||!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(value||'')||Number.isNaN(Date.parse(value+'+08:00'))){message('请填写有效的北京时间截止日期和时间。',true);return;}state.pending={url:base+'/'+state.session.id+'/trial',body:{run_until:new Date(value+'+08:00').toISOString()},trial:true};}
+   else if(state.session?.enabled)state.pending={url:base+'/'+state.session.id+'/stop',body:{},stop:true};
    else{const days=Number($('labExecutionDays').value),rule=Number($('labExecutionRule').value);if(!Number.isInteger(days)||days<1||days>7||!state.rules.some(r=>r.rule_id===rule)){message('请选择规则，并填写 1 至 7 天的采集时长。',true);return;}state.pending={url:base,body:{...state.origin,rule_id:rule,duration_days:days,request_id:crypto.randomUUID()},stop:false};}
    pendingRequests.set(key,state.pending);
   }
-  const request=state.pending,generation=state.generation;state.phase='saving';ui.setBusy(true);controls();message(request.stop?'正在停止明细采集…':'正在开启配对明细…');
-  try{const result=await ui.request(request.url,'POST',request.body);validSession(result?.session);if(generation!==state.generation)return;pendingRequests.delete(key);state.pending=null;state.session=result.session;state.phase='ready';message(request.stop?'已停止采集，已保存明细仍可核对。':result.session.enabled?'配对明细已开启。实验与规则的运行状态保持原样。':'当前采集记录：'+states[result.session.state]+'。请核对详情，当前未开启新的明细采集。',result.session.state==='incomplete');await refresh();}
+  const request=state.pending,generation=state.generation;state.phase='saving';ui.setBusy(true);controls();message(request.trial?'正在保存试跑截止…':request.stop?'正在停止明细采集…':'正在开启配对明细…');
+  try{const result=await ui.request(request.url,'POST',request.body);validSession(result?.session);if(request.trial&&!result.session.trial?.run_until)throw Error('服务器未返回试跑截止，请重试原提交');if(generation!==state.generation)return;pendingRequests.delete(key);state.pending=null;state.session=result.session;state.phase='ready';message(request.trial?'试跑截止已保存：'+date(result.session.trial.run_until)+'（北京时间）。':request.stop?'已停止采集，已保存明细仍可核对。':result.session.enabled?'配对明细已开启。实验与规则的运行状态保持原样。':'当前采集记录：'+states[result.session.state]+'。请核对详情，当前未开启新的明细采集。',result.session.state==='incomplete');await refresh();}
   catch(error){if(generation!==state.generation)return;state.phase='ready';if(error.status===401||error.status===403){pendingRequests.delete(key);fail(error);}else if(!error.status||error.status>=500||error.unknown){message('操作结果尚未确认，请重试原提交核对结果。'+(error.message||''),true);}else{pendingRequests.delete(key);state.pending=null;fail(error);}}
   finally{ui.setBusy(false);if(generation===state.generation)controls();}
  }

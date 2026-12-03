@@ -84,6 +84,8 @@ class ExecutionObservationService:
                                reason=row['incomplete_reason'],last_issue_no=row['last_issue_no']),
                    'lab':dict(state=other['state'],rows=other['row_count'],bytes=other['byte_count'],
                               reason=other['incomplete_reason'],last_issue_no=other['last_issue_no']) if other else None})
+        with self.repo._connect() as conn:lease=audit.trial_lease(conn,user_id=row['user_id'],rule_id=row['rule_id'])
+        item['trial']=dict(run_until=lease['run_until'],expired=now>=lease['run_until']) if lease else None
         return item
 
     def list(self,user_id,*,batch_id=None,experiment_id=None,limit=20):
@@ -227,6 +229,29 @@ class ExecutionObservationService:
             if audit.get_session(conn,session_id):audit.stop_session(conn,session_id,now=now)
         row=self._owned(user_id,session_id)
         return dict(session=self._public(row,self._pair(row)))
+
+    def set_trial(self,user_id,session_id,payload):
+        row=self._owned(user_id,session_id);other=self._pair(row);now=_now()
+        if not isinstance(payload,dict) or set(payload)!={'run_until'}:_error('invalid_input','截止设置只接受run_until',400)
+        try:until=audit.timestamp(payload['run_until'])
+        except (ValueError,TypeError,OverflowError):_error('invalid_input','截止时间须包含明确时区',400)
+        with self.repo._connect() as conn:existing=audit.trial_lease(conn,user_id=user_id,rule_id=row['rule_id'])
+        if existing and existing['run_until']==until:
+            return dict(session=self._public(row,other))
+        if not 0<(audit._moment(until)-audit._moment(now)).total_seconds()<=7*86400:
+            _error('invalid_input','试跑截止须在未来且不超过7天',400)
+        if not self._same_pair(row,other):_error('pair_not_ready','请先完成实验与规则配对')
+        with self.repo.transaction() as unit:
+            rule=unit.get_auto_trigger_rule(row['rule_id'])
+            origin=unit.get_auto_trigger_lab_origin(user_id,row['rule_id'])
+            if (not rule or rule['user_id']!=user_id or rule['daily_risk_control'].get('execution_contract_version')!=2
+                    or len(rule.get('routes',[]))!=1 or len(rule.get('subscription_ids',[]))!=1 or not origin
+                    or origin['source_experiment_id']!=row['experiment_id']):
+                _error('unsupported_trial','仅支持已配对的当前口径单目标规则')
+            unit._transaction_connection.execute('''INSERT INTO execution_trial_leases(rule_id,user_id,run_until,created_at,updated_at)
+                VALUES(?,?,?,?,?) ON CONFLICT(rule_id) DO UPDATE SET run_until=excluded.run_until,updated_at=excluded.updated_at''',
+                (row['rule_id'],user_id,until,now,now))
+        return dict(session=self._public(row,other))
 
     def _source_boundary(self,row,now):
         config=json.loads(row['config_json']);first=int(config['start_issue_no'])

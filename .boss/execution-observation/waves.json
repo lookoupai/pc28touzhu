@@ -228,7 +228,9 @@
         "src/pc28touzhu/services/auto_trigger_service.py",
         "src/pc28touzhu/api/app.py",
         "src/pc28touzhu/ui/execution_observation.js",
-        "tests/test_execution_observation_trial.py"
+        "tests/test_execution_observation_trial.py",
+        "tests/test_execution_observation_ui.cjs",
+        "tests/test_execution_observation_browser.cjs"
       ],
       "redTests": [
         [
@@ -256,6 +258,16 @@
           "tests.test_cross_day_execution_parity.CrossDayExecutionParityTests.test_visible_prediction_streak_condition",
           "tests.test_cross_day_execution_parity.CrossDayExecutionParityTests.test_refund_rules_with_13_14_and_triplets",
           "-q"
+        ],
+        [
+          "node",
+          "tests/test_execution_observation_ui.cjs"
+        ],
+        [
+          "env",
+          "PYTHONPATH=src",
+          "node",
+          "tests/test_execution_observation_browser.cjs"
         ]
       ],
       "contractRows": [
@@ -265,7 +277,14 @@
         "W4"
       ],
       "stopCondition": "无lease旧行为改变、关采集解除截止、到期仍可新发、已有回执结算被拦则不得部署",
-      "status": "pending"
+      "status": "complete",
+      "root_verification": {
+        "passed": 82,
+        "failed": 0,
+        "seconds": 84.563,
+        "log": "/tmp/pc28-execution-observation-w5-root.log",
+        "scope": "W5 gate plus 22 storage tests; new core coverage measured"
+      }
     }
   ]
 }

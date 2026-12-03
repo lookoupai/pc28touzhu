@@ -179,10 +179,26 @@ def initialize(conn):
                  "WHERE state IN ('pending','active','draining')")
     conn.execute('CREATE UNIQUE INDEX IF NOT EXISTS observation_active_experiment ON execution_observation_sessions(experiment_id) '
                  "WHERE state IN ('pending','active','draining')")
+    if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='auto_trigger_rules'").fetchone():
+        conn.execute('''CREATE TABLE IF NOT EXISTS execution_trial_leases (
+            rule_id INTEGER PRIMARY KEY REFERENCES auto_trigger_rules(id) ON DELETE CASCADE,
+            user_id INTEGER NOT NULL,run_until TEXT NOT NULL,created_at TEXT NOT NULL,updated_at TEXT NOT NULL)''')
 
 
 def get_session(conn, session_id):
     return _row(conn.execute('SELECT * FROM execution_observation_sessions WHERE id=?', (session_id,)))
+
+
+def trial_lease(conn, *, user_id, rule_id):
+    return _row(conn.execute('SELECT * FROM execution_trial_leases WHERE user_id=? AND rule_id=?',(user_id,rule_id)))
+
+
+def trial_verdict(conn, *, user_id, rule_id, now):
+    """明确配置的截止是执行约束；与采集状态和执行契约版本无关。"""
+    lease=trial_lease(conn,user_id=user_id,rule_id=rule_id)
+    if not lease:return dict(allowed=True,reason='',run_until=None)
+    at=timestamp(now if isinstance(now,str) else now.isoformat())
+    return dict(allowed=at<lease['run_until'],reason='' if at<lease['run_until'] else 'trial_expired',run_until=lease['run_until'])
 
 
 def _integer(value, *, minimum=0):

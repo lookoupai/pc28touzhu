@@ -10138,6 +10138,9 @@ class DatabaseRepository:
             rule_id = row['rule_id'] if row else None
         if rule_id is None:
             return empty
+        from pc28touzhu.services.execution_observation import trial_verdict
+        if not trial_verdict(conn,user_id=user_id,rule_id=rule_id,now=_utc_now_iso())['allowed']:
+            raise ValueError('trial_expired: 限时试跑已到期，不能新增执行')
         row = conn.execute('SELECT * FROM auto_trigger_rules WHERE id=?',(rule_id,)).fetchone()
         control = _safe_json_loads(row['daily_risk_control_json']) if row else {}
         if contract_version(control) != 2:
@@ -10788,6 +10791,9 @@ class DatabaseRepository:
         from pc28touzhu.domain.execution_calendar import shanghai_day
         with self._connect() as conn:
             rule=self._execution_risk_owner(conn,user_id=user_id,rule_id=rule_id,route_id=route_id)
+            from pc28touzhu.services.execution_observation import trial_verdict
+            trial=trial_verdict(conn,user_id=user_id,rule_id=rule_id,now=_utc_now_iso())
+            if not trial['allowed']:return {**trial,'admission_day':shanghai_day(decision_at)}
             control=_safe_json_loads(rule['daily_risk_control_json'])
             if contract_version(control)!=2:return dict(allowed=True,reason='',contract_version=1)
             day=shanghai_day(decision_at)
@@ -10832,6 +10838,12 @@ class DatabaseRepository:
             if conn.execute('SELECT 1 FROM subscription_progression_events e WHERE '+' AND '.join(clauses)+' LIMIT 1',args).fetchone():
                 return dict(allowed=False,reason='risk_scope_pending_settlement',admission_day=day)
             return dict(allowed=True,reason='',admission_day=day,risk_revisions=revisions,contract_version=2)
+
+    def execution_trial_verdict(self, *, user_id,rule_id,now=None):
+        from pc28touzhu.services.execution_observation import trial_verdict
+        with self._connect() as conn:
+            self._execution_risk_owner(conn,user_id=user_id,rule_id=rule_id)
+            return trial_verdict(conn,user_id=user_id,rule_id=rule_id,now=now or _utc_now_iso())
 
     def _execution_settlement_order(self,event):
         conn=self._execution_risk_connection();snapshot=event['execution_snapshot'];control=snapshot['rule_daily_risk_control']
@@ -12205,6 +12217,10 @@ class DatabaseRepository:
                 event = conn.execute("SELECT * FROM subscription_progression_events WHERE id=?", (row['progression_event_id'],)).fetchone()
                 if not event:
                     return False
+                if event['auto_trigger_rule_id']:
+                    from pc28touzhu.services.execution_observation import trial_verdict
+                    if not trial_verdict(conn,user_id=event['user_id'],rule_id=event['auto_trigger_rule_id'],now=reference)['allowed']:
+                        return False
                 if event['status'] != 'pending':
                     if not (allow_unattempted_placed and event['status'] == 'placed'
                             and not conn.execute('SELECT 1 FROM execution_attempts WHERE job_id=? LIMIT 1',(member,)).fetchone()):
@@ -12867,9 +12883,13 @@ class DatabaseRepository:
             rows = conn.execute(query, (now, now, now, now, limit)).fetchall()
             items: list[Dict[str, Any]] = []
             for row in rows:
-                progression = conn.execute('SELECT e.execution_contract_version FROM execution_jobs j '
+                progression = conn.execute('SELECT e.execution_contract_version,e.auto_trigger_rule_id,e.user_id FROM execution_jobs j '
                     'LEFT JOIN subscription_progression_events e ON e.id=j.progression_event_id WHERE j.id=?',
                     (row['job_id'],)).fetchone()
+                if progression and progression['auto_trigger_rule_id']:
+                    from pc28touzhu.services.execution_observation import trial_verdict
+                    if not trial_verdict(conn,user_id=progression['user_id'],rule_id=progression['auto_trigger_rule_id'],now=now)['allowed']:
+                        continue
                 if progression and progression['execution_contract_version']==2 and not self._delivery_still_allowed(
                         conn,self._delivery_job_ids(conn,int(row['job_id'])),allow_unattempted_placed=True):
                     continue
