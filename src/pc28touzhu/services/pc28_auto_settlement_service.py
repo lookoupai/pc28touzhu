@@ -20,7 +20,7 @@ TERMINAL_CYCLE_LEG_STATUSES = ("settled", "void")
 
 
 def _apply_auto_cycle_stop_evidence(repository: Any, row: dict, state: dict,
-                                   settlement_stat_date: str = '') -> dict:
+                                   settlement_stat_date: str = '', leg_events=None) -> dict:
     """Close an automatic roll state from its owning financial/day ledger.
 
     The roll algorithm owns streak/balance stops. Automatic route/rule risk owns
@@ -63,7 +63,16 @@ def _apply_auto_cycle_stop_evidence(repository: Any, row: dict, state: dict,
                 return state
     if state.get("status") == "stopped":
         return state
-    if route_id and hasattr(repository, "get_auto_trigger_route_subscription_financial_state"):
+    if v2 and leg_events:
+        runtime = repository.get_execution_runtime_for_event(
+            user_id=owner['user_id'], progression_event_id=leg_events[0]['id'])
+        if (runtime and runtime.get('stop_scope') == 'round' and
+                runtime.get('end_reason') in ('profit_target_hit', 'loss_limit_hit')):
+            suffix = 'profit_target' if runtime['end_reason'] == 'profit_target_hit' else 'loss_limit'
+            state.update(status='stopped', stop_reason=('route_round_' if route_id else 'round_') + suffix,
+                         stop_scope='round', cause_event_id=runtime.get('cause_event_id'))
+            return state
+    if not v2 and route_id and hasattr(repository, "get_auto_trigger_route_subscription_financial_state"):
         financial = repository.get_auto_trigger_route_subscription_financial_state(
             route_id=route_id, subscription_id=owner["subscription_id"], user_id=owner["user_id"])
         threshold = str(financial.get("threshold_status") or "")
@@ -182,7 +191,7 @@ def _resolve_pending_win_streak_cycles(repository: Any) -> Dict[str, Any]:
                             settlement_dates.append(resolved_day)
                 settlement_stat_date = max(settlement_dates) if settlement_dates else ""
                 new_state = _apply_auto_cycle_stop_evidence(
-                    unit, row, new_state, settlement_stat_date=settlement_stat_date)
+                    unit, row, new_state, settlement_stat_date=settlement_stat_date, leg_events=leg_events)
                 if any(event.get('execution_contract_version')==2 for event in leg_events):
                     new_state['last_accounting_stat_date']=settlement_stat_date
                 unit.upsert_auto_trigger_cycle_state(**owner, rule_run_id=row.get("rule_run_id"),

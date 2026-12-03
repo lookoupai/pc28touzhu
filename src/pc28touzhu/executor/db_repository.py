@@ -6589,6 +6589,36 @@ class DatabaseRepository:
         return dict(final, posted=posted, progression_event_id=progression_event_id,
                     accounting_stat_date=event['accounting_stat_date'])
 
+    def _reopen_execution_risk_group(self, conn, *, event, now):
+        """A confirmed late receipt replaces an earlier no-send group result."""
+        group = conn.execute('SELECT * FROM auto_trigger_risk_groups WHERE id=? AND user_id=?',
+                             (event['risk_group_id'], event['user_id'])).fetchone()
+        if not group or not group['completed_at']:
+            return
+        if group['settled_event_count']:
+            self._add_execution_risk_day(conn, event=event, day=group['accounting_stat_date'],
+                changes={'financial_'+group['financial_result']+'_count':-1,
+                         'financial_net_cents':-group['net_cents']}, now=now)
+        # Raw settled-leg money remains posted. Recompute the one logical result
+        # after the newly accepted leg settles; protective day stops stay latched.
+        conn.execute('''UPDATE auto_trigger_risk_groups SET completed_at=NULL, financial_result='',
+            net_cents=0, settled_event_count=0, risk_evaluated_at=NULL, risk_outcome_json='{}', updated_at=?
+            WHERE id=?''', (now, group['id']))
+
+    def get_execution_runtime_for_event(self, *, user_id: int, progression_event_id: int) -> dict:
+        """Read only the original financial runtime frozen on a v2 event."""
+        with self._connect() as conn:
+            event = self._execution_risk_event(conn, user_id=user_id, progression_event_id=progression_event_id)
+            route = int(event['auto_trigger_route_id'] or 0)
+            table = 'auto_trigger_route_subscription_runtime_runs' if route else 'subscription_runtime_runs'
+            sql = 'SELECT * FROM '+table+' WHERE id=? AND user_id=? AND subscription_id=? AND auto_trigger_rule_run_id=?'
+            params = [event['auto_trigger_runtime_run_id'], user_id, event['subscription_id'], event['auto_trigger_rule_run_id']]
+            if route:
+                sql += ' AND route_id=? AND rule_id=?'
+                params.extend([route, event['auto_trigger_rule_id']])
+            row = conn.execute(sql, params).fetchone()
+            return dict(row) if row else {}
+
     def finalize_auto_trigger_risk_group(self, *, user_id: int, group_id: int) -> dict:
         """Finalize after settlement or confirmed no-send delivery transitions."""
         conn = self._execution_risk_connection()
@@ -11679,6 +11709,8 @@ class DatabaseRepository:
                 or (event["status"] == "placed" and context.get('delivery_state') == 'unconfirmed')
                 or (event["status"] == "void" and context.get("void_reason") == "jobs_expired")
             ):
+                if event['status']=='void' and event['execution_contract_version']==2 and event['risk_group_id']:
+                    self._reopen_execution_risk_group(conn, event=dict(event), now=now)
                 conn.execute(
                     "UPDATE subscription_progression_events SET status = 'placed', result_context_json = ?, updated_at = ? WHERE id = ?",
                     (_safe_json_dumps({k:v for k,v in context.items() if k not in ('delivery_state','void_reason')}), now, int(progression_event_id)),

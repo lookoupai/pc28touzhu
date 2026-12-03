@@ -9,6 +9,41 @@ from pc28touzhu.services.auto_trigger_service import update_auto_trigger_rule,st
 
 
 class ExecutionCycleDateTests(ExecutionRuntimeFixture):
+    def test_roll_monetary_round_profit_closes_exact_cycle_and_waits_for_new_entry(self):
+        self.v2(mode='win_streak_roll',metric='big_small',risk=dict(version=1,mode='round',
+            round=dict(enabled=True,profit_target=20,loss_limit=100),day=dict(enabled=False),cooldown_issues=2))
+        self.start();self.accept();self.now+=timedelta(seconds=120)
+        self.settle_draw(opened=self.now.isoformat(),triplet=(3,6,8));_resolve_pending_win_streak_cycles(self.repo)
+        first_run=self.session()['active_run_id']
+        self.advance();signal=self.signal()
+        dispatch_signal(self.repo,signal['id'],draw_clock=self.clock())
+        self.accept();self.now+=timedelta(seconds=120)
+        self.settle_draw(opened=self.now.isoformat(),triplet=(3,6,8));_resolve_pending_win_streak_cycles(self.repo)
+        state=self.repo.get_auto_trigger_cycle_state(rule_id=self.rid,subscription_id=self.sid,user_id=self.uid,route_id=self.route_id)
+        self.assertEqual((state['status'],state['stop_reason']),('stopped','route_round_profit_target'))
+        self.assertEqual(self.session()['status'],'waiting')
+        self.advance(2);self.signal();self.assertEqual(self.evaluate()['summary']['triggered_count'],1)
+        self.assertNotEqual(self.session()['active_run_id'],first_run)
+
+    def test_route_round_money_stop_keeps_healthy_roll_sibling_running(self):
+        self.v2(mode='win_streak_roll',metric='big_small',risk=dict(version=1,mode='round',
+            round=dict(enabled=False),day=dict(enabled=False),cooldown_issues=0))
+        target=self.repo.create_delivery_target_record(user_id=self.uid,executor_type='telegram_bot',
+            target_key='round-sibling',target_name='round sibling',status='active')
+        routes=[dict(id=self.route_id,delivery_target_id=self.target['id'],route_risk_mode='disabled',
+                     subscription_risk_mode='override',subscription_risk_control=dict(enabled=True,profit_target=1)),
+                dict(delivery_target_id=target['id'],route_risk_mode='disabled',subscription_risk_mode='disabled')]
+        self.rule=update_auto_trigger_rule(self.repo,user_id=self.uid,rule_id=self.rid,payload={'routes':routes})['item']
+        self.start();self.accept();self.now+=timedelta(seconds=120)
+        self.settle_draw(opened=self.now.isoformat(),triplet=(3,6,8));_resolve_pending_win_streak_cycles(self.repo)
+        state=self.repo.get_auto_trigger_cycle_state(rule_id=self.rid,subscription_id=self.sid,user_id=self.uid,route_id=self.route_id)
+        self.assertEqual(state['stop_reason'],'route_round_profit_target')
+        self.assertEqual(self.session()['status'],'running')
+        self.advance();signal=self.signal();dispatch_signal(self.repo,signal['id'],draw_clock=self.clock())
+        jobs=[job for job in self.repo.list_execution_jobs(user_id=self.uid) if job['signal_id']==signal['id']]
+        self.assertEqual(len(jobs),1)
+        self.assertNotEqual(jobs[0]['auto_trigger_route_id'],self.route_id)
+
     def test_route_day_stop_keeps_sibling_roll_running_and_dispatchable(self):
         self.v2(mode='win_streak_roll',risk=dict(version=1,mode='round',round=dict(enabled=False),
             day=dict(enabled=False),cooldown_issues=0))

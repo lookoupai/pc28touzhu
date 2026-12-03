@@ -2101,7 +2101,7 @@ def _active_routes_for_subscription(
             subscription_id=int(subscription["id"]),
             user_id=int(rule["user_id"]),
         )
-        if open_state.get("has_open_run"):
+        if open_state.get("has_open_run") or (v2 and cycle_context.get("active_run")):
             skipped_routes.append(
                 {
                     "route_id": route_id,
