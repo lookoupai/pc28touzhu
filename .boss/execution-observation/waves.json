@@ -42,7 +42,14 @@
         "CM2"
       ],
       "stopCondition": "出现事务假记录、敏感字段、预算绕过或审计阻断业务时不得进入W2",
-      "status": "pending"
+      "status": "complete",
+      "implementation_commit": "48cd3e1",
+      "root_verification": {
+        "passed": 118,
+        "failed": 0,
+        "seconds": 53.614,
+        "log": "/tmp/pc28-execution-observation-w1-root.log"
+      }
     },
     {
       "id": "W2",
@@ -95,7 +102,14 @@
         "W1"
       ],
       "stopCondition": "遗漏未匹配/拒绝、冒充远端受理或off/on业务结果变化时不得进入W3",
-      "status": "pending"
+      "status": "complete",
+      "implementation_commit": "38c63e0",
+      "root_verification": {
+        "passed": 170,
+        "failed": 0,
+        "seconds": 89.849,
+        "log": "/tmp/pc28-execution-observation-w2-root.log"
+      }
     },
     {
       "id": "W3",
