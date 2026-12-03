@@ -9,14 +9,16 @@ import sqlite3
 import secrets
 import hashlib
 import math
+import re
 from decimal import Decimal
 from contextlib import contextmanager
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
 from typing import Any, Dict, Optional
 
 from pc28touzhu.domain.pc28_play_filter import resolve_signal_play_filter_key
 from pc28touzhu.domain.auto_trigger_cycle import schedule_window_start_counts
-from pc28touzhu.domain.execution_calendar import contract_version, normalize_execution_contract, resolve_execution_dates
+from pc28touzhu.domain.execution_calendar import contract_version, normalize_execution_contract, resolve_execution_dates, shanghai_day
 from pc28touzhu.domain.execution_risk import daily_stop_reason
 from pc28touzhu.domain.pc28_group_play import GROUP_PLAY_TYPES, normalize_group_selection
 from pc28touzhu.domain.pc28_profit_rules import coerce_odds_overrides
@@ -48,6 +50,25 @@ ROUTE_RUN_CLOSED_REASON = "route_run_closed"
 PHANTOM_RULE_RUN_MIN_AGE_SECONDS = max(int(os.getenv("PHANTOM_RULE_RUN_MIN_AGE_SECONDS", "7200")), 300)
 # 空壳轮次自动收口的标记，便于在数据库里与其余 stop 原因区分开。
 PHANTOM_RULE_RUN_STOP_REASON = "phantom_no_dispatch"
+
+
+class ExecutionContractError(ValueError):
+    """A scoped conflict that the HTTP boundary may expose as a structured 409."""
+    def __init__(self,code,message,*,status_code=409):
+        super().__init__(message)
+        self.code,self.status_code=code,status_code
+
+
+def _execution_contract_identity(control):
+    version=contract_version(control)
+    return dict(execution_contract_version=version,
+        stat_date_basis=control.get('stat_date_basis','draw' if version==2 else 'trigger'),
+        **({'admission_date_basis':'decision'} if version==2 else {}))
+
+
+def _execution_manifest_hash(value):
+    return hashlib.sha256(json.dumps(value,sort_keys=True,separators=(',',':'),ensure_ascii=False,
+        allow_nan=False).encode()).hexdigest()
 
 
 def _utc_now_iso() -> str:
@@ -1139,6 +1160,13 @@ class DatabaseRepository:
             FOREIGN KEY(user_id) REFERENCES users(id),
             FOREIGN KEY(rule_id) REFERENCES auto_trigger_rules(id) ON DELETE CASCADE,
             FOREIGN KEY(subscription_id) REFERENCES user_subscriptions(id) ON DELETE CASCADE)''')
+        conn.execute('''CREATE TABLE IF NOT EXISTS auto_trigger_execution_contract_switches (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,user_id INTEGER NOT NULL,rule_id INTEGER NOT NULL,
+            request_id TEXT NOT NULL,effective_stat_date TEXT NOT NULL,
+            source_contract_json TEXT NOT NULL,target_contract_json TEXT NOT NULL,
+            manifest_hash TEXT NOT NULL,manifest_json TEXT NOT NULL,applied_at TEXT NOT NULL,
+            UNIQUE(user_id,request_id),UNIQUE(user_id,rule_id,effective_stat_date),
+            FOREIGN KEY(user_id) REFERENCES users(id))''')
         conn.execute('''CREATE INDEX IF NOT EXISTS idx_execution_risk_events
             ON subscription_progression_events(user_id,auto_trigger_rule_id,execution_contract_version,
                 accounting_stat_date,auto_trigger_route_id) WHERE execution_contract_version=2''')
@@ -1158,6 +1186,239 @@ class DatabaseRepository:
             present={row['name'] for row in conn.execute('PRAGMA table_info('+table+')')}
             for column,definition in {'blocked_stat_date':"TEXT NOT NULL DEFAULT ''",'stop_scope':"TEXT NOT NULL DEFAULT ''",'cause_event_id':'INTEGER'}.items():
                 if column not in present:conn.execute('ALTER TABLE '+table+' ADD COLUMN '+column+' '+definition)
+
+    @staticmethod
+    def _execution_switch_schema_ready(conn):
+        return bool(conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='auto_trigger_execution_contract_switches'").fetchone())
+
+    def execution_contract_switch(self, *, user_id,rule_id):
+        with self._connect() as conn:
+            if not self._execution_switch_schema_ready(conn):return None
+            row=conn.execute('''SELECT * FROM auto_trigger_execution_contract_switches
+                WHERE user_id=? AND rule_id=? ORDER BY effective_stat_date DESC,id DESC LIMIT 1''',(user_id,rule_id)).fetchone()
+            if not row:return None
+            return dict(effective_stat_date=row['effective_stat_date'],applied_at=row['applied_at'],
+                source_contract=_safe_json_loads(row['source_contract_json']),
+                target_contract=_safe_json_loads(row['target_contract_json']),request_id=row['request_id'])
+
+    def execution_contract_for_day(self, *, user_id,rule_id,stat_date,route_id=0):
+        """Resolve history by the recorded boundary; an explicit version bypasses this."""
+        with self._connect() as conn:
+            row=conn.execute('SELECT daily_risk_control_json FROM auto_trigger_rules WHERE id=? AND user_id=?',
+                (rule_id,user_id)).fetchone()
+            current=_execution_contract_identity(_safe_json_loads(row[0]) if row else {})
+            if route_id:
+                route=conn.execute('SELECT route_risk_mode,route_risk_control_json FROM auto_trigger_rule_routes WHERE id=? AND user_id=? AND rule_id=?',
+                    (route_id,user_id,rule_id)).fetchone()
+                if not route:raise ValueError('路由不属于指定规则或用户')
+                if current['execution_contract_version']==1 and route['route_risk_mode']=='override':
+                    current=_execution_contract_identity(_safe_json_loads(route['route_risk_control_json']))
+            if not self._execution_switch_schema_ready(conn):return current
+            changes=conn.execute('''SELECT * FROM auto_trigger_execution_contract_switches
+                WHERE user_id=? AND rule_id=? ORDER BY effective_stat_date,id''',(user_id,rule_id)).fetchall()
+            if not changes:return current
+            first_manifest=_safe_json_loads(changes[0]['manifest_json'])
+            selected=((first_manifest.get('source_route_contracts') or {}).get(str(route_id)) if route_id else None)
+            selected=selected or _safe_json_loads(changes[0]['source_contract_json'])
+            for change in changes:
+                if stat_date<change['effective_stat_date']:break
+                selected=_safe_json_loads(change['target_contract_json'])
+            return selected
+
+    @staticmethod
+    def _execution_rule_has_history(conn,*,user_id,rule_id):
+        if conn.execute('''SELECT 1 FROM subscription_progression_events e
+                LEFT JOIN auto_trigger_rule_routes r ON r.id=e.auto_trigger_route_id AND r.user_id=e.user_id
+                LEFT JOIN auto_trigger_rule_runs t ON t.id=e.auto_trigger_rule_run_id AND t.user_id=e.user_id
+                WHERE e.user_id=? AND (e.auto_trigger_rule_id=? OR r.rule_id=? OR t.rule_id=?) LIMIT 1''',
+                (user_id,rule_id,rule_id,rule_id)).fetchone():return True
+        for table,column in (('auto_trigger_events','rule_id'),('auto_trigger_rule_runs','rule_id'),
+                             ('auto_trigger_rule_daily_stats','rule_id'),('auto_trigger_risk_days','rule_id'),
+                             ('auto_trigger_execution_contract_switches','rule_id')):
+            if conn.execute('SELECT 1 FROM '+table+' WHERE user_id=? AND '+column+'=? LIMIT 1',(user_id,rule_id)).fetchone():
+                return True
+        return False
+
+    def _guard_execution_contract_update(self,conn,*,user_id,rule_id,control,routes):
+        current=conn.execute('SELECT daily_risk_control_json FROM auto_trigger_rules WHERE id=? AND user_id=?',
+            (rule_id,user_id)).fetchone()
+        if not current:return
+        old_control=_safe_json_loads(current[0]);new_control=control or {}
+        changed=_execution_contract_identity(old_control)!=_execution_contract_identity(new_control)
+        for route in routes or []:
+            if not route.get('id'):continue
+            old=conn.execute('SELECT route_risk_control_json,route_risk_mode FROM auto_trigger_rule_routes WHERE id=? AND rule_id=? AND user_id=?',
+                (route['id'],rule_id,user_id)).fetchone()
+            if old:
+                old_route=_safe_json_loads(old[0]);new_route=route.get('route_risk_control') or {}
+                old_identity=(_execution_contract_identity(old_control) if contract_version(old_control)==2 or old['route_risk_mode']!='override' else _execution_contract_identity(old_route))
+                new_identity=(_execution_contract_identity(new_control) if contract_version(new_control)==2 or route.get('route_risk_mode')!='override' else _execution_contract_identity(new_route))
+                changed|=old_identity!=new_identity
+        if changed and self._execution_rule_has_history(conn,user_id=user_id,rule_id=rule_id):
+            raise ExecutionContractError('execution_contract_locked','规则已有执行历史，不能通过普通保存修改执行版本或日期口径；请使用受控切换或新建规则')
+
+    def check_auto_trigger_execution_contract_change(self,*,user_id,rule_id,control,routes):
+        with self._connect() as conn:
+            self._guard_execution_contract_update(conn,user_id=user_id,rule_id=rule_id,control=control,routes=routes)
+
+    @staticmethod
+    def _execution_switch_config(rule):
+        fields=('id','user_id','name','status','scope_mode','subscription_ids','condition_mode','conditions',
+            'guard_groups','action','daily_risk_control','cooldown_issues','trigger_mode','schedule','cycle_policy','routes')
+        return {key:rule.get(key) for key in fields}
+
+    def _execution_switch_config_hash(self,rule):
+        selected=set(rule.get('subscription_ids') or [])
+        subscriptions=[sub for sub in self.list_subscriptions(user_id=rule['user_id'])
+            if sub['id'] in selected or rule.get('scope_mode')=='all_subscriptions' and sub['status']!='archived']
+        frozen=[]
+        for sub in subscriptions:
+            source=self.get_source(sub['source_id'])
+            frozen.append(dict(subscription={key:sub.get(key) for key in ('id','source_id','status','launch_mode','strategy')},
+                source_hash=_execution_manifest_hash({key:(source or {}).get(key) for key in
+                    ('id','owner_user_id','source_type','status','visibility','config')})))
+        return _execution_manifest_hash(dict(rule=self._execution_switch_config(rule),subscriptions=frozen))
+
+    @staticmethod
+    def _execution_route_contracts(rule):
+        parent=rule.get('daily_risk_control') or {}
+        return {str(route['id']):_execution_contract_identity(route.get('route_risk_control') or {})
+            if contract_version(parent)==1 and route.get('route_risk_mode')=='override'
+            else _execution_contract_identity(parent) for route in rule['routes']}
+
+    def _execution_switch_blockers(self,conn,rule,effective_day):
+        uid,rid=rule['user_id'],rule['id'];blockers=[]
+        def block(code,message):blockers.append(dict(code=code,message=message))
+        if rule['status']!='inactive':block('rule_active','切换前必须停用规则')
+        if contract_version(rule.get('daily_risk_control') or {})!=1:block('already_current','规则已使用当前执行口径')
+        required={'auto_trigger_execution_contract_switches':set(),'auto_trigger_risk_groups':{'completed_at'},
+            'auto_trigger_risk_days':set(),'subscription_progression_events':{'execution_contract_version','admission_stat_date','accounting_stat_date'}}
+        if any(not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",(table,)).fetchone()
+                or not columns.issubset({row['name'] for row in conn.execute('PRAGMA table_info('+table+')')})
+                for table,columns in required.items()):
+            block('switch_schema_missing','请先部署加法数据库结构，再准备切换')
+            return blockers
+        owned_events='''FROM subscription_progression_events e
+            LEFT JOIN auto_trigger_rule_routes r ON r.id=e.auto_trigger_route_id AND r.user_id=e.user_id
+            LEFT JOIN auto_trigger_rule_runs t ON t.id=e.auto_trigger_rule_run_id AND t.user_id=e.user_id
+            WHERE e.user_id=? AND (e.auto_trigger_rule_id=? OR r.rule_id=? OR t.rule_id=?)'''
+        owner_args=(uid,rid,rid,rid)
+        if conn.execute("SELECT 1 "+owned_events+" AND e.status IN ('pending','placed') LIMIT 1",owner_args).fetchone():
+            block('unfinished_events','仍有未发送或已发送待结算事件')
+        if conn.execute('''SELECT 1 FROM execution_jobs j LEFT JOIN subscription_progression_events e ON e.id=j.progression_event_id
+                LEFT JOIN auto_trigger_rule_routes r ON r.id=j.auto_trigger_route_id
+                WHERE j.user_id=? AND (e.auto_trigger_rule_id=? OR r.rule_id=?)
+                AND (j.status IN ('pending','sending','unconfirmed') OR j.status='failed' AND j.retry_eligible=1) LIMIT 1''',(uid,rid,rid)).fetchone():
+            block('unfinished_jobs','仍有待发送、发送中、结果不明或待重试任务')
+        if conn.execute('SELECT 1 FROM auto_trigger_risk_groups WHERE user_id=? AND rule_id=? AND completed_at IS NULL LIMIT 1',(uid,rid)).fetchone():
+            block('open_risk_groups','仍有未完成的逻辑下注组')
+        for table,status in (('auto_trigger_rule_runs','active'),('auto_trigger_route_subscription_runtime_runs','active'),
+                             ('auto_trigger_cycle_sessions','running'),('auto_trigger_cycle_states','running')):
+            if conn.execute('SELECT 1 FROM '+table+' WHERE user_id=? AND rule_id=? AND status=? LIMIT 1',(uid,rid,status)).fetchone():
+                block('active_runtime','仍有运行中的轮次，先结束并等待结算完成');break
+        if conn.execute('''SELECT 1 FROM subscription_runtime_runs s JOIN auto_trigger_rule_runs r ON r.id=s.auto_trigger_rule_run_id
+                WHERE s.user_id=? AND r.rule_id=? AND s.status='active' LIMIT 1''',(uid,rid)).fetchone():
+            block('active_subscription_runtime','仍有运行中的方案轮次')
+        if conn.execute("SELECT 1 FROM auto_trigger_cycle_states WHERE user_id=? AND rule_id=? AND pending_plan_json NOT IN ('','{}','null') LIMIT 1",(uid,rid)).fetchone():
+            block('pending_cycle_plan','仍有未完成的过关期计划')
+        if conn.execute('SELECT 1 '+owned_events+''' AND (e.admission_stat_date=? OR e.accounting_stat_date=? OR e.auto_trigger_stat_date=?
+                     OR date(e.created_at,'+8 hours')=? OR date(e.settled_at,'+8 hours')=?) LIMIT 1''',
+                (*owner_args,effective_day,effective_day,effective_day,effective_day,effective_day)).fetchone():
+            block('mixed_day_events','计划生效日已有事件，不能在同一自然日混用执行口径')
+        if any(conn.execute('SELECT 1 FROM '+table+' WHERE user_id=? AND rule_id=? AND stat_date=? LIMIT 1',
+                (uid,rid,effective_day)).fetchone() for table in ('auto_trigger_rule_daily_stats','auto_trigger_risk_days')):
+            block('mixed_day_ledger','计划生效日已有风险账，不能清空或重解释历史金额')
+        return blockers
+
+    def preview_execution_contract_switch(self, *, user_id,rule_id,effective_stat_date,request_id,now=None):
+        if self._transaction_connection is None:
+            # A preview must never create a missing database or initialize schema.
+            connection=sqlite3.connect(Path(self.db_path).resolve().as_uri()+'?mode=ro',uri=True,
+                timeout=self.busy_timeout_seconds)
+            connection.row_factory=sqlite3.Row
+            try:
+                connection.execute('PRAGMA query_only=ON');connection.execute('BEGIN')
+                bound=copy.copy(self);bound._transaction_connection=connection
+                return bound.preview_execution_contract_switch(user_id=user_id,rule_id=rule_id,
+                    effective_stat_date=effective_stat_date,request_id=request_id,now=now)
+            finally:connection.close()
+        now=now or _utc_now_iso();today=shanghai_day(now)
+        if type(user_id) is not int or user_id<=0 or type(rule_id) is not int or rule_id<=0:
+            raise ExecutionContractError('invalid_input','用户和规则编号须为正整数',status_code=400)
+        try:effective=date.fromisoformat(effective_stat_date).isoformat()
+        except (TypeError,ValueError):raise ExecutionContractError('invalid_input','生效日须为 YYYY-MM-DD',status_code=400)
+        if effective!=effective_stat_date or effective<=today:
+            raise ExecutionContractError('invalid_effective_date','必须提前选择未来的上海自然日')
+        if not isinstance(request_id,str) or not re.fullmatch(r'[A-Za-z0-9_.:-]{1,128}',request_id):
+            raise ExecutionContractError('invalid_input','请求编号无效',status_code=400)
+        with self._connect() as conn:
+            rule=self.get_auto_trigger_rule(rule_id)
+            if not rule or rule['user_id']!=user_id:
+                raise ExecutionContractError('not_found','规则不存在或不属于当前账号',status_code=404)
+            target=dict(rule['daily_risk_control'],execution_contract_version=2,stat_date_basis='draw',admission_date_basis='decision')
+            route_controls={str(route['id']):dict(route.get('route_risk_control') or {},execution_contract_version=2,
+                stat_date_basis='draw',admission_date_basis='decision') for route in rule['routes'] if route.get('route_risk_mode')=='override'}
+            manifest=dict(schema_version=1,user_id=user_id,rule_id=rule_id,request_id=request_id,
+                database_identity=str(Path(self.db_path).resolve()),effective_stat_date=effective,prepared_at=now,
+                source_contract=_execution_contract_identity(rule['daily_risk_control']),
+                source_route_contracts=self._execution_route_contracts(rule),
+                target_contract=_execution_contract_identity(target),target_risk_control=target,target_route_controls=route_controls,
+                rule_name=rule['name'],config_hash=self._execution_switch_config_hash(rule))
+            manifest['manifest_hash']=_execution_manifest_hash(manifest)
+            blockers=self._execution_switch_blockers(conn,rule,effective)
+            return dict(eligible=not blockers,blockers=blockers,manifest=manifest,
+                message='仅生成预检清单；须在计划生效日显式执行，届时重新核验，规则保持停用')
+
+    def apply_execution_contract_switch(self, *, user_id,rule_id,manifest,now=None):
+        now=now or _utc_now_iso();today=shanghai_day(now)
+        fields={'schema_version','user_id','rule_id','request_id','database_identity','effective_stat_date','prepared_at',
+            'source_contract','source_route_contracts','target_contract','target_risk_control','target_route_controls','rule_name','config_hash','manifest_hash'}
+        if (not isinstance(manifest,dict) or set(manifest)!=fields or type(manifest.get('schema_version')) is not int
+                or manifest['schema_version']!=1 or type(manifest.get('user_id')) is not int or type(manifest.get('rule_id')) is not int):
+            raise ExecutionContractError('invalid_switch_manifest','切换清单格式无效')
+        if (type(user_id) is not int or type(rule_id) is not int or manifest['user_id']!=user_id or manifest['rule_id']!=rule_id
+                or manifest['database_identity']!=str(Path(self.db_path).resolve())):
+            raise ExecutionContractError('switch_owner_mismatch','切换清单与数据库、用户或规则不一致')
+        expected_hash=_execution_manifest_hash({key:value for key,value in manifest.items() if key!='manifest_hash'})
+        if expected_hash!=manifest['manifest_hash']:
+            raise ExecutionContractError('invalid_switch_manifest','切换清单已被修改，请重新预检')
+        with self.transaction() as unit:
+            with unit._connect() as conn:
+                if not self._execution_switch_schema_ready(conn):
+                    raise ExecutionContractError('switch_schema_missing','数据库尚未安装切换审计结构')
+                prior=conn.execute('SELECT * FROM auto_trigger_execution_contract_switches WHERE user_id=? AND request_id=?',
+                    (user_id,manifest['request_id'])).fetchone()
+                rule=unit.get_auto_trigger_rule(rule_id)
+                if not rule or rule['user_id']!=user_id:
+                    raise ExecutionContractError('not_found','规则不存在或不属于当前账号',status_code=404)
+                if prior:
+                    if prior['manifest_hash']!=expected_hash:raise ExecutionContractError('request_conflict','相同请求编号对应不同切换清单')
+                    return dict(applied=False,item=rule,effective_stat_date=prior['effective_stat_date'])
+                effective=manifest['effective_stat_date']
+                if effective!=today or shanghai_day(manifest['prepared_at'])>=effective:
+                    raise ExecutionContractError('invalid_effective_date','只能在提前约定的上海自然日执行；错过日期请重新预检')
+                if unit._execution_switch_config_hash(rule)!=manifest['config_hash']:
+                    raise ExecutionContractError('stale_switch_manifest','规则或路由配置已变化，请重新预检')
+                target=dict(rule['daily_risk_control'],execution_contract_version=2,stat_date_basis='draw',admission_date_basis='decision')
+                target_routes={str(route['id']):dict(route.get('route_risk_control') or {},execution_contract_version=2,
+                    stat_date_basis='draw',admission_date_basis='decision') for route in rule['routes'] if route.get('route_risk_mode')=='override'}
+                if (manifest['target_risk_control']!=target or manifest['target_route_controls']!=target_routes
+                        or manifest['source_contract']!=_execution_contract_identity(rule['daily_risk_control'])
+                        or manifest['source_route_contracts']!=self._execution_route_contracts(rule)
+                        or manifest['target_contract']!=_execution_contract_identity(target)):
+                    raise ExecutionContractError('invalid_switch_manifest','切换清单只能修改版本与日期口径')
+                blockers=unit._execution_switch_blockers(conn,rule,effective)
+                if blockers:raise ExecutionContractError(blockers[0]['code'],blockers[0]['message'])
+                conn.execute('UPDATE auto_trigger_rules SET daily_risk_control_json=?,updated_at=? WHERE id=? AND user_id=?',
+                    (_safe_json_dumps(target),now,rule_id,user_id))
+                for route_id,control in target_routes.items():
+                    conn.execute('UPDATE auto_trigger_rule_routes SET route_risk_control_json=?,risk_control_json=?,updated_at=? WHERE id=? AND user_id=? AND rule_id=?',
+                        (_safe_json_dumps(control),_safe_json_dumps(control),now,int(route_id),user_id,rule_id))
+                conn.execute('''INSERT INTO auto_trigger_execution_contract_switches(user_id,rule_id,request_id,effective_stat_date,
+                    source_contract_json,target_contract_json,manifest_hash,manifest_json,applied_at) VALUES(?,?,?,?,?,?,?,?,?)''',
+                    (user_id,rule_id,manifest['request_id'],effective,_safe_json_dumps(manifest['source_contract']),
+                     _safe_json_dumps(manifest['target_contract']),expected_hash,_safe_json_dumps(manifest),now))
+                return dict(applied=True,item=unit.get_auto_trigger_rule(rule_id),effective_stat_date=effective)
 
     @staticmethod
     def _ensure_auto_trigger_lab_origins(conn) -> None:
@@ -5833,6 +6094,8 @@ class DatabaseRepository:
     ) -> Optional[Dict[str, Any]]:
         now = _utc_now_iso()
         with self._connect() as conn:
+            self._guard_execution_contract_update(conn,user_id=int(user_id),rule_id=int(rule_id),
+                control=daily_risk_control,routes=routes)
             cursor = conn.execute(
                 """
                 UPDATE auto_trigger_rules
@@ -6359,6 +6622,17 @@ class DatabaseRepository:
             completed_at=?,updated_at=? WHERE id=?''',(net,len(settled),result,now,now,group_id))
         return dict(group_id=group_id,group_complete=True,financial_result=result,
                     financial_posted=bool(settled),net_cents=net)
+
+    def get_auto_trigger_daily_stat_for_date(self, *, rule_id,user_id,stat_date,route_id=0):
+        """Public history selector; low-level default getters retain the v1 ledger."""
+        metadata=self.execution_contract_for_day(user_id=user_id,rule_id=rule_id,stat_date=stat_date,route_id=route_id)
+        if route_id:
+            stat=self.get_auto_trigger_route_daily_stat(route_id=route_id,user_id=user_id,stat_date=stat_date,
+                contract_version=metadata['execution_contract_version'])
+        else:
+            stat=self.get_auto_trigger_rule_daily_stat(rule_id=rule_id,user_id=user_id,stat_date=stat_date,
+                contract_version=metadata['execution_contract_version'])
+        return dict(stat,**metadata)
 
     def get_auto_trigger_rule_daily_stat(self, *, rule_id: int, user_id: int, stat_date: str,
                                          contract_version: Optional[int] = None) -> Dict[str, Any]:
@@ -9831,6 +10105,9 @@ class DatabaseRepository:
         self._execution_risk_owner(conn,user_id=int(user_id),rule_id=int(rule_id),route_id=int(route_id or 0))
         metadata = normalize_execution_contract(control)
         control = {**control,**metadata}
+        switch=self.execution_contract_switch(user_id=user_id,rule_id=rule_id)
+        if switch and shanghai_day(decision_at)<switch['effective_stat_date']:
+            raise ExecutionContractError('execution_before_effective_date','新事件不能使用切换生效日前的准入时间')
         sub = conn.execute('SELECT source_id,strategy_json FROM user_subscriptions WHERE id=? AND user_id=?',
                            (subscription_id,user_id)).fetchone()
         signal = conn.execute('SELECT source_id,issue_no FROM normalized_signals WHERE id=?',(signal_id,)).fetchone()

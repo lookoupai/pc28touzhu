@@ -19,6 +19,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from pc28touzhu.domain.rule_lab import VALUES
+from pc28touzhu.domain.execution_calendar import contract_version
 from pc28touzhu.domain.settlement_rules import get_settlement_rule
 from pc28touzhu.domain.subscription_strategy import normalize_subscription_strategy_input
 from pc28touzhu.services.rule_lab_store import RuleLabError
@@ -29,7 +30,7 @@ DRAFT_FIELDS = {'rule_name','subscription_mode','source_mode','source_id','subsc
 RULE_FIELDS = ('name','conditions','guard_groups','action','daily_risk_control','cooldown_issues',
                'cycle_policy','trigger_mode','schedule','routes','scope_mode','subscription_ids')
 CONDITION_FIELDS = ('conditions','guard_groups','trigger_mode','schedule')
-VERSION = 3
+VERSION = 4
 
 
 def _hash(value):
@@ -369,7 +370,7 @@ def _clean_rule(rule):
     return result
 
 
-def _build(service,repo,uid,origin,source,frozen,raw_draft):
+def _build(service,repo,uid,origin,source,frozen,raw_draft,*,current_execution_contract=False):
     from pc28touzhu.services.auto_trigger_service import normalize_rule_payload
     from pc28touzhu.domain.rule_lab_templates import normalize_condition
     available=service.source.get_predictor(frozen['predictor_id'])
@@ -440,6 +441,19 @@ def _build(service,repo,uid,origin,source,frozen,raw_draft):
     if draft['source_mode']=='existing' and draft['source_id'] in sources_by_id and sources_by_id[draft['source_id']]['status']!='active':
         _issue(differences,'source_inactive','source_id','所选预测来源尚未启用，执行前需在来源接入中心启用')
     risk=frozen['risk_policy'];funds=frozen.get('staking_policy') or {};entry=funds.get('entry') or {}
+    source_version=contract_version(risk)
+    target_version=2 if source_version==2 or current_execution_contract else 1
+    source['execution_contract_version']=source_version
+    if source_version==1:
+        if current_execution_contract and draft['subscription_mode']!='existing':
+            _issue(blockers,'execution_contract_mismatch','risk_policy.execution_contract_version',
+                '旧实验使用旧版执行口径，不能按当前口径完整转换并沿用旧成绩；请修改并新建当前口径实验，重跑后转换')
+        elif current_execution_contract:
+            _issue(differences,'execution_contract_condition_only','risk_policy.execution_contract_version',
+                '仅采用旧实验的触发条件；新规则按开奖日记账、决策日准入，不继承旧实验的完整执行效果')
+        else:
+            _issue(differences,'legacy_execution_contract','risk_policy.execution_contract_version',
+                '保留旧版执行口径；旧实验调度与实跑跨日行为仍可能不同，不能视为当前口径的一致性验证')
     lab_max=_lab_daily_starts(risk,funds)
     if lab_max!=draft['max_starts_per_day']:
         _issue(differences,'daily_starts','max_starts_per_day','实验每日开轮'+('不限' if not lab_max else '最多'+str(lab_max))+'；当前设置'+('不限' if not draft['max_starts_per_day'] else '每日最多'+str(draft['max_starts_per_day'])+'次'))
@@ -460,7 +474,8 @@ def _build(service,repo,uid,origin,source,frozen,raw_draft):
         _issue(differences,'multiple_targets','delivery_target_ids','多个投递目标分别下注；每个路由各自拥有一份执行预算，资金暴露会随目标数增加；本规则日风控合计所有目标的实盘结算，与实验单份下注的日统计不同')
     if draft['subscription_mode']!='existing':
         draft['day_risk']['hit_rate_gate']['basis']='financial'
-    rule_day_risk={**draft['day_risk'],'stat_date_basis':'settlement'}
+    rule_day_risk={**draft['day_risk'],**(dict(execution_contract_version=2,stat_date_basis='draw',
+        admission_date_basis='decision') if target_version==2 else dict(stat_date_basis='settlement'))}
     condition=normalize_condition(frozen['metric'],frozen['condition'])
     mapped_condition={key:condition[key] for key in ('type','metric')}
     if condition['type']!='always':mapped_condition.update(operator=condition['operator'],threshold=condition['threshold'])
@@ -501,6 +516,7 @@ def _build(service,repo,uid,origin,source,frozen,raw_draft):
     safe_rule=_clean_rule(rule)
     chosen=sources_by_id.get(draft['source_id'])
     binding=dict(version=VERSION,origin=origin,definition=frozen,draft=draft,trusted_origin=trusted,
+                 current_execution_contract=current_execution_contract,
                  source=_hash(chosen) if chosen else None,
                  subscription=dict(id=selected_sub['id'],source_id=selected_sub['source_id'],strategy=strategy,
                                    base_strategy=strategies[selected_sub['id']],status=selected_sub['status']) if selected_sub else None,
@@ -514,16 +530,19 @@ def _build(service,repo,uid,origin,source,frozen,raw_draft):
         policy=strategy['settlement_policy']
         settlement=build_settlement_snapshot(rule_source='subscription_fixed',settlement_rule_id=policy['settlement_rule_id'],
             fallback_profit_ratio=policy['fallback_profit_ratio'],odds_overrides=policy.get('odds_overrides'),resolved_from='rule_lab_link_preview')
-    public=dict(origin=origin,source=source,draft=draft,options=options,mapped=dict(rule=safe_rule,subscription=strategy,settlement_snapshot=settlement),
+    public=dict(origin=origin,source=source,draft=draft,options=options,current_execution_contract=current_execution_contract,
+                mapped=dict(rule=safe_rule,subscription=strategy,settlement_snapshot=settlement),
                 differences=differences,blockers=blockers,can_create=not blockers,preview_revision=_hash(binding))
     return public,dict(source=chosen,subscription=selected_sub,strategy=strategy,rule=rule,trusted_origin=trusted)
 
 
 def preview(service,uid,payload):
-    _object(payload,{'origin','draft'},{'origin'});origin=_origin(payload['origin'])
+    _object(payload,{'origin','draft','current_execution_contract'},{'origin'});origin=_origin(payload['origin'])
+    current=payload.get('current_execution_contract',False)
+    if type(current) is not bool:raise RuleLabError('invalid_input','当前执行口径须为开关')
     if service.platform_repository is None:raise RuleLabError('service_unavailable','实盘配置暂不可用',503)
     with _definition(service,uid,origin) as (source,frozen):
-        public,_=_build(service,service.platform_repository,uid,origin,source,frozen,payload.get('draft'))
+        public,_=_build(service,service.platform_repository,uid,origin,source,frozen,payload.get('draft'),current_execution_contract=current)
     related=links(service,uid,{'origin':origin})
     return dict(public,links=related['items'],links_next_cursor=related['next_cursor'])
 
@@ -539,7 +558,9 @@ def _retry(repo,uid,row,request_hash):
 
 def create(service,uid,payload):
     fields={'origin','draft','preview_revision','request_id','acknowledge_differences'}
-    _object(payload,fields,fields);origin=_origin(payload['origin'])
+    _object(payload,fields|{'current_execution_contract'},fields);origin=_origin(payload['origin'])
+    current=payload.get('current_execution_contract',False)
+    if type(current) is not bool:raise RuleLabError('invalid_input','当前执行口径须为开关')
     request_id=_text(payload['request_id'],'请求编号',128)
     if not re.fullmatch(r'[A-Za-z0-9_.:-]+',request_id):raise RuleLabError('invalid_input','请求编号格式无效')
     _object(payload['draft'],DRAFT_FIELDS,DRAFT_FIELDS)
@@ -555,7 +576,7 @@ def create(service,uid,payload):
         with repo.transaction() as unit:
             prior=unit.get_auto_trigger_lab_receipt(uid,request_id)
             if prior:return _retry(unit,uid,prior,request_hash)
-            p,internal=_build(service,unit,uid,origin,source,frozen,payload['draft'])
+            p,internal=_build(service,unit,uid,origin,source,frozen,payload['draft'],current_execution_contract=current)
             if p['preview_revision']!=payload['preview_revision']:
                 raise RuleLabError('stale_preview','实验定义或执行配置已变化，请重新预览',409)
             if p['blockers']:raise RuleLabError('unsupported_mapping',p['blockers'][0]['message'],409)

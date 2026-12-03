@@ -333,7 +333,11 @@
         "tests/test_execution_contract_ui.cjs",
         "src/pc28touzhu/api/app.py",
         "src/pc28touzhu/services/rule_lab_service.py",
-        "src/pc28touzhu/ui/auto_triggers.html"
+        "src/pc28touzhu/ui/auto_triggers.html",
+        "tests/rule_lab_auto_trigger_ui_server.py",
+        "tests/test_rule_lab_auto_trigger_browser.cjs",
+        "tests/test_execution_contract_browser.cjs",
+        "tests/test_cycle_ui.cjs"
       ],
       "redTests": [
         [
@@ -385,7 +389,22 @@
         "CM6"
       ],
       "stopCondition": "任何红测仅导入失败、绿门禁失败、日期/金额/状态差分、未声明写集或生产写入/真实发送时停止本波并修复；不得宣布上线。",
-      "status": "pending"
+      "status": "backend_passed_frontend_pending",
+      "rootBackendVerification": {
+        "tests": 97,
+        "exitCode": 0,
+        "seconds": 53.189,
+        "finalReviewTests": 17,
+        "finalReviewSeconds": 8.886
+      },
+      "evidence": [
+        "evidence/w5-backend-red.log",
+        "evidence/w5-switch-red.log",
+        "evidence/w5-preset-red.log",
+        "evidence/w5-backend-green.log",
+        "evidence/w5-backend-regression.log",
+        "evidence/w5-switch-final.log"
+      ]
     },
     {
       "id": "W6",

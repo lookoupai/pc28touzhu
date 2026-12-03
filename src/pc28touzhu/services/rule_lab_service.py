@@ -14,6 +14,7 @@ from decimal import Decimal, ROUND_HALF_UP
 from pc28touzhu.domain.rule_lab import ALLOWED_SETTLEMENT_RULE_IDS, DEFAULT_SETTLEMENT_RULE_IDS, COMBO_LONG_MISS_THRESHOLDS, build_conditions, build_experiments, build_experiments_from_conditions, normalize_batch_payload
 from pc28touzhu.domain.settlement_rules import build_settlement_snapshot
 from pc28touzhu.domain.rule_lab_risk import normalize_risk_policy
+from pc28touzhu.domain.execution_calendar import contract_version, normalize_execution_contract
 from pc28touzhu.domain.subscription_strategy import upgrade_subscription_strategy
 from pc28touzhu.services.rule_lab_store import (
     MAX_RUNNING_EXPERIMENTS, RuleLabError, RuleLabStore,
@@ -125,7 +126,10 @@ class RuleLabService:
             raw=raw if isinstance(raw,dict) else {}
             result=dict(enabled=bool(raw.get('enabled')),profit_target=raw.get('profit_target') or 0,
                         loss_limit=raw.get('loss_limit') or 0,max_bets=0)
-            if day:result.update(max_rounds=0,hit_rate_gate=copy.deepcopy(raw.get('hit_rate_gate') or dict(enabled=False,threshold=0,min_settled_count=20)))
+            if day:
+                gate=copy.deepcopy(raw.get('hit_rate_gate') or dict(enabled=False,threshold=0,min_settled_count=20))
+                gate.pop('basis',None) # Lab day counts already describe financial outcomes.
+                result.update(max_rounds=0,hit_rate_gate=gate)
             return result
         for rule in rules:
             if rule.get('user_id',user_id)!=user_id or rule.get('status')=='archived':continue
@@ -138,6 +142,10 @@ class RuleLabService:
                 if strategy.get('staking_policy',{}).get('mode')=='win_streak_roll':continue
                 for route in routes:
                     if route.get('status')=='archived':continue
+                    daily_controls=[rule.get('daily_risk_control') or {},route.get('route_risk_control') or {}]
+                    if any(raw.get('enabled') and (raw.get('hit_rate_gate') or {}).get('enabled') and
+                           raw['hit_rate_gate'].get('basis')=='prediction' for raw in daily_controls):
+                        continue # Prediction coverage cannot become a financial preset silently.
                     staking=route.get('staking_policy') if route.get('staking_mode')=='override' else strategy.get('staking_policy',{})
                     if not isinstance(staking,dict) or staking.get('mode')!='fixed':continue
                     play=strategy.get('play_filter',{})
@@ -176,8 +184,11 @@ class RuleLabService:
                         source=dict(rule_id=rule['id'],rule_name=str(rule.get('name') or '')[:200],route_id=int(route.get('id') or 0),
                                     route_name=str(route.get('name') or '继承方案')[:200],subscription_id=sub['id'],subscription_name=str(sub.get('name') or '方案')[:200])
                         try:
+                            rule_control=rule.get('daily_risk_control') or {}
+                            metadata=(normalize_execution_contract(rule_control) if contract_version(rule_control)==2 else
+                                {'execution_contract_version':1} if 'execution_contract_version' in rule_control else {})
                             policy=normalize_risk_policy(dict(version=1,mode='round',round=round_control,day=rule_day,
-                                additional_day_guards=extra,cooldown_issues=int(rule.get('cooldown_issues') or 0),source=source))
+                                additional_day_guards=extra,cooldown_issues=int(rule.get('cooldown_issues') or 0),source=source,**metadata))
                         except (ValueError,TypeError):continue
                         label=' · '.join([source['rule_name'],source['route_name'],source['subscription_name'],{'big_small':'大小','odd_even':'单双','combo':'组合'}[metric]])
                         presets.append(dict(id='%s:%s:%s:%s'%(rule['id'],source['route_id'],sub['id'],metric),label=label,metric=metric,policy=policy,
@@ -361,7 +372,8 @@ class RuleLabService:
             raise RuleLabError('definition_locked','实验已启动或已有记录，请使用“修改并新建版本”',409)
         if action=='fork' and not preview['can_fork']:
             raise RuleLabError('definition_locked','当前实验不能创建修改版本',409)
-        config,predictor,definitions=self._resolve_definition(user_id,payload['config'],now=now,original_batch_id=batch_id)
+        config,predictor,definitions=self._resolve_definition(user_id,payload['config'],now=now,
+            original_batch_id=batch_id,new_version=action=='fork')
         method=self.store.edit_batch if action=='edit' else self.store.fork_batch
         return method(user_id,batch_id,{**payload,'config':config},predictor_name=predictor['name'],
                       experiments=definitions,request_payload=payload,now=now)
@@ -502,7 +514,7 @@ class RuleLabService:
         from pc28touzhu.services.rule_lab_templates import delete_template
         return delete_template(self.store,user_id,tid,payload,now=_now(now))
 
-    def _resolve_definition(self,user_id,payload,*,now,original_batch_id=None):
+    def _resolve_definition(self,user_id,payload,*,now,original_batch_id=None,new_version=False):
         from pc28touzhu.services.rule_lab_templates import resolve_conditions,resolve_risk
         from pc28touzhu.services.rule_lab_store import _load
         if not isinstance(payload,dict):raise RuleLabError('invalid_input','实验参数无效')
@@ -510,13 +522,14 @@ class RuleLabService:
         current_contract=raw.pop('current_execution_contract',False)
         if type(current_contract) is not bool:
             raise RuleLabError('invalid_input','当前执行口径须为开关')
-        if current_contract and original_batch_id is not None:
+        if current_contract and original_batch_id is not None and not new_version:
             raise RuleLabError('execution_contract_locked','已有实验不能通过编辑切换执行口径，请新建实验',409)
         original=None;frozen=None
         with self.store._connect() as c:
             if original_batch_id is not None:
                 original=self.store._owned(c,user_id,original_batch_id)
                 if 'staking_policy' not in raw and _load(original['staking_policy_json']):raw['staking_policy']=_load(original['staking_policy_json'])
+                if 'risk_policy' not in raw and risk_selection is None:raw['risk_policy']=_load(original['risk_policy_json'])
                 preserve=selection is None and raw.get('metric')==original['metric'] and raw.get('template_pack',original['template_pack'])==original['template_pack']
                 if raw.get('metric')!=original['metric'] and selection is None and raw.get('template_pack') not in ('basic_v1','basic_v2','combo_long_miss_v1'):
                     raise RuleLabError('invalid_input','更换玩法时必须重新选择条件模板')

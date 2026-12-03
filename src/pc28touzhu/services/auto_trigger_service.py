@@ -602,7 +602,7 @@ def normalize_rule_payload(payload: Dict[str, Any], *, current: Optional[Dict[st
     conditions_payload = payload.get("conditions", source.get("conditions") or [])
     conditions = _normalize_conditions(conditions_payload) if trigger_mode != "schedule" else []
     guard_payload = payload.get("guard_groups", source.get("guard_groups") or [])
-    return {
+    result = {
         "name": name,
         "status": status,
         "cycle_policy": normalize_cycle_policy(payload.get("cycle_policy"), current=source.get("cycle_policy"), creating=current is None),
@@ -620,6 +620,17 @@ def normalize_rule_payload(payload: Dict[str, Any], *, current: Optional[Dict[st
         "cooldown_issues": cooldown_issues,
         "routes": _normalize_rule_routes(payload.get("routes", None), source=source),
     }
+    from pc28touzhu.domain.execution_calendar import contract_version, normalize_execution_contract
+    control=result['daily_risk_control'];metadata=normalize_execution_contract(control)
+    for route in result['routes']:
+        route_control=route.get('route_risk_control') or {}
+        if route.get('route_risk_mode')!='override':continue
+        if contract_version(control)==2:
+            if any(key in route_control and route_control[key]!=value for key,value in metadata.items()):
+                raise ValueError('路由不能覆盖所属规则的执行版本或日期口径')
+        elif contract_version(route_control)==2:
+            raise ValueError('新版路由必须使用新版规则执行口径')
+    return result
 
 
 def create_auto_trigger_rule(repository: Any, *, user_id: Any, payload: Dict[str, Any]) -> Dict[str, Any]:
@@ -768,6 +779,9 @@ def update_auto_trigger_rule(repository: Any, *, rule_id: Any, user_id: Any, pay
         current = repository.get_auto_trigger_rule(normalized_rule_id)
         if not current or int(current.get("user_id") or 0) != normalized_user_id:
             raise ValueError("rule_id 对应的自动触发规则不存在")
+        if isinstance(payload.get('daily_risk_control'),dict) and hasattr(repository,'check_auto_trigger_execution_contract_change'):
+            repository.check_auto_trigger_execution_contract_change(user_id=normalized_user_id,rule_id=normalized_rule_id,
+                control=payload['daily_risk_control'],routes=current.get('routes'))
         normalized = normalize_rule_payload(payload, current=current)
         _validate_rule_routes(repository, user_id=normalized_user_id, routes=normalized.get("routes") or [])
         item = repository.update_auto_trigger_rule_record(rule_id=normalized_rule_id, user_id=normalized_user_id, **normalized)
@@ -904,6 +918,9 @@ def list_auto_trigger_rules(repository: Any, *, user_id: Any, stat_date: Any = N
             stat_date=resolved_stat_date,
             **({'contract_version':2} if daily_risk_control.get('execution_contract_version')==2 else {}),
         )
+        if hasattr(repository,'get_auto_trigger_daily_stat_for_date'):
+            daily_stat=repository.get_auto_trigger_daily_stat_for_date(rule_id=int(rule['id']),
+                user_id=int(rule['user_id']),stat_date=resolved_stat_date)
         active_runs = (
             repository.list_active_auto_trigger_rule_runs(
                 rule_id=int(rule["id"]), user_id=int(rule["user_id"]),
@@ -913,15 +930,16 @@ def list_auto_trigger_rules(repository: Any, *, user_id: Any, stat_date: Any = N
         )
         routes = []
         for route in rule.get("routes") or []:
+            route_daily_stat=repository.get_auto_trigger_route_daily_stat(route_id=int(route['id']),
+                user_id=int(rule['user_id']),stat_date=resolved_stat_date,
+                **({'contract_version':2} if daily_risk_control.get('execution_contract_version')==2 else {}))
+            if hasattr(repository,'get_auto_trigger_daily_stat_for_date'):
+                route_daily_stat=repository.get_auto_trigger_daily_stat_for_date(rule_id=int(rule['id']),
+                    user_id=int(rule['user_id']),route_id=int(route['id']),stat_date=resolved_stat_date)
             routes.append(
                 {
                     **route,
-                    "daily_stat": repository.get_auto_trigger_route_daily_stat(
-                        route_id=int(route["id"]),
-                        user_id=int(rule["user_id"]),
-                        stat_date=resolved_stat_date,
-                        **({'contract_version':2} if daily_risk_control.get('execution_contract_version')==2 else {}),
-                    ),
+                    "daily_stat": route_daily_stat,
                 }
             )
         schedule_status = ""
@@ -1032,6 +1050,8 @@ def list_auto_trigger_rules(repository: Any, *, user_id: Any, stat_date: Any = N
                 **rule,
                 "stat_date": resolved_stat_date,
                 "daily_stat": daily_stat,
+                "execution_contract_switch":repository.execution_contract_switch(user_id=normalized_user_id,
+                    rule_id=int(rule['id'])) if hasattr(repository,'execution_contract_switch') else None,
                 "active_runs": active_runs,
                 "routes": routes,
                 "schedule_status": schedule_status,
