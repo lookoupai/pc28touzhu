@@ -1,0 +1,90 @@
+{
+  "health": 200,
+  "readonly": true,
+  "batches": [
+    {
+      "id": 127,
+      "status": "completed",
+      "version": 1,
+      "processed": 2814,
+      "experiments": [
+        {
+          "id": 3094,
+          "name": "无条件基准",
+          "settled": 1614,
+          "net": 32
+        },
+        {
+          "id": 3095,
+          "name": "预测连错 ≥ 5期",
+          "settled": 1422,
+          "net": -52
+        }
+      ]
+    },
+    {
+      "id": 128,
+      "status": "completed",
+      "version": 2,
+      "processed": 2814,
+      "experiments": [
+        {
+          "id": 3096,
+          "name": "无条件基准",
+          "settled": 1614,
+          "net": 32
+        },
+        {
+          "id": 3097,
+          "name": "预测连错 ≥ 5期",
+          "settled": 1422,
+          "net": -52
+        }
+      ]
+    },
+    {
+      "id": 129,
+      "status": "completed",
+      "version": 1,
+      "processed": 2814,
+      "experiments": [
+        {
+          "id": 3098,
+          "name": "无条件基准",
+          "settled": 1638,
+          "net": -26
+        },
+        {
+          "id": 3099,
+          "name": "预测连错 ≥ 5期",
+          "settled": 1476,
+          "net": -54
+        }
+      ]
+    },
+    {
+      "id": 130,
+      "status": "completed",
+      "version": 2,
+      "processed": 2814,
+      "experiments": [
+        {
+          "id": 3100,
+          "name": "无条件基准",
+          "settled": 1638,
+          "net": -26
+        },
+        {
+          "id": 3101,
+          "name": "预测连错 ≥ 5期",
+          "settled": 1476,
+          "net": -54
+        }
+      ]
+    }
+  ],
+  "legacyRule6Preserved": true,
+  "mobileOverflow": false,
+  "errors": [],
+  "blockedExternalFonts": 1
+}

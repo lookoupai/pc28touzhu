@@ -1,0 +1,73 @@
+{
+  "status": "completed",
+  "draw_periods": 2814,
+  "batches": 4,
+  "experiments": 8,
+  "pairs": [
+    {
+      "metric": "big_small",
+      "condition": "无条件基准",
+      "old_batch": 127,
+      "new_batch": 128,
+      "old_experiment": 3094,
+      "new_experiment": 3096,
+      "stats_equal": true,
+      "daily_equal": false,
+      "risk_days_equal": false,
+      "old_settled": 1614,
+      "new_settled": 1614,
+      "old_net": 32.0,
+      "new_net": 32.0,
+      "financial_days_equal": true
+    },
+    {
+      "metric": "big_small",
+      "condition": "预测连错 ≥ 5期",
+      "old_batch": 127,
+      "new_batch": 128,
+      "old_experiment": 3095,
+      "new_experiment": 3097,
+      "stats_equal": true,
+      "daily_equal": false,
+      "risk_days_equal": false,
+      "old_settled": 1422,
+      "new_settled": 1422,
+      "old_net": -52.0,
+      "new_net": -52.0,
+      "financial_days_equal": true
+    },
+    {
+      "metric": "odd_even",
+      "condition": "预测连错 ≥ 5期",
+      "old_batch": 129,
+      "new_batch": 130,
+      "old_experiment": 3099,
+      "new_experiment": 3101,
+      "stats_equal": true,
+      "daily_equal": false,
+      "risk_days_equal": true,
+      "old_settled": 1476,
+      "new_settled": 1476,
+      "old_net": -54.0,
+      "new_net": -54.0,
+      "financial_days_equal": true
+    },
+    {
+      "metric": "odd_even",
+      "condition": "无条件基准",
+      "old_batch": 129,
+      "new_batch": 130,
+      "old_experiment": 3098,
+      "new_experiment": 3100,
+      "stats_equal": true,
+      "daily_equal": false,
+      "risk_days_equal": false,
+      "old_settled": 1638,
+      "new_settled": 1638,
+      "old_net": -26.0,
+      "new_net": -26.0,
+      "financial_days_equal": true
+    }
+  ],
+  "interpretation": "同一当前来源上的旧新实验成绩/日账对照；不证明线上v2真实投递72小时观察已完成。旧新收益相同是此样本的观察结果，不是强制验收条件。"
+}

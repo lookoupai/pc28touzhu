@@ -1,0 +1,50 @@
+[
+  {
+    "batch_id": 127,
+    "source_batch_id": 15,
+    "metric": "big_small",
+    "version": 1,
+    "name": "遗漏回补 · 大小 · 旧口径基准 · 11月26日—12月2日",
+    "source_experiment_ids": [
+      905,
+      911
+    ],
+    "status": "running"
+  },
+  {
+    "batch_id": 128,
+    "source_batch_id": 15,
+    "metric": "big_small",
+    "version": 2,
+    "name": "遗漏回补 · 大小 · 新版口径对照 · 11月26日—12月2日",
+    "source_experiment_ids": [
+      905,
+      911
+    ],
+    "status": "running"
+  },
+  {
+    "batch_id": 129,
+    "source_batch_id": 16,
+    "metric": "odd_even",
+    "version": 1,
+    "name": "遗漏回补 · 单双 · 旧口径基准 · 11月26日—12月2日",
+    "source_experiment_ids": [
+      955,
+      961
+    ],
+    "status": "running"
+  },
+  {
+    "batch_id": 130,
+    "source_batch_id": 16,
+    "metric": "odd_even",
+    "version": 2,
+    "name": "遗漏回补 · 单双 · 新版口径对照 · 11月26日—12月2日",
+    "source_experiment_ids": [
+      955,
+      961
+    ],
+    "status": "running"
+  }
+]

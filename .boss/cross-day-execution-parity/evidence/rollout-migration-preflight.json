@@ -1,0 +1,23 @@
+{
+  "platform": {
+    "tables": 44,
+    "old_rows": 2870699,
+    "changed": [],
+    "quick_check": "ok",
+    "seconds": 41.61,
+    "new_columns": [
+      "execution_contract_version",
+      "admission_stat_date",
+      "accounting_stat_date"
+    ],
+    "expected_metadata_change": "new profit_report_execution_calendar_v2 marker only"
+  },
+  "lab": {
+    "tables": 31,
+    "old_rows": 561965,
+    "changed": [],
+    "quick_check": "ok",
+    "seconds": 4.77,
+    "new_columns": []
+  }
+}

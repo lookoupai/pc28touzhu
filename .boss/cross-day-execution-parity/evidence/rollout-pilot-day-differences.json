@@ -1,0 +1,326 @@
+[
+  {
+    "experiments": [
+      3094,
+      3096
+    ],
+    "day": "2026-11-25",
+    "table": "daily",
+    "diff": {
+      "trade_drawdown": [
+        null,
+        0
+      ],
+      "direction_hit_count": [
+        null,
+        0
+      ],
+      "net_cents": [
+        null,
+        0
+      ],
+      "miss_count": [
+        null,
+        0
+      ],
+      "stake_cents": [
+        null,
+        0
+      ],
+      "hit_count": [
+        null,
+        0
+      ],
+      "refund_count": [
+        null,
+        0
+      ],
+      "stat_date": [
+        null,
+        "2026-11-25"
+      ],
+      "trade_count": [
+        null,
+        0
+      ],
+      "skipped_count": [
+        null,
+        0
+      ],
+      "trigger_count": [
+        null,
+        1
+      ],
+      "trade_peak": [
+        null,
+        0
+      ],
+      "trade_trough": [
+        null,
+        0
+      ],
+      "settled_count": [
+        null,
+        0
+      ]
+    }
+  },
+  {
+    "experiments": [
+      3094,
+      3096
+    ],
+    "day": "2026-11-26",
+    "table": "daily",
+    "diff": {
+      "trigger_count": [
+        140,
+        139
+      ]
+    }
+  },
+  {
+    "experiments": [
+      3094,
+      3096
+    ],
+    "day": "2026-11-29",
+    "table": "daily",
+    "diff": {
+      "trigger_count": [
+        402,
+        403
+      ]
+    }
+  },
+  {
+    "experiments": [
+      3094,
+      3096
+    ],
+    "day": "2026-11-30",
+    "table": "daily",
+    "diff": {
+      "trigger_count": [
+        216,
+        215
+      ]
+    }
+  },
+  {
+    "experiments": [
+      3095,
+      3097
+    ],
+    "day": "2026-11-25",
+    "table": "daily",
+    "diff": {
+      "trade_drawdown": [
+        null,
+        0
+      ],
+      "direction_hit_count": [
+        null,
+        0
+      ],
+      "net_cents": [
+        null,
+        0
+      ],
+      "miss_count": [
+        null,
+        0
+      ],
+      "stake_cents": [
+        null,
+        0
+      ],
+      "hit_count": [
+        null,
+        0
+      ],
+      "refund_count": [
+        null,
+        0
+      ],
+      "stat_date": [
+        null,
+        "2026-11-25"
+      ],
+      "trade_count": [
+        null,
+        0
+      ],
+      "skipped_count": [
+        null,
+        0
+      ],
+      "trigger_count": [
+        null,
+        1
+      ],
+      "trade_peak": [
+        null,
+        0
+      ],
+      "trade_trough": [
+        null,
+        0
+      ],
+      "settled_count": [
+        null,
+        0
+      ]
+    }
+  },
+  {
+    "experiments": [
+      3095,
+      3097
+    ],
+    "day": "2026-11-26",
+    "table": "daily",
+    "diff": {
+      "trigger_count": [
+        260,
+        259
+      ]
+    }
+  },
+  {
+    "experiments": [
+      3095,
+      3097
+    ],
+    "day": "2026-11-28",
+    "table": "daily",
+    "diff": {
+      "trigger_count": [
+        257,
+        258
+      ]
+    }
+  },
+  {
+    "experiments": [
+      3095,
+      3097
+    ],
+    "day": "2026-11-30",
+    "table": "daily",
+    "diff": {
+      "trigger_count": [
+        194,
+        193
+      ]
+    }
+  },
+  {
+    "experiments": [
+      3098,
+      3100
+    ],
+    "day": "2026-11-25",
+    "table": "daily",
+    "diff": {
+      "trade_drawdown": [
+        null,
+        0
+      ],
+      "direction_hit_count": [
+        null,
+        0
+      ],
+      "net_cents": [
+        null,
+        0
+      ],
+      "miss_count": [
+        null,
+        0
+      ],
+      "stake_cents": [
+        null,
+        0
+      ],
+      "hit_count": [
+        null,
+        0
+      ],
+      "refund_count": [
+        null,
+        0
+      ],
+      "stat_date": [
+        null,
+        "2026-11-25"
+      ],
+      "trade_count": [
+        null,
+        0
+      ],
+      "skipped_count": [
+        null,
+        0
+      ],
+      "trigger_count": [
+        null,
+        1
+      ],
+      "trade_peak": [
+        null,
+        0
+      ],
+      "trade_trough": [
+        null,
+        0
+      ],
+      "settled_count": [
+        null,
+        0
+      ]
+    }
+  },
+  {
+    "experiments": [
+      3098,
+      3100
+    ],
+    "day": "2026-11-27",
+    "table": "daily",
+    "diff": {
+      "trigger_count": [
+        268,
+        267
+      ]
+    }
+  },
+  {
+    "experiments": [
+      3099,
+      3101
+    ],
+    "day": "2026-11-26",
+    "table": "daily",
+    "diff": {
+      "trigger_count": [
+        237,
+        238
+      ]
+    }
+  },
+  {
+    "experiments": [
+      3099,
+      3101
+    ],
+    "day": "2026-11-28",
+    "table": "daily",
+    "diff": {
+      "trigger_count": [
+        80,
+        79
+      ]
+    }
+  }
+]
