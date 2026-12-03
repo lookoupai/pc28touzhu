@@ -16,6 +16,7 @@ from typing import Any, Dict, Optional
 
 from pc28touzhu.domain.pc28_play_filter import resolve_signal_play_filter_key
 from pc28touzhu.domain.auto_trigger_cycle import schedule_window_start_counts
+from pc28touzhu.domain.execution_calendar import contract_version, normalize_execution_contract, resolve_execution_dates
 from pc28touzhu.domain.pc28_group_play import GROUP_PLAY_TYPES, normalize_group_selection
 from pc28touzhu.domain.pc28_profit_rules import coerce_odds_overrides
 from pc28touzhu.domain.settlement_rules import build_settlement_snapshot, resolve_pc28_group_settlement, resolve_pc28_settled_hit_detail
@@ -1089,8 +1090,58 @@ class DatabaseRepository:
             ensure_profit_reporting(conn)
             self._ensure_auto_trigger_cycle_tables(conn)
             self._ensure_auto_trigger_lab_origins(conn)
+            self._ensure_execution_contract_tables(conn)
             self._migrate_legacy_cycle_states(conn)
             conn.commit()
+
+    @staticmethod
+    def _ensure_execution_contract_tables(conn: sqlite3.Connection) -> None:
+        """Add v2 facts after legacy event-table rebuilds; never backfill old money."""
+        columns = {row['name'] for row in conn.execute('PRAGMA table_info(subscription_progression_events)')}
+        additions = {
+            'execution_contract_version': 'INTEGER NOT NULL DEFAULT 1',
+            'admission_stat_date': "TEXT NOT NULL DEFAULT ''",
+            'accounting_stat_date': "TEXT NOT NULL DEFAULT ''",
+            'draw_open_at': 'TEXT', 'result_available_at': 'TEXT',
+            'execution_snapshot_json': "TEXT NOT NULL DEFAULT '{}'",
+            'risk_accounted_version': 'INTEGER NOT NULL DEFAULT 0',
+            'risk_group_id': 'INTEGER',
+        }
+        for column, definition in additions.items():
+            if column not in columns:
+                conn.execute('ALTER TABLE subscription_progression_events ADD COLUMN '+column+' '+definition)
+        conn.execute('''CREATE TABLE IF NOT EXISTS auto_trigger_risk_days (
+            user_id INTEGER NOT NULL, rule_id INTEGER NOT NULL, route_id INTEGER NOT NULL DEFAULT 0,
+            contract_version INTEGER NOT NULL CHECK(contract_version=2), stat_date TEXT NOT NULL,
+            profit_cents INTEGER NOT NULL DEFAULT 0, loss_cents INTEGER NOT NULL DEFAULT 0,
+            net_cents INTEGER NOT NULL DEFAULT 0, settled_event_count INTEGER NOT NULL DEFAULT 0,
+            hit_count INTEGER NOT NULL DEFAULT 0, miss_count INTEGER NOT NULL DEFAULT 0,
+            refund_count INTEGER NOT NULL DEFAULT 0, financial_hit_count INTEGER NOT NULL DEFAULT 0,
+            financial_miss_count INTEGER NOT NULL DEFAULT 0, financial_refund_count INTEGER NOT NULL DEFAULT 0,
+            status TEXT NOT NULL DEFAULT 'active', stopped_reason TEXT NOT NULL DEFAULT '',
+            stopped_at TEXT, cause_event_id INTEGER, revision INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+            PRIMARY KEY(user_id,rule_id,route_id,contract_version,stat_date),
+            FOREIGN KEY(user_id) REFERENCES users(id),
+            FOREIGN KEY(rule_id) REFERENCES auto_trigger_rules(id) ON DELETE CASCADE)''')
+        conn.execute('''CREATE TABLE IF NOT EXISTS auto_trigger_risk_groups (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, rule_id INTEGER NOT NULL,
+            route_id INTEGER NOT NULL DEFAULT 0, subscription_id INTEGER NOT NULL,
+            contract_version INTEGER NOT NULL CHECK(contract_version=2), period_key TEXT NOT NULL,
+            issue_no TEXT NOT NULL, member_event_ids_json TEXT NOT NULL,
+            draw_open_at TEXT, accounting_stat_date TEXT NOT NULL DEFAULT '',
+            net_cents INTEGER NOT NULL DEFAULT 0, settled_event_count INTEGER NOT NULL DEFAULT 0,
+            financial_result TEXT NOT NULL DEFAULT '', completed_at TEXT,
+            created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+            UNIQUE(user_id,rule_id,route_id,subscription_id,contract_version,period_key),
+            FOREIGN KEY(user_id) REFERENCES users(id),
+            FOREIGN KEY(rule_id) REFERENCES auto_trigger_rules(id) ON DELETE CASCADE,
+            FOREIGN KEY(subscription_id) REFERENCES user_subscriptions(id) ON DELETE CASCADE)''')
+        conn.execute('''CREATE INDEX IF NOT EXISTS idx_execution_risk_events
+            ON subscription_progression_events(user_id,auto_trigger_rule_id,execution_contract_version,
+                accounting_stat_date,auto_trigger_route_id) WHERE execution_contract_version=2''')
+        conn.execute('''CREATE INDEX IF NOT EXISTS idx_execution_risk_group_members
+            ON subscription_progression_events(risk_group_id,id) WHERE risk_group_id IS NOT NULL''')
 
     @staticmethod
     def _ensure_auto_trigger_lab_origins(conn) -> None:
@@ -3336,6 +3387,14 @@ class DatabaseRepository:
             "auto_trigger_route_id": int(row["auto_trigger_route_id"]) if row.get("auto_trigger_route_id") is not None else None,
             "auto_trigger_runtime_run_id": int(row["auto_trigger_runtime_run_id"]) if row.get("auto_trigger_runtime_run_id") is not None else None,
             "auto_trigger_stat_date": str(row.get("auto_trigger_stat_date") or ""),
+            "execution_contract_version": int(row.get("execution_contract_version") or 1),
+            "admission_stat_date": str(row.get("admission_stat_date") or ""),
+            "accounting_stat_date": str(row.get("accounting_stat_date") or ""),
+            "draw_open_at": row.get("draw_open_at"),
+            "result_available_at": row.get("result_available_at"),
+            "execution_snapshot": _safe_json_loads(row.get("execution_snapshot_json")),
+            "risk_accounted_version": int(row.get("risk_accounted_version") or 0),
+            "risk_group_id": row.get("risk_group_id"),
             "settled_at": row.get("settled_at"),
             "created_at": row.get("created_at"),
             "updated_at": row.get("updated_at"),
@@ -5825,6 +5884,10 @@ class DatabaseRepository:
             if conn.execute('SELECT 1 FROM auto_trigger_cycle_archives WHERE rule_id=? AND user_id=? LIMIT 1',
                             (int(rule_id),int(user_id))).fetchone():
                 raise ValueError('规则存在历史中断账本及资金归属，须保留归档记录')
+            if conn.execute('''SELECT 1 FROM auto_trigger_risk_groups
+                WHERE rule_id=? AND user_id=? AND completed_at IS NULL LIMIT 1''',
+                (int(rule_id),int(user_id))).fetchone():
+                raise ValueError('规则仍有未完成的整期风险组，请完成核对后再删除')
             route_ids_sql = "SELECT id FROM auto_trigger_rule_routes WHERE rule_id = :rule_id AND user_id = :user_id"
             event_filter = f"(auto_trigger_rule_id = :rule_id OR auto_trigger_route_id IN ({route_ids_sql}))"
             unfinished = conn.execute(
@@ -5836,6 +5899,12 @@ class DatabaseRepository:
                   AND (auto_trigger_route_id IN ({route_ids_sql}) OR progression_event_id IN (
                     SELECT id FROM subscription_progression_events WHERE user_id = :user_id AND {event_filter}
                   ))
+                UNION ALL
+                SELECT 1 FROM execution_jobs WHERE user_id = :user_id AND status IN ('sending','unconfirmed')
+                  AND progression_event_id IN (
+                    SELECT id FROM subscription_progression_events WHERE user_id = :user_id
+                      AND execution_contract_version = 2 AND {event_filter}
+                  )
                 UNION ALL
                 SELECT 1 FROM auto_trigger_rule_runs
                 WHERE rule_id = :rule_id AND user_id = :user_id AND status = 'active'
@@ -5851,7 +5920,8 @@ class DatabaseRepository:
             conn.execute(
                 f"""
                 UPDATE subscription_progression_events
-                SET auto_trigger_rule_id = COALESCE(auto_trigger_rule_id, :rule_id), auto_trigger_route_id = NULL
+                SET auto_trigger_rule_id = COALESCE(auto_trigger_rule_id, :rule_id), auto_trigger_route_id = NULL,
+                    risk_group_id = NULL
                 WHERE user_id = :user_id AND {event_filter}
                 """, params,
             )
@@ -5999,7 +6069,274 @@ class DatabaseRepository:
             "deleted_by_status": deleted_by_status,
         }
 
-    def get_auto_trigger_rule_daily_stat(self, *, rule_id: int, user_id: int, stat_date: str) -> Dict[str, Any]:
+    def _execution_risk_connection(self) -> sqlite3.Connection:
+        if self._transaction_connection is None or not self._transaction_connection.in_transaction:
+            raise RuntimeError('执行风险写入必须与所属结算共用事务')
+        return self._transaction_connection
+
+    @staticmethod
+    def _execution_risk_date(value: str) -> str:
+        if not isinstance(value, str):
+            raise ValueError('风险日期必须为 YYYY-MM-DD')
+        try:
+            parsed = datetime.strptime(value, '%Y-%m-%d').date().isoformat()
+        except ValueError as exc:
+            raise ValueError('风险日期必须为 YYYY-MM-DD') from exc
+        if parsed != value:
+            raise ValueError('风险日期必须为 YYYY-MM-DD')
+        return value
+
+    @staticmethod
+    def _execution_risk_owner(conn, *, user_id, rule_id, route_id=0) -> dict:
+        if (type(user_id) is not int or user_id <= 0 or type(rule_id) is not int or rule_id <= 0
+                or type(route_id) is not int or route_id < 0):
+            raise ValueError('执行风险归属编号无效')
+        rule = conn.execute('SELECT * FROM auto_trigger_rules WHERE id=? AND user_id=?',
+                            (rule_id, user_id)).fetchone()
+        if rule is None:
+            raise ValueError('规则不存在或无权读取执行风险')
+        if route_id and not conn.execute('SELECT 1 FROM auto_trigger_rule_routes WHERE id=? AND rule_id=? AND user_id=?',
+                                        (route_id, rule_id, user_id)).fetchone():
+            raise ValueError('执行风险路由归属不匹配')
+        return dict(rule)
+
+    def _execution_risk_event(self, conn, *, user_id, progression_event_id) -> dict:
+        if type(progression_event_id) is not int or progression_event_id <= 0:
+            raise ValueError('执行风险事件编号无效')
+        row = conn.execute('SELECT * FROM subscription_progression_events WHERE id=? AND user_id=?',
+                           (progression_event_id, user_id)).fetchone()
+        if row is None or row['execution_contract_version'] != 2:
+            raise ValueError('事件不存在、无权访问或不是新版执行契约')
+        event = dict(row)
+        self._execution_risk_owner(conn, user_id=user_id, rule_id=event['auto_trigger_rule_id'],
+                                   route_id=int(event['auto_trigger_route_id'] or 0))
+        return event
+
+    @staticmethod
+    def _execution_risk_day_view(row: dict) -> dict:
+        result = dict(row)
+        result.update(execution_contract_version=2, stat_date_basis='draw', admission_date_basis='decision',
+                      profit_amount=result['profit_cents']/100, loss_amount=result['loss_cents']/100,
+                      net_profit=result['net_cents']/100)
+        result['financial_settled_count'] = sum(result[key] for key in
+            ('financial_hit_count', 'financial_miss_count', 'financial_refund_count'))
+        return result
+
+    def get_auto_trigger_risk_day(self, *, rule_id: int, user_id: int, stat_date: str,
+                                  route_id: int = 0, contract_version: int = 2) -> dict:
+        if type(contract_version) is not int or contract_version != 2:
+            raise ValueError('独立风险账仅支持执行契约 2')
+        day = self._execution_risk_date(stat_date)
+        with self._connect() as conn:
+            self._execution_risk_owner(conn, user_id=user_id, rule_id=rule_id, route_id=route_id)
+            row = conn.execute('''SELECT * FROM auto_trigger_risk_days
+                WHERE user_id=? AND rule_id=? AND route_id=? AND contract_version=2 AND stat_date=?''',
+                (user_id, rule_id, route_id, day)).fetchone()
+        value = dict(row) if row else dict(user_id=user_id, rule_id=rule_id, route_id=route_id,
+            contract_version=2, stat_date=day, profit_cents=0, loss_cents=0, net_cents=0,
+            settled_event_count=0, hit_count=0, miss_count=0, refund_count=0,
+            financial_hit_count=0, financial_miss_count=0, financial_refund_count=0,
+            status='active', stopped_reason='', stopped_at=None, cause_event_id=None,
+            revision=0, created_at=None, updated_at=None)
+        return self._execution_risk_day_view(value)
+
+    @staticmethod
+    def _risk_group_view(row) -> dict:
+        value = dict(row)
+        value['member_event_ids'] = _safe_json_loads_list(value.pop('member_event_ids_json'))
+        value['group_complete'] = bool(value['completed_at'])
+        return value
+
+    def seal_auto_trigger_risk_group(self, *, user_id: int, event_ids: list[int]) -> dict:
+        """Freeze one logical bet after all its legs exist in the same transaction."""
+        conn = self._execution_risk_connection()
+        if (not isinstance(event_ids, list) or not 1 <= len(event_ids) <= 16
+                or any(type(value) is not int or value <= 0 for value in event_ids)
+                or len(set(event_ids)) != len(event_ids)):
+            raise ValueError('整期风险组必须包含 1 至 16 个不重复事件')
+        ids = sorted(event_ids)
+        events = [self._execution_risk_event(conn,user_id=user_id,progression_event_id=eid) for eid in ids]
+        first = events[0]
+        fields = ('user_id','auto_trigger_rule_id','auto_trigger_route_id','subscription_id',
+                  'auto_trigger_rule_run_id','auto_trigger_runtime_run_id','signal_id','issue_no',
+                  'execution_contract_version')
+        if any(any(event[key] != first[key] for key in fields) for event in events):
+            raise ValueError('整期风险组的归属、轮次、信号或期号不一致')
+        existing_members = [row['id'] for row in conn.execute('''SELECT id FROM subscription_progression_events
+            WHERE user_id=? AND auto_trigger_rule_id=? AND auto_trigger_route_id IS ?
+              AND subscription_id=? AND auto_trigger_rule_run_id IS ? AND auto_trigger_runtime_run_id IS ?
+              AND signal_id=? AND issue_no=? AND execution_contract_version=2 ORDER BY id LIMIT 17''',
+            (user_id,first['auto_trigger_rule_id'],first['auto_trigger_route_id'],first['subscription_id'],
+             first['auto_trigger_rule_run_id'],first['auto_trigger_runtime_run_id'],first['signal_id'],first['issue_no']))]
+        if existing_members != ids:
+            raise ValueError('必须冻结同一逻辑投注的全部现存成员')
+        if any(event['risk_accounted_version'] for event in events):
+            existing_ids = {event['risk_group_id'] for event in events}
+            if len(existing_ids) != 1 or None in existing_ids:
+                raise ValueError('已入账事件不能重新分组')
+        period_key = 'run:%s:runtime:%s:signal:%s:issue:%s' % (
+            first['auto_trigger_rule_run_id'] or 0, first['auto_trigger_runtime_run_id'] or 0,
+            first['signal_id'], first['issue_no'])
+        key = (user_id,first['auto_trigger_rule_id'],int(first['auto_trigger_route_id'] or 0),
+               first['subscription_id'],period_key)
+        existing = conn.execute('''SELECT * FROM auto_trigger_risk_groups WHERE user_id=? AND rule_id=?
+            AND route_id=? AND subscription_id=? AND contract_version=2 AND period_key=?''',key).fetchone()
+        if existing:
+            if _safe_json_loads_list(existing['member_event_ids_json']) != ids:
+                raise ValueError('整期风险组成员已经冻结')
+            if any(event['risk_group_id'] != existing['id'] for event in events):
+                raise ValueError('整期风险组成员关系损坏')
+            return self._risk_group_view(existing)
+        if any(event['risk_group_id'] is not None or event['risk_accounted_version'] for event in events):
+            raise ValueError('事件已属于其他风险组或已入账')
+        now = _utc_now_iso()
+        gid = conn.execute('''INSERT INTO auto_trigger_risk_groups(user_id,rule_id,route_id,subscription_id,
+            contract_version,period_key,issue_no,member_event_ids_json,created_at,updated_at)
+            VALUES(?,?,?,?,2,?,?,?,?,?)''',(*key[:4],period_key,first['issue_no'],_safe_json_dumps(ids),now,now)).lastrowid
+        conn.executemany('UPDATE subscription_progression_events SET risk_group_id=? WHERE id=?',
+                         [(gid,eid) for eid in ids])
+        return self._risk_group_view(conn.execute('SELECT * FROM auto_trigger_risk_groups WHERE id=?',(gid,)).fetchone())
+
+    def prepare_auto_trigger_risk_settlement(self, *, user_id: int, progression_event_id: int,
+                                             draw_open_at, result_available_at, processed_at) -> dict:
+        """Validate/freeze dates before economic writes, inside their outer transaction."""
+        conn = self._execution_risk_connection()
+        event = self._execution_risk_event(conn,user_id=user_id,progression_event_id=progression_event_id)
+        snapshot = _safe_json_loads(event['execution_snapshot_json'])
+        policy = snapshot.get('rule_daily_risk_control') or {}
+        if contract_version(policy) != 2:
+            raise ValueError('事件缺少冻结的新版风险配置')
+        dates = resolve_execution_dates(policy, decision_at=snapshot.get('decision_at'),
+            start_day=event['auto_trigger_stat_date'] or None, draw_open_at=draw_open_at,
+            result_available_at=result_available_at, processed_at=processed_at)
+        if dates['reason']:
+            return dict(ready=False, reason=dates['reason'], dates=dates)
+        if event['draw_open_at'] is not None:
+            if (event['draw_open_at'] != dates['draw_open_at']
+                    or event['accounting_stat_date'] != dates['accounting_day']
+                    or event['result_available_at'] != dates['result_available_at']):
+                raise ValueError('事件开奖及可见时间已经冻结，不能重解释')
+        group = None
+        if event['risk_group_id'] is not None:
+            group = conn.execute('SELECT * FROM auto_trigger_risk_groups WHERE id=?',
+                                 (event['risk_group_id'],)).fetchone()
+            if group is None:
+                raise ValueError('事件所属风险组不存在')
+            if group['draw_open_at'] and group['draw_open_at'] != dates['draw_open_at']:
+                raise ValueError('同一风险组的开奖时间冲突')
+        conn.execute('''UPDATE subscription_progression_events SET accounting_stat_date=?,draw_open_at=?,
+            result_available_at=? WHERE id=?''', (dates['accounting_day'],dates['draw_open_at'],
+            dates['result_available_at'],progression_event_id))
+        if group is not None:
+            conn.execute('''UPDATE auto_trigger_risk_groups SET accounting_stat_date=?,draw_open_at=? WHERE id=?''',
+                         (dates['accounting_day'],dates['draw_open_at'],group['id']))
+        return dict(ready=True,reason='',dates=dates)
+
+    @staticmethod
+    def _risk_money_cents(value) -> int:
+        if type(value) not in (int,float):
+            raise ValueError('风险账金额必须为有限数字')
+        number = Decimal(str(value))
+        if not number.is_finite() or number*100 != (number*100).to_integral_value():
+            raise ValueError('风险账金额必须精确到分')
+        return int(number*100)
+
+    @staticmethod
+    def _add_execution_risk_day(conn, *, event: dict, day: str, changes: dict, now: str) -> None:
+        allowed = {'profit_cents','loss_cents','net_cents','settled_event_count','hit_count','miss_count',
+                   'refund_count','financial_hit_count','financial_miss_count','financial_refund_count'}
+        if set(changes)-allowed or any(type(value) is not int for value in changes.values()):
+            raise ValueError('执行风险账增量无效')
+        routes = [0] + ([int(event['auto_trigger_route_id'])] if event['auto_trigger_route_id'] else [])
+        columns = list(changes)
+        for route_id in routes:
+            conn.execute('''INSERT INTO auto_trigger_risk_days(user_id,rule_id,route_id,contract_version,
+                stat_date,created_at,updated_at,revision,'''+','.join(columns)+') VALUES(?,?,?,2,?,?,?,1,'+
+                ','.join('?' for _ in columns)+') ON CONFLICT(user_id,rule_id,route_id,contract_version,stat_date) '
+                'DO UPDATE SET '+','.join(key+'=auto_trigger_risk_days.'+key+'+excluded.'+key for key in columns)+
+                ',revision=auto_trigger_risk_days.revision+1,updated_at=excluded.updated_at',
+                (event['user_id'],event['auto_trigger_rule_id'],route_id,day,now,now,*changes.values()))
+
+    def record_auto_trigger_risk_settlement(self, *, user_id: int, progression_event_id: int) -> dict:
+        """Post persisted economic facts once; the caller owns runtime-money updates."""
+        conn = self._execution_risk_connection()
+        event = self._execution_risk_event(conn,user_id=user_id,progression_event_id=progression_event_id)
+        if event['status'] != 'settled':
+            raise ValueError('只有已确认结算事件可以记入风险账')
+        if not event['accounting_stat_date'] or not event['draw_open_at'] or not event['result_available_at']:
+            raise ValueError('结算前必须先冻结可信开奖日期')
+        self.prepare_auto_trigger_risk_settlement(user_id=user_id,progression_event_id=progression_event_id,
+            draw_open_at=event['draw_open_at'],result_available_at=event['result_available_at'],
+            processed_at=event['settled_at'])
+        if event['risk_group_id'] is None:
+            if event['leg_key']:
+                raise ValueError('多腿事件必须先冻结完整风险组')
+            group = self.seal_auto_trigger_risk_group(user_id=user_id,event_ids=[progression_event_id])
+            event['risk_group_id'] = group['id']
+            conn.execute('UPDATE auto_trigger_risk_groups SET accounting_stat_date=?,draw_open_at=? WHERE id=?',
+                         (event['accounting_stat_date'],event['draw_open_at'],group['id']))
+        posted = event['risk_accounted_version'] != 2
+        if event['risk_accounted_version'] not in (0,2):
+            raise ValueError('事件风险账版本冲突')
+        if posted:
+            profit,loss,net = (self._risk_money_cents(event[key]) for key in ('profit_delta','loss_delta','net_delta'))
+            if profit < 0 or loss < 0 or profit-loss != net:
+                raise ValueError('事件盈亏金额不平衡')
+            result = event['resolved_result_type']
+            if result not in ('hit','miss','refund'):
+                raise ValueError('事件结算结果无效')
+            prediction = ('hit' if event['prediction_hit'] else 'miss') if event['prediction_hit'] is not None else result
+            changes = dict(profit_cents=profit,loss_cents=loss,net_cents=net,settled_event_count=1)
+            changes[prediction+'_count'] = 1
+            self._add_execution_risk_day(conn,event=event,day=event['accounting_stat_date'],
+                                         changes=changes,now=event['settled_at'])
+            conn.execute('UPDATE subscription_progression_events SET risk_accounted_version=2 WHERE id=?',
+                         (progression_event_id,))
+        final = self.finalize_auto_trigger_risk_group(user_id=user_id,group_id=event['risk_group_id'])
+        return dict(final, posted=posted, progression_event_id=progression_event_id,
+                    accounting_stat_date=event['accounting_stat_date'])
+
+    def finalize_auto_trigger_risk_group(self, *, user_id: int, group_id: int) -> dict:
+        """Finalize after settlement or confirmed no-send delivery transitions."""
+        conn = self._execution_risk_connection()
+        row = conn.execute('SELECT * FROM auto_trigger_risk_groups WHERE id=? AND user_id=?',
+                           (group_id,user_id)).fetchone()
+        if row is None:
+            raise ValueError('整期风险组不存在或无权访问')
+        self._execution_risk_owner(conn,user_id=user_id,rule_id=row['rule_id'],route_id=row['route_id'])
+        if row['completed_at']:
+            return dict(group_id=group_id,group_complete=True,financial_result=row['financial_result'],
+                        financial_posted=False,net_cents=row['net_cents'])
+        ids = _safe_json_loads_list(row['member_event_ids_json'])
+        members = [dict(item) for item in conn.execute(
+            'SELECT * FROM subscription_progression_events WHERE risk_group_id=? ORDER BY id',(group_id,))]
+        if [event['id'] for event in members] != ids:
+            raise ValueError('整期风险组成员关系损坏')
+        if any(not self._cycle_event_terminal(conn,event) or
+               event['status']=='settled' and event['risk_accounted_version']!=2 for event in members):
+            return dict(group_id=group_id,group_complete=False,financial_result='',financial_posted=False)
+        settled = [event for event in members if event['status']=='settled']
+        net = sum(self._risk_money_cents(event['net_delta']) for event in settled)
+        result = 'hit' if net>0 else 'miss' if net<0 else 'refund' if settled else 'void'
+        now = _utc_now_iso()
+        if settled:
+            days = {event['accounting_stat_date'] for event in settled}
+            if len(days)!=1 or row['accounting_stat_date'] not in days:
+                raise ValueError('整期风险组结算日期不一致')
+            self._add_execution_risk_day(conn,event=settled[0],day=row['accounting_stat_date'],
+                changes={'financial_'+result+'_count':1},now=now)
+        conn.execute('''UPDATE auto_trigger_risk_groups SET net_cents=?,settled_event_count=?,financial_result=?,
+            completed_at=?,updated_at=? WHERE id=?''',(net,len(settled),result,now,now,group_id))
+        return dict(group_id=group_id,group_complete=True,financial_result=result,
+                    financial_posted=bool(settled),net_cents=net)
+
+    def get_auto_trigger_rule_daily_stat(self, *, rule_id: int, user_id: int, stat_date: str,
+                                         contract_version: Optional[int] = None) -> Dict[str, Any]:
+        if contract_version is not None:
+            if type(contract_version) is not int or contract_version not in (1,2):
+                raise ValueError('执行契约版本无效')
+            if contract_version == 2:
+                return self.get_auto_trigger_risk_day(rule_id=rule_id,user_id=user_id,stat_date=stat_date)
         row = self._fetch_one(
             """
             SELECT *
@@ -6030,9 +6367,15 @@ class DatabaseRepository:
             "updated_at": None,
         }
 
-    def get_auto_trigger_route_daily_stat(self, *, route_id: int, user_id: int, stat_date: str) -> Dict[str, Any]:
+    def get_auto_trigger_route_daily_stat(self, *, route_id: int, user_id: int, stat_date: str,
+                                          contract_version: Optional[int] = None) -> Dict[str, Any]:
         route = self.get_auto_trigger_rule_route(int(route_id))
         rule_id = int(route["rule_id"]) if route else 0
+        if contract_version is not None:
+            if type(contract_version) is not int or contract_version not in (1,2):
+                raise ValueError('执行契约版本无效')
+            if contract_version == 2:
+                return self.get_auto_trigger_risk_day(rule_id=rule_id,user_id=user_id,route_id=route_id,stat_date=stat_date)
         row = self._fetch_one(
             """
             SELECT *
@@ -9380,6 +9723,60 @@ class DatabaseRepository:
                 states.append(state)
         return states
 
+    def _new_execution_event_context(self, conn, *, user_id, subscription_id, signal_id, issue_no,
+                                     rule_id, route_id, rule_run_id, start_day, decision_at,
+                                     runtime_strategy=None) -> dict:
+        empty = dict(execution_contract_version=1, admission_stat_date='', execution_snapshot={})
+        if rule_id is None and route_id is not None:
+            row = conn.execute('SELECT rule_id FROM auto_trigger_rule_routes WHERE id=?',(route_id,)).fetchone()
+            rule_id = row['rule_id'] if row else None
+        if rule_id is None:
+            return empty
+        row = conn.execute('SELECT * FROM auto_trigger_rules WHERE id=?',(rule_id,)).fetchone()
+        control = _safe_json_loads(row['daily_risk_control_json']) if row else {}
+        if contract_version(control) != 2:
+            return empty
+        self._execution_risk_owner(conn,user_id=int(user_id),rule_id=int(rule_id),route_id=int(route_id or 0))
+        metadata = normalize_execution_contract(control)
+        control = {**control,**metadata}
+        sub = conn.execute('SELECT source_id,strategy_json FROM user_subscriptions WHERE id=? AND user_id=?',
+                           (subscription_id,user_id)).fetchone()
+        signal = conn.execute('SELECT source_id,issue_no FROM normalized_signals WHERE id=?',(signal_id,)).fetchone()
+        if sub is None or signal is None or sub['source_id']!=signal['source_id'] or str(signal['issue_no'])!=str(issue_no):
+            raise ValueError('新版事件的方案、来源或期号归属不匹配')
+        if rule_run_id is not None and not conn.execute('''SELECT 1 FROM auto_trigger_rule_runs
+            WHERE id=? AND rule_id=? AND subscription_id=? AND user_id=?''',
+            (rule_run_id,rule_id,subscription_id,user_id)).fetchone():
+            raise ValueError('新版事件的原运行轮归属不匹配')
+        route = conn.execute('SELECT * FROM auto_trigger_rule_routes WHERE id=?',(route_id,)).fetchone() if route_id else None
+        route_control = dict(control)
+        if route is not None:
+            mode = route['route_risk_mode'] or 'inherit_rule'
+            if mode == 'disabled':
+                route_control = dict(metadata,enabled=False)
+            elif mode == 'override':
+                route_control = _safe_json_loads(route['route_risk_control_json'])
+                if any(key in route_control and route_control[key]!=value for key,value in metadata.items()):
+                    raise ValueError('路由不能覆盖所属规则的执行契约')
+                route_control = {**route_control,**metadata}
+        strategy = runtime_strategy if isinstance(runtime_strategy,dict) else _safe_json_loads(sub['strategy_json'])
+        subscription_control = copy.deepcopy(strategy.get('risk_control') or {})
+        if route is not None:
+            sub_mode = route['subscription_risk_mode'] or 'inherit_subscription'
+            if sub_mode == 'disabled':subscription_control = {'enabled':False}
+            elif sub_mode == 'inherit_rule':subscription_control = dict(control)
+            elif sub_mode == 'override':subscription_control = _safe_json_loads(route['subscription_risk_control_json'])
+        dates = resolve_execution_dates(control,decision_at=decision_at,start_day=start_day or None)
+        stamp = _format_iso8601(_parse_iso8601(decision_at))
+        snapshot = dict(execution_contract_version=2,decision_at=stamp,
+            rule_daily_risk_control=control,route_daily_risk_control=route_control,
+            subscription_risk_control=subscription_control)
+        config = {key:value for key,value in snapshot.items() if key != 'decision_at'}
+        snapshot['config_hash'] = hashlib.sha256(json.dumps(config,sort_keys=True,separators=(',',':'),
+            ensure_ascii=False,allow_nan=False).encode()).hexdigest()
+        return dict(execution_contract_version=2,admission_stat_date=dates['admission_day'],
+                    execution_snapshot=snapshot,rule_id=int(rule_id))
+
     def create_progression_event_record(
         self,
         *,
@@ -9404,6 +9801,7 @@ class DatabaseRepository:
         status: str = "pending",
         leg_key: Optional[str] = None,
         result_context: Optional[dict] = None,
+        decision_at: Optional[str] = None,
     ) -> Dict[str, Any]:
         existing = self.get_progression_event_by_signal(
             subscription_id=subscription_id,
@@ -9415,6 +9813,17 @@ class DatabaseRepository:
             return existing
         now = _utc_now_iso()
         with self._connect() as conn:
+            execution = self._new_execution_event_context(conn,user_id=int(user_id),
+                subscription_id=int(subscription_id),signal_id=int(signal_id),issue_no=str(issue_no),
+                rule_id=auto_trigger_rule_id,route_id=auto_trigger_route_id,rule_run_id=auto_trigger_rule_run_id,
+                start_day=auto_trigger_stat_date,decision_at=decision_at or now,runtime_strategy=runtime_strategy)
+            if execution['execution_contract_version'] == 2:
+                auto_trigger_rule_id = execution['rule_id']
+                if conn.execute('''SELECT 1 FROM subscription_progression_events
+                    WHERE subscription_id=? AND signal_id=? AND auto_trigger_route_id IS ?
+                      AND auto_trigger_rule_id=? AND risk_group_id IS NOT NULL LIMIT 1''',
+                    (int(subscription_id),int(signal_id),auto_trigger_route_id,auto_trigger_rule_id)).fetchone():
+                    raise ValueError('同一逻辑投注已经冻结，不能增加成员')
             auto_trigger_runtime_run_id = None
             if auto_trigger_route_id is None:
                 self._ensure_active_subscription_runtime_run(
@@ -9458,8 +9867,8 @@ class DatabaseRepository:
                     settlement_rule_id, settlement_snapshot_json, result_context_json,
                     auto_trigger_rule_id, auto_trigger_rule_run_id, auto_trigger_route_id, auto_trigger_runtime_run_id,
                     auto_trigger_stat_date,
-                    status, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    status, created_at, updated_at,execution_contract_version,admission_stat_date,execution_snapshot_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     int(subscription_id),
@@ -9485,6 +9894,9 @@ class DatabaseRepository:
                     str(status or "pending"),
                     now,
                     now,
+                    execution['execution_contract_version'],
+                    execution['admission_stat_date'],
+                    _safe_json_dumps(execution['execution_snapshot']),
                 ),
             )
             event_id = int(cur.lastrowid)
