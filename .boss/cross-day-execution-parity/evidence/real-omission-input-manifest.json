@@ -1,0 +1,21 @@
+{
+  "predictor_id": 9,
+  "start": "2026-11-26",
+  "end": "2026-12-02",
+  "draws": 2814,
+  "warm": 100,
+  "predictions": 2899,
+  "first_issue": "3510942",
+  "last_issue": "3513755",
+  "source_sha256": "a02ded39ea6c915a673cd5bdf9b1d37d7d978221df515e08134f019b9403944e",
+  "code_commit": "796fd1ab94f7c733a9e8b7640305e666825aa214",
+  "source_code_commit": "2c27c0e02426144808bafb1e8564be49c501dece",
+  "source_streak_code_sha256": "4c4eed1d0c450218be909a87dc7f3fc06a4738ac22116ec1e3db6955e94161c7",
+  "cases_sha256": "b07a6c12d5368fc2be08c28f44f2b9dc50f15ab9375d6dc7a71bf539daa42320",
+  "prediction_facts_sha256": "462525c428f60efce54547343433c9f4640250607f99e1e639543bb8a01819b4",
+  "missing_predictions": 15,
+  "missing_prediction_semantics": "Capture preserves absent current rows; no claim that a historical publication never existed.",
+  "source_archive_summary_rows": 0,
+  "network_delivery": "local accepted receipt only; no sender or external write",
+  "production_rules_changed": false
+}
