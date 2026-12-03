@@ -1,0 +1,42 @@
+{
+  "batch_id": 132,
+  "experiment_id": 3104,
+  "rule_id": 19,
+  "subscription_id": 25,
+  "source_id": 7,
+  "predictor_id": 9,
+  "target_id": 3,
+  "target_name": "测试群",
+  "observation_id": "276801ae-0477-4a55-9c94-13644b75dc2d",
+  "started_at": "2026-12-03T14:11:09.033271Z",
+  "run_until": "2026-12-06T14:11:09.033271Z",
+  "start_issue_no": "3514127",
+  "condition": {
+    "type": "miss_streak",
+    "metric": "big_small",
+    "operator": "gte",
+    "threshold": 5
+  },
+  "stake_amount": 1,
+  "round_profit_target": 10,
+  "round_loss_limit": 10,
+  "day_profit_target": 20,
+  "day_loss_limit": 20,
+  "day_hit_rate_gate": {
+    "threshold": 25,
+    "min_settled_count": 20
+  },
+  "cooldown_issues": 10,
+  "latest_observed_at": "2026-12-03T14:16:10.757419Z",
+  "comparison_status": "equal_so_far",
+  "candidate_count": 1,
+  "difference_count": 0,
+  "accepted_count": 0,
+  "jobs_created": 0,
+  "phase": "running; multi-day result pending",
+  "initial_diagnostic": {
+    "batch_id": 131,
+    "rule_id": 18,
+    "status": "paused/archived; incomplete evidence preserved"
+  }
+}
