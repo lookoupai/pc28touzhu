@@ -1,0 +1,214 @@
+{
+  "lab": {
+    "session": {
+      "state": "incomplete",
+      "incomplete_reason": "capture_storage_error",
+      "stopped_at": null,
+      "row_count": 320,
+      "last_issue_no": "3514354",
+      "ends_at": "2026-12-06T14:11:09.033271Z"
+    },
+    "records": [
+      {
+        "issue_no": "3514353",
+        "phase": "admission",
+        "observed_at": "2026-12-04T03:21:47.725705Z",
+        "payload": {
+          "accepted": true,
+          "admission_day": "2026-12-04",
+          "bet_value": "大",
+          "condition_evaluated": true,
+          "condition_matched": true,
+          "condition_value": 8,
+          "decision_at": "2026-12-04T03:21:48.265736Z",
+          "feature_issue_no": "3514352",
+          "funds": {},
+          "metric": "big_small",
+          "planned_legs": [
+            {
+              "bet_value": "大",
+              "metric": "big_small",
+              "stake_cents": 100
+            }
+          ],
+          "reason": "execution_admitted",
+          "risk_day": {
+            "hit_count": 29,
+            "miss_count": 32,
+            "net_cents": -300,
+            "refund_count": 0,
+            "round_count": 3,
+            "settled_count": 61,
+            "stat_date": "2026-12-04",
+            "stop_reason": ""
+          },
+          "stake_cents": 100
+        }
+      },
+      {
+        "issue_no": "3514353",
+        "phase": "settlement",
+        "observed_at": "2026-12-04T03:25:18.287078Z",
+        "payload": {
+          "accounting_day": "2026-12-04",
+          "admission_day": "2026-12-04",
+          "draw_open_at": "2026-12-04T03:25:00.000000Z",
+          "funds": {},
+          "metric": "big_small",
+          "net_cents": -100,
+          "processed_at": "2026-12-04T03:25:18.287078Z",
+          "refund_reason": "",
+          "result_available_at": "2026-12-04T03:25:10.000000Z",
+          "result_type": "miss",
+          "risk_day": {
+            "hit_count": 29,
+            "miss_count": 33,
+            "net_cents": -400,
+            "refund_count": 0,
+            "round_count": 3,
+            "settled_count": 62,
+            "stat_date": "2026-12-04",
+            "stop_reason": ""
+          },
+          "settled_at": "2026-12-04T03:25:00.000000Z",
+          "skip_reason": "",
+          "stake_cents": 100,
+          "status": "settled",
+          "stop_reason": "",
+          "stop_scope": ""
+        }
+      }
+    ]
+  },
+  "rule": {
+    "session": {
+      "state": "incomplete",
+      "incomplete_reason": "observer_restarted",
+      "stopped_at": null,
+      "row_count": 853,
+      "last_issue_no": "3514354",
+      "ends_at": "2026-12-06T14:11:09.033271Z"
+    },
+    "records": [
+      {
+        "issue_no": "3514353",
+        "phase": "admission",
+        "observed_at": "2026-12-04T03:21:54.000000Z",
+        "payload": {
+          "accepted": true,
+          "admission_day": "2026-12-04",
+          "bet_value": "大",
+          "decision_at": "2026-12-04T03:21:54.000000Z",
+          "event_id": 67951,
+          "feature_issue_no": "3514352",
+          "funds": {},
+          "metric": "big_small",
+          "planned_legs": [
+            {
+              "bet_value": "大",
+              "metric": "big_small",
+              "stake_cents": 100
+            }
+          ],
+          "reason": "execution_admitted",
+          "risk_day": {
+            "financial_hit_count": 29,
+            "financial_miss_count": 32,
+            "financial_net_cents": -300,
+            "financial_refund_count": 0,
+            "hit_count": 29,
+            "loss_cents": 3200,
+            "miss_count": 32,
+            "net_cents": -300,
+            "profit_cents": 2900,
+            "refund_count": 0,
+            "revision": 122,
+            "settled_count": 61,
+            "stat_date": "2026-12-04",
+            "status": "active",
+            "stop_reason": ""
+          },
+          "signal_id": 2120591,
+          "stake_cents": 100
+        }
+      },
+      {
+        "issue_no": "3514353",
+        "phase": "delivery",
+        "observed_at": "2026-12-04T03:21:56.000000Z",
+        "payload": {
+          "acceptance_status": "unknown",
+          "attempt_no": 1,
+          "effective_status": "sending",
+          "event_id": 67951,
+          "executed_at": "2026-12-04T03:21:56.000000Z",
+          "expires_at": "2026-12-04T03:23:54.000000Z",
+          "ignored": false,
+          "job_id": 67958,
+          "late": false,
+          "protocol_mode": "legacy",
+          "reported_status": "sending",
+          "signal_id": 2120591,
+          "transport_status": "sending"
+        }
+      },
+      {
+        "issue_no": "3514353",
+        "phase": "delivery",
+        "observed_at": "2026-12-04T03:21:58.000000Z",
+        "payload": {
+          "acceptance_status": "unknown",
+          "attempt_no": 1,
+          "effective_status": "delivered",
+          "event_id": 67951,
+          "executed_at": "2026-12-04T03:21:58.829450Z",
+          "expires_at": "2026-12-04T03:23:54.000000Z",
+          "ignored": false,
+          "job_id": 67958,
+          "late": false,
+          "protocol_mode": "legacy",
+          "reported_status": "delivered",
+          "signal_id": 2120591,
+          "transport_status": "delivered"
+        }
+      },
+      {
+        "issue_no": "3514353",
+        "phase": "settlement",
+        "observed_at": "2026-12-04T03:25:11.000000Z",
+        "payload": {
+          "accounting_day": "2026-12-04",
+          "admission_day": "2026-12-04",
+          "draw_open_at": "2026-12-04T03:25:00.000000Z",
+          "event_id": 67951,
+          "funds": {},
+          "net_cents": -100,
+          "result_available_at": "2026-12-04T03:25:11.000000Z",
+          "result_type": "miss",
+          "risk_day": {
+            "financial_hit_count": 29,
+            "financial_miss_count": 33,
+            "financial_net_cents": -400,
+            "financial_refund_count": 0,
+            "hit_count": 29,
+            "loss_cents": 3300,
+            "miss_count": 33,
+            "net_cents": -400,
+            "profit_cents": 2900,
+            "refund_count": 0,
+            "revision": 124,
+            "settled_count": 62,
+            "stat_date": "2026-12-04",
+            "status": "active",
+            "stop_reason": ""
+          },
+          "settled_at": "2026-12-04T03:25:11.000000Z",
+          "stake_cents": 100,
+          "status": "settled",
+          "stop_reason": "",
+          "stop_scope": ""
+        }
+      }
+    ]
+  }
+}

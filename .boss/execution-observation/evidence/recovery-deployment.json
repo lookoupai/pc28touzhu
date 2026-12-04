@@ -1,0 +1,18 @@
+{
+  "release": "64fdb81d1d65a36d95f6c9aa2c814f093bb416f4",
+  "records_preserved": true,
+  "existing_gap_preserved": true,
+  "deadline_preserved": true,
+  "services": [
+    "pc28touzhu-source-sync.service",
+    "pc28touzhu-auto-trigger.service",
+    "pc28touzhu-telegram-executor@executor-001.service",
+    "pc28touzhu-pc28-auto-settlement.service",
+    "pc28touzhu-rule-lab.service",
+    "pc28touzhu-alert-notifier.service",
+    "pc28touzhu-telegram-bot.service",
+    "pc28touzhu-telegram-report.service",
+    "pc28touzhu-platform.service"
+  ],
+  "completed_at": 1796354406.8535273
+}
