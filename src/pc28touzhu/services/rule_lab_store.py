@@ -1051,30 +1051,32 @@ class RuleLabStore:
                   [experiment_id,day]+values)
 
     def observation_experiment_ids(self,batch_id):
-        from pc28touzhu.services.execution_observation import _remember_failure
+        from pc28touzhu.services.execution_observation import _remember_failure,CAPTURE_SQL,log_failure
         try:
             with self._connect() as c:
-                return {r[0] for r in c.execute("SELECT experiment_id FROM execution_observation_sessions WHERE side='lab' AND batch_id=? AND state IN ('pending','active')",(batch_id,))}
-        except RuleLabError:
+                return {r[0] for r in c.execute("SELECT experiment_id FROM execution_observation_sessions WHERE side='lab' AND batch_id=? AND "+CAPTURE_SQL,(batch_id,))}
+        except RuleLabError as exc:
+            log_failure(exc,'lab_observation_probe')
             _remember_failure()
             return set()
 
     def record_observation_candidates(self,batch_id,candidates,*,now):
         if not candidates:return
-        from pc28touzhu.services.execution_observation import record_lab_candidates,_remember_failure
+        from pc28touzhu.services.execution_observation import record_lab_candidates,_remember_failure,log_failure
         try:
             with self._connect(write=True) as c:record_lab_candidates(c,batch_id,candidates,now=now)
-        except RuleLabError:
+        except RuleLabError as exc:
+            log_failure(exc,'lab_candidate_transaction')
             _remember_failure()
 
     def observation_maintenance(self,*,now):
-        from pc28touzhu.services.execution_observation import maintenance,_remember_failure
+        from pc28touzhu.services.execution_observation import maintenance,log_failure
         try:
             with self._connect() as c:
                 if not c.execute('SELECT 1 FROM execution_observation_sessions LIMIT 1').fetchone():return None
             with self._connect(write=True) as c:return maintenance(c,now=now)
-        except RuleLabError:
-            _remember_failure()
+        except RuleLabError as exc:
+            log_failure(exc,'lab_maintenance_transaction')
             return None
 
     def commit_step(self,batch_id,expected_revision,*,cursor,now,draws=(),predictions=(),decisions=(),outcomes=(),progress=None,tail_settlement=None,observations=()):

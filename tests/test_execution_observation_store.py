@@ -266,6 +266,38 @@ class ObservationStoreTests(unittest.TestCase):
         self.assertEqual(result, {'status': 'incomplete', 'reason': 'missing_admission'})
         self.assertEqual(self.audit.get_session(self.conn, row['id'])['state'], 'incomplete')
 
+    def test_recovered_capture_stays_incomplete_and_obeys_manual_stop(self):
+        row=self.activate()
+        self.audit.mark_incomplete(self.conn,row['id'],'capture_storage_error',now=NOW)
+        self.assertEqual(self.record(row)['status'],'inserted')
+        self.assertEqual(self.audit.get_session(self.conn,row['id'])['state'],'incomplete')
+        self.audit.stop_session(self.conn,row['id'],now=NOW)
+        self.assertEqual(self.record(row,key='candidate-1002',issue_no='1002')['status'],'skipped')
+        saved=self.audit.get_session(self.conn,row['id'])
+        self.assertEqual(saved['incomplete_reason'],'capture_storage_error')
+        self.assertEqual(saved['stopped_at'],self.audit.timestamp(NOW))
+
+    def test_recoverable_incomplete_sessions_still_reserve_capacity_and_pair(self):
+        for index in range(1,5):
+            row=self.activate(index)
+            self.audit.mark_incomplete(self.conn,row['id'],'capture_storage_error',now=NOW)
+        with self.assertRaisesRegex(ValueError,'capacity'):
+            self.prepare(5)
+        self.conn.commit()
+        self.repo.initialize_database()
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.conn.execute("UPDATE execution_observation_sessions SET rule_id=1 WHERE rule_id=2")
+
+    def test_recovery_does_not_extend_window_or_bypass_config_failure(self):
+        row=self.activate()
+        self.audit.mark_incomplete(self.conn,row['id'],'capture_storage_error',now=NOW)
+        result=self.record(row,observed_at=END,occurred_at=END)
+        self.assertEqual(result['status'],'skipped')
+        self.assertEqual(self.audit.get_session(self.conn,row['id'])['incomplete_reason'],'capture_storage_error')
+        second=self.activate(2)
+        self.audit.mark_incomplete(self.conn,second['id'],'configuration_changed',now=NOW)
+        self.assertEqual(self.record(second)['status'],'skipped')
+
     def test_stop_cannot_be_reactivated_and_can_only_drain_known_admissions(self):
         row = self.activate()
         self.record(row, key='admission-1001', phase='admission', payload={'accepted': True, 'stake_cents': 100})

@@ -67,7 +67,8 @@ class ExecutionObservationService:
         return bool(other and all(row[key]==other[key] for key in fields))
 
     def _public(self,row,other):
-        paired=self._same_pair(row,other) and row['state']==other['state']
+        paired=self._same_pair(row,other) and (row['state']==other['state'] or
+            {row['state'],other['state']} <= {'active','incomplete','draining'})
         state=row['state']
         if row['state']=='incomplete' or other and other['state']=='incomplete':state='incomplete'
         elif not paired and state!='pending':state='incomplete'
@@ -78,7 +79,7 @@ class ExecutionObservationService:
         config=json.loads(row['config_json'])
         item={key:row[key] for key in ('id','batch_id','experiment_id','rule_id','subscription_id','route_id','metric',
             'started_at','ends_at','expires_at','created_at','stopped_at')}
-        item.update(state=state,paired=paired,enabled=paired and state=='active',
+        item.update(state=state,paired=paired,enabled=paired and (audit.collecting(row,now) or audit.collecting(other,now)),
             start_issue_no=config.get('start_issue_no'),config=config,
             sides={'rule':dict(state=row['state'],rows=row['row_count'],bytes=row['byte_count'],
                                reason=row['incomplete_reason'],last_issue_no=row['last_issue_no']),

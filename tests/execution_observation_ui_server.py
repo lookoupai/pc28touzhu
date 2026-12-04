@@ -8,6 +8,7 @@ from pc28touzhu.auth import SESSION_COOKIE_NAME,build_session_cookie_value
 from tests.test_execution_observation_api import ObservationApiTests
 from tests.rule_lab_ui_server import QuietHandler
 from tests.test_rule_lab_resources import FakeResources
+from pc28touzhu.services import execution_observation as audit
 
 
 def main():
@@ -17,6 +18,11 @@ def main():
         def serve(environ,start):
             nonlocal ran
             path=environ.get('PATH_INFO')
+            if path=='/__fixture/capture-gap' and environ.get('REQUEST_METHOD')=='POST':
+                with fixture.store._connect(write=True) as conn:
+                    sid=conn.execute('SELECT id FROM execution_observation_sessions').fetchone()[0]
+                    audit.mark_incomplete(conn,sid,'capture_storage_error',now=fixture.now.isoformat())
+                start('200 OK',[('Content-Type','application/json')]);return [b'{"gap":true}']
             if path=='/__fixture/run' and environ.get('REQUEST_METHOD')=='POST':
                 if not ran:
                     fixture.activate_business()

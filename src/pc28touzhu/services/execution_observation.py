@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import copy
 import json
+import logging
 import math
 import os
 import re
@@ -32,6 +33,32 @@ _PROCESS_EPOCH = hashlib.sha256(('%s:%s' % (os.getpid(), time.monotonic_ns())).e
 _OBSERVER_LANE = hashlib.sha256(os.path.basename(sys.argv[0]).encode()).hexdigest()[:12]
 _UNPERSISTED_FAILURES = set()
 _PROCESS_UNHEALTHY = False
+_PROCESS_FAILURE_AT = None
+_ERROR_LOG_TIMES = {}
+RECOVERABLE_REASONS = ('capture_storage_error', 'observer_restarted', 'invalid_payload',
+                       'event_conflict', 'missing_admission', 'admission_cutoff_unavailable',
+                       'candidate_issue_unavailable')
+# A gap is permanent evidence, but it must not disable subsequent collection.
+CAPTURE_SQL = "(state IN ('pending','active','draining') OR (state='incomplete' AND stopped_at IS NULL AND incomplete_reason IN (" + ','.join("'"+r+"'" for r in RECOVERABLE_REASONS) + ')))'
+
+
+def collecting(row, now):
+    return bool(row and not row.get('stopped_at') and
+                (row['state']=='active' or row['state']=='incomplete' and row['incomplete_reason'] in RECOVERABLE_REASONS) and
+                row['started_at'] <= timestamp(now) < min(row['ends_at'],row['expires_at']))
+
+
+def log_failure(exc, stage, *, session_id=None):
+    """Bounded diagnostics without exception text, payloads, paths or credentials."""
+    code=getattr(exc,'sqlite_errorname',None) or getattr(exc,'code',None) or type(exc).__name__
+    code=str(code)
+    if not re.fullmatch(r'[A-Za-z0-9_]{1,64}',code):code='unknown_error'
+    key=(stage,code,session_id);now=time.monotonic()
+    if now-_ERROR_LOG_TIMES.get(key,-60)<60:return
+    if len(_ERROR_LOG_TIMES)>=64:_ERROR_LOG_TIMES.clear()
+    _ERROR_LOG_TIMES[key]=now
+    logging.getLogger(__name__).warning('observation_failure stage=%s code=%s session=%s',stage,code,session_id or 'unknown')
+
 
 _TIMES = {
     'published_at', 'source_created_at', 'source_observed_at', 'source_available_at',
@@ -182,10 +209,10 @@ def initialize(conn):
     conn.execute('CREATE INDEX IF NOT EXISTS observation_events_expiry ON execution_observation_events(expires_at,id)')
     conn.execute('CREATE INDEX IF NOT EXISTS observation_sessions_rule ON execution_observation_sessions(rule_id,state)')
     conn.execute('CREATE INDEX IF NOT EXISTS observation_sessions_experiment ON execution_observation_sessions(experiment_id,state)')
-    conn.execute('CREATE UNIQUE INDEX IF NOT EXISTS observation_active_rule ON execution_observation_sessions(rule_id) '
-                 "WHERE state IN ('pending','active','draining')")
-    conn.execute('CREATE UNIQUE INDEX IF NOT EXISTS observation_active_experiment ON execution_observation_sessions(experiment_id) '
-                 "WHERE state IN ('pending','active','draining')")
+    for name,column in (('observation_active_rule','rule_id'),('observation_active_experiment','experiment_id')):
+        old=conn.execute('SELECT sql FROM sqlite_master WHERE type=\'index\' AND name=?',(name,)).fetchone()
+        if old and 'incomplete_reason' not in old[0]:conn.execute('DROP INDEX '+name)
+        conn.execute('CREATE UNIQUE INDEX IF NOT EXISTS '+name+' ON execution_observation_sessions('+column+') WHERE '+CAPTURE_SQL)
     if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='auto_trigger_rules'").fetchone():
         conn.execute('''CREATE TABLE IF NOT EXISTS execution_trial_leases (
             rule_id INTEGER PRIMARY KEY REFERENCES auto_trigger_rules(id) ON DELETE CASCADE,
@@ -326,9 +353,9 @@ def prepare_session(conn, *, session_id, user_id, batch_id, experiment_id, rule_
         raise ValueError('observation_request_conflict')
     if conn.execute('SELECT COUNT(*) FROM execution_observation_sessions').fetchone()[0] >= MAX_SESSIONS:
         raise ValueError('observation_session_capacity')
-    if conn.execute("SELECT COUNT(*) FROM execution_observation_sessions WHERE state IN ('pending','active','draining')").fetchone()[0] >= MAX_ACTIVE_SESSIONS:
+    if conn.execute('SELECT COUNT(*) FROM execution_observation_sessions WHERE '+CAPTURE_SQL).fetchone()[0] >= MAX_ACTIVE_SESSIONS:
         raise ValueError('observation_active_capacity')
-    if conn.execute("SELECT 1 FROM execution_observation_sessions WHERE (rule_id=? OR experiment_id=?) AND state IN ('pending','active','draining')",
+    if conn.execute('SELECT 1 FROM execution_observation_sessions WHERE (rule_id=? OR experiment_id=?) AND '+CAPTURE_SQL,
                     (rule_id, experiment_id)).fetchone():
         raise ValueError('observation_pair_already_active')
     values.update(state='pending', expires_at=timestamp((_moment(ends_at) + timedelta(days=RETENTION_DAYS)).isoformat()),
@@ -344,7 +371,8 @@ def mark_incomplete(conn, session_id, reason, *, now):
     reason, now = _code(reason, empty=False), timestamp(now)
     _begin(conn)
     conn.execute("""UPDATE execution_observation_sessions SET state='incomplete',
-        incomplete_reason=CASE WHEN incomplete_reason='' THEN ? ELSE incomplete_reason END,updated_at=? WHERE id=?""",
+        incomplete_reason=CASE WHEN incomplete_reason='' THEN ? ELSE incomplete_reason END,updated_at=?
+        WHERE id=? AND (state!='incomplete' OR incomplete_reason='')""",
                  (reason, now, session_id))
     return get_session(conn, session_id)
 
@@ -370,7 +398,7 @@ def stop_session(conn, session_id, *, now):
     row = get_session(conn, session_id)
     if not row:
         raise ValueError('observation_session_not_found')
-    conn.execute("UPDATE execution_observation_sessions SET state='stopped',stopped_at=COALESCE(stopped_at,?),updated_at=? WHERE id=? AND state IN ('pending','active','draining')",
+    conn.execute("UPDATE execution_observation_sessions SET state='stopped',stopped_at=COALESCE(stopped_at,?),updated_at=? WHERE id=? AND state IN ('pending','active','draining','incomplete')",
                  (now, now, session_id))
     return get_session(conn, session_id)
 
@@ -465,11 +493,11 @@ def _append(conn, *, session_id, event_key, issue_no, phase, observed_at, occurr
         known = conn.execute("SELECT 1 FROM execution_observation_events WHERE session_id=? AND issue_no=? AND phase='admission' AND json_extract(payload_json,'$.accepted')=1 LIMIT 1",
                              (session_id, issue_no)).fetchone()
         if not known:
-            if row['state'] == 'active' and row['started_at'] <= occurred_at < row['ends_at']:
+            if collecting(row,occurred_at):
                 mark_incomplete(conn, session_id, 'missing_admission', now=observed_at)
                 return dict(status='incomplete', reason='missing_admission')
             return dict(status='skipped', reason='unknown_admission')
-    elif row['state'] != 'active':
+    elif row.get('stopped_at') or (row['state']!='active' and not (row['state']=='incomplete' and row['incomplete_reason'] in RECOVERABLE_REASONS)):
         return dict(status='skipped', reason='session_not_active')
     elif observed_at >= row['ends_at']:
         conn.execute("UPDATE execution_observation_sessions SET state='draining',updated_at=? WHERE id=? AND state='active'",
@@ -505,6 +533,7 @@ def append_event(conn, *, session_id, event_key, issue_no, phase, observed_at, o
         conn.execute('RELEASE observation_append')
         return result
     except (sqlite3.Error, ValueError, TypeError, OverflowError) as exc:
+        log_failure(exc,'append',session_id=session_id)
         reason = 'capture_storage_error' if isinstance(exc, sqlite3.Error) else 'invalid_payload'
         if started:
             try:
@@ -550,10 +579,13 @@ def prune(conn, *, now, limit=500):
 
 
 def _remember_failure(session_id=None):
-    global _PROCESS_UNHEALTHY
+    global _PROCESS_UNHEALTHY, _PROCESS_FAILURE_AT
     if session_id and len(_UNPERSISTED_FAILURES) < MAX_SESSIONS:
         _UNPERSISTED_FAILURES.add(session_id)
     else:
+        # Remember which sessions could have missed this fact; future sessions
+        # must not inherit an unrelated process-wide historical failure.
+        _PROCESS_FAILURE_AT=timestamp(datetime.now(timezone.utc).isoformat())
         _PROCESS_UNHEALTHY = True
 
 
@@ -562,11 +594,12 @@ def _guard_observation(function):
     def guarded(conn, *args, **kwargs):
         try:
             return function(conn, *args, **kwargs)
-        except (sqlite3.Error, ValueError, TypeError, KeyError, OverflowError):
+        except (sqlite3.Error, ValueError, TypeError, KeyError, OverflowError) as exc:
+            log_failure(exc,function.__name__)
             # 捕获范围仅此观测函数，不包住任何原业务操作。
             now = datetime.now(timezone.utc).isoformat()
             try:
-                sessions = conn.execute("SELECT id FROM execution_observation_sessions WHERE state IN ('pending','active','draining') LIMIT ?",
+                sessions = conn.execute('SELECT id FROM execution_observation_sessions WHERE '+CAPTURE_SQL+' LIMIT ?',
                                         (MAX_ACTIVE_SESSIONS,)).fetchall()
                 for row in sessions:
                     _remember_failure(row[0])
@@ -586,7 +619,8 @@ def observe_repository(repository, function, **kwargs):
     try:
         with repository._connect() as conn:
             return function(conn,**kwargs)
-    except (sqlite3.Error, ValueError, TypeError, KeyError, OverflowError):
+    except (sqlite3.Error, ValueError, TypeError, KeyError, OverflowError) as exc:
+        log_failure(exc,'repository_observation')
         _remember_failure()
         return None
 
@@ -619,24 +653,38 @@ def record_fact(conn, *, side, issue_no, phase, observed_at, payload, occurred_a
     sessions = sessions_for(conn, side=side, **selection)
     for session in sessions:
         sid = session['id']
-        check_configuration(conn,session,now=observed_at)
-        if _PROCESS_UNHEALTHY or sid in _UNPERSISTED_FAILURES:
+        if check_configuration(conn,session,now=observed_at) is not True:continue
+        if (_PROCESS_UNHEALTHY and (_PROCESS_FAILURE_AT is None or session['created_at']<=_PROCESS_FAILURE_AT)) or sid in _UNPERSISTED_FAILURES:
             mark_incomplete(conn, sid, 'capture_storage_error', now=observed_at)
+            session=get_session(conn,sid)
         if phase == 'admission' and payload.get('accepted') and (
                 session['state']=='pending' or timestamp(occurred_at or payload.get('decision_at') or observed_at)<session['started_at']):
             mark_incomplete(conn, sid, 'initial_baseline_incomplete', now=observed_at)
             continue
-        if actor and session['state']=='active' and timestamp(observed_at)>=session['started_at']:
+        if actor and collecting(session,observed_at):
             # 只用于单例lab_worker/trigger_worker；source/dispatch/callback正常多进程不互相比较PID。
             observer_key = 'observer:'+actor+':'+_OBSERVER_LANE
             previous = conn.execute('SELECT payload_json FROM execution_observation_events WHERE session_id=? AND event_key=?',
                                     (sid,observer_key)).fetchone()
             if previous and json.loads(previous[0]).get('input_hash') != _PROCESS_EPOCH:
-                mark_incomplete(conn, sid, 'observer_restarted', now=observed_at)
+                restart_key=observer_key+':restart:'+_PROCESS_EPOCH
+                if not conn.execute('SELECT 1 FROM execution_observation_events WHERE session_id=? AND event_key=?',(sid,restart_key)).fetchone():
+                    mark_incomplete(conn,sid,'observer_restarted',now=observed_at)
+                    status=append_event(conn,session_id=sid,event_key=restart_key,issue_no=str(issue_no),phase='integrity',
+                        observed_at=observed_at,occurred_at=observed_at,payload={'reason':'observer_restarted','input_hash':_PROCESS_EPOCH})
+                    if status.get('persisted') is False:_remember_failure(sid)
             elif not previous:
                 status = append_event(conn,session_id=sid,event_key=observer_key,issue_no=str(issue_no),
                     phase='integrity',observed_at=observed_at,occurred_at=observed_at,
                     payload={'reason':'observer_started','input_hash':_PROCESS_EPOCH})
+                if status.get('persisted') is False:_remember_failure(sid)
+        session=get_session(conn,sid)
+        if session['state']=='incomplete' and collecting(session,observed_at):
+            resume_key='integrity:resumed:'+_PROCESS_EPOCH
+            if not conn.execute('SELECT 1 FROM execution_observation_events WHERE session_id=? AND event_key=?',(sid,resume_key)).fetchone():
+                status=append_event(conn,session_id=sid,event_key=resume_key,issue_no=str(issue_no),phase='integrity',
+                    observed_at=observed_at,occurred_at=observed_at,
+                    payload={'reason':'capture_resumed','complete':False,'start_issue_no':str(issue_no)})
                 if status.get('persisted') is False:_remember_failure(sid)
         semantic = {key:value for key,value in payload.items() if key not in
                     {'decision_at','checked_at','source_observed_at','first_observed_at'}}
@@ -698,6 +746,10 @@ def check_configuration(conn, session, *, now):
     actual=configuration_fingerprint(conn,session)
     if actual!=expected:
         mark_incomplete(conn,session['id'],'configuration_changed',now=now)
+        # Stop this definition even when an earlier recoverable gap is the
+        # first retained reason. Restoring configuration cannot erase drift.
+        conn.execute('UPDATE execution_observation_sessions SET stopped_at=COALESCE(stopped_at,?) WHERE id=?',
+                     (timestamp(now),session['id']))
         return False
     return True
 
@@ -929,8 +981,23 @@ def record_report(conn, *, members, now, reported_status, executed_at, attempt_n
         if event and event[0]:record_settlement(conn,event_id=event[0],now=now,funding_repository=funding_repository)
 
 
-@_guard_observation
 def maintenance(conn, *, now):
-    if conn.execute('SELECT 1 FROM execution_observation_sessions LIMIT 1').fetchone():
-        return prune(conn,now=now,limit=500)
-    return dict(deleted_events=0,deleted_sessions=0)
+    savepoint=False
+    try:
+        if conn.execute('SELECT 1 FROM execution_observation_sessions LIMIT 1').fetchone():
+            _begin(conn)
+            conn.execute('SAVEPOINT observation_maintenance');savepoint=True
+            result=prune(conn,now=now,limit=500)
+            conn.execute('RELEASE observation_maintenance')
+            return result
+        return dict(deleted_events=0,deleted_sessions=0)
+    except (sqlite3.Error,ValueError,TypeError) as exc:
+        # No business fact is being captured here. Cleanup retries next tick;
+        # even a storage error must not poison every observation in the process.
+        log_failure(exc,'maintenance')
+        if savepoint:
+            try:
+                conn.execute('ROLLBACK TO observation_maintenance')
+                conn.execute('RELEASE observation_maintenance')
+            except sqlite3.Error:pass
+        return None

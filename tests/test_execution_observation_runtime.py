@@ -161,6 +161,65 @@ class LabObservationRuntimeTests(unittest.TestCase):
         with sqlite3.connect(self.store.db_path) as conn:
             self.assertEqual(conn.execute('SELECT incomplete_reason FROM execution_observation_sessions').fetchone()[0],'initial_baseline_incomplete')
 
+    def test_maintenance_writer_contention_is_retryable_without_losing_facts(self):
+        batch,eid=self.batch(matched=False)
+        with sqlite3.connect(self.store.db_path) as lock:
+            lock.execute('BEGIN IMMEDIATE')
+            self.store.observation_maintenance(now=stamp(self.now))
+            lock.rollback()
+        self.assertFalse(audit._PROCESS_UNHEALTHY)
+        self.worker.tick(now=stamp(self.now))
+        self.assertEqual(len(rows(self.store.db_path,phase='candidate',issue=1001)),1)
+        with sqlite3.connect(self.store.db_path) as conn:
+            self.assertEqual(conn.execute('SELECT state FROM execution_observation_sessions').fetchone()[0],'active')
+
+    def test_known_gap_continues_real_admission_and_settlement_without_clearing_gap(self):
+        batch,eid=self.batch()
+        with self.store._connect(write=True) as conn:
+            sid=conn.execute('SELECT id FROM execution_observation_sessions').fetchone()[0]
+            audit.mark_incomplete(conn,sid,'capture_storage_error',now=stamp(self.now))
+        self.worker.tick(now=stamp(self.now));self.settle()
+        self.assertEqual(len(rows(self.store.db_path,phase='admission',issue=1001)),1)
+        self.assertEqual(len(rows(self.store.db_path,phase='settlement',issue=1001)),1)
+        self.assertEqual(self.store.list_experiments(1,batch['id'])[0]['net_profit'],.99)
+        with sqlite3.connect(self.store.db_path) as conn:
+            self.assertEqual(conn.execute('SELECT state,incomplete_reason FROM execution_observation_sessions').fetchone(),
+                             ('incomplete','capture_storage_error'))
+
+    def test_failed_candidate_write_retains_gap_but_next_worker_poll_recovers(self):
+        batch,eid=self.batch()
+        candidate=dict(experiment_id=eid,issue_no='1001',payload=dict(metric='big_small',reason='prediction_missing'))
+        with sqlite3.connect(self.store.db_path) as lock:
+            lock.execute('BEGIN IMMEDIATE')
+            self.store.record_observation_candidates(batch['id'],[candidate],now=stamp(self.now))
+            lock.rollback()
+        self.worker.tick(now=stamp(self.now));self.settle()
+        self.assertEqual(len(rows(self.store.db_path,phase='admission',issue=1001)),1)
+        self.assertEqual(len(rows(self.store.db_path,phase='settlement',issue=1001)),1)
+        with sqlite3.connect(self.store.db_path) as conn:
+            self.assertEqual(conn.execute('SELECT state FROM execution_observation_sessions').fetchone()[0],'incomplete')
+
+    def test_failed_optional_pending_poll_does_not_poison_settlement(self):
+        batch,eid=self.batch();self.worker.tick(now=stamp(self.now))
+        from pc28touzhu.services.rule_lab_store import RuleLabError
+        original=self.worker._source
+        def unavailable(method,*args,**kwargs):
+            if method=='latest_draw':raise RuleLabError('source_unavailable','temporary source read')
+            return original(method,*args,**kwargs)
+        with patch.object(self.worker,'_source',side_effect=unavailable):
+            self.worker.tick(now=stamp(self.now+timedelta(seconds=15)))
+        self.assertFalse(audit._PROCESS_UNHEALTHY)
+        self.settle()
+        self.assertEqual(len(rows(self.store.db_path,phase='settlement',issue=1001)),1)
+
+    def test_recovery_log_contains_codes_not_exception_secrets(self):
+        with patch.object(audit,'_ERROR_LOG_TIMES',{}),self.assertLogs(audit.__name__,level='WARNING') as log:
+            audit.log_failure(sqlite3.OperationalError('secret token private path'),'test_write')
+            audit.log_failure(sqlite3.OperationalError('secret token private path'),'test_write')
+        self.assertEqual(len(log.output),1)
+        self.assertIn('code=OperationalError',log.output[0])
+        self.assertNotIn('secret',log.output[0])
+
 
 class RuleObservationRuntimeTests(ExecutionRuntimeFixture):
     def setUp(self):

@@ -474,9 +474,11 @@ class RuleLabWorker:
                 try:
                     pending_latest=self._source('latest_draw',observed_at=self._now)
                     if pending_latest:observed_skip(str(int(pending_latest['issue_no'])+1),'risk_scope_pending_settlement',pending_latest['issue_no'])
-                except RuleLabError:
-                    from pc28touzhu.services.execution_observation import _remember_failure
-                    _remember_failure()
+                except RuleLabError as exc:
+                    # The accepted decision is already captured. A failed
+                    # optional pending-poll read is retried, not a lost bet.
+                    from pc28touzhu.services.execution_observation import log_failure
+                    log_failure(exc,'lab_pending_source_poll')
             return
         if self._source('get_predictor', batch['predictor_id']) is None:
             self._mark_error(batch_id, '来源已停用或不再共享逐期预测，请核对后恢复')

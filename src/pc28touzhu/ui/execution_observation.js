@@ -40,7 +40,8 @@ function initialize(){
   field.append(label,input);const save=node('button','保存试跑截止','lab-button');save.id='labExecutionTrialSave';save.type='button';save.addEventListener('click',()=>mutate(false,true));section.append(field,save);box.append(section);
  }
  function renderSummary(result){const c=result.comparison,session=validSession(result.session);if(!c||!comparisonNames[c.status]||!Array.isArray(result.items))throw Error('对账结果不完整，请重新读取');state.session=session;state.cursor=result.next_cursor;const box=$('labExecutionSummary');box.replaceChildren();
-  const heading=node('p',states[session.state]+' · '+comparisonNames[c.status],'lab-execution-status');heading.dataset.status=c.status;box.append(heading,node('p',date(session.started_at)+' 至 '+date(session.ends_at)+' · 北京时间','lab-muted'));
+  const caption=session.state==='incomplete'&&session.enabled?'持续采集中，历史证据不完整':states[session.state];
+  const heading=node('p',caption+' · '+comparisonNames[c.status],'lab-execution-status');heading.dataset.status=c.status;box.append(heading,node('p',date(session.started_at)+' 至 '+date(session.ends_at)+' · 北京时间','lab-muted'));
   const dl=node('dl',undefined,'lab-execution-counts');[['比较候选期',c.candidate_count],['业务差异期',c.difference_count],['实验 / 规则结算',c.lab_settled+' / '+c.rule_settled],['时间存在差异',c.timing_difference_count]].forEach(([label,value])=>{const cell=node('div');cell.append(node('dt',label),node('dd',String(value??0)));dl.append(cell);});box.append(dl);
   const counts=c.remote_acceptance_counts||{};box.append(node('p',c.acceptance_evidence==='legacy_transport_only'?'当前投递协议只证明消息送达；平台受理状态未知。':'平台受理回执：已确认 '+(counts.confirmed||0)+'，待核实 '+(counts.unknown||0)+'，拒绝 '+(counts.rejected||0)+'。','lab-note'));
   if(c.incomplete_reasons?.length)box.append(node('p',[...new Set(c.incomplete_reasons.map(code=>reasons[code]||'部分证据尚不可核对'))].join('；')+'。','lab-note'));

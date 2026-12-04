@@ -369,6 +369,45 @@ class ObservationApiTests(PromotionFixture):
         self.assertEqual(end['comparison']['status'],'incomplete')
         self.assertIn('export_evidence_missing',end['comparison']['incomplete_reasons'])
 
+    def test_one_side_recovers_collection_but_comparison_remains_incomplete(self):
+        session=self.create_pair()
+        with self.store._connect(write=True) as conn:
+            audit.mark_incomplete(conn,session['id'],'capture_storage_error',now=stamp(self.now))
+        self.activate_business();self.observe_period()
+        detail=self.request(PREFIX+'/'+session['id'])['body']
+        self.assertTrue(detail['session']['paired'])
+        self.assertTrue(detail['session']['enabled'])
+        self.assertEqual(detail['session']['state'],'incomplete')
+        self.assertEqual(detail['comparison']['lab_settled'],1)
+        self.assertEqual(detail['comparison']['rule_settled'],1)
+        self.assertEqual(detail['comparison']['status'],'incomplete')
+        self.assertIn('capture_storage_error',detail['comparison']['incomplete_reasons'])
+        stopped=self.request(PREFIX+'/'+session['id']+'/stop',{})['body']['session']
+        self.assertFalse(stopped['enabled'])
+        self.assertEqual(self.repo.get_auto_trigger_rule(self.rid)['status'],'active')
+
+    def test_old_failure_does_not_poison_new_session_created_after_failure(self):
+        audit._remember_failure()
+        self.now+=timedelta(seconds=1)
+        self.opened+=timedelta(seconds=1)
+        session=self.create_pair();self.activate_business();self.observe_period()
+        detail=self.request(PREFIX+'/'+session['id'])['body']
+        self.assertEqual(detail['comparison']['status'],'equal_so_far',detail)
+
+    def test_configuration_drift_after_storage_gap_still_stops_that_side(self):
+        session=self.create_pair()
+        with self.repo._connect() as conn:
+            audit.mark_incomplete(conn,session['id'],'capture_storage_error',now=stamp(self.now))
+        update_auto_trigger_rule(self.repo,user_id=self.uid,rule_id=self.rid,payload={'cooldown_issues':3})
+        self.request(PREFIX+'/'+session['id'])
+        update_auto_trigger_rule(self.repo,user_id=self.uid,rule_id=self.rid,payload={'cooldown_issues':10})
+        self.activate_business();self.observe_period()
+        with self.repo._connect() as conn:
+            row=audit.get_session(conn,session['id'])
+            self.assertIsNotNone(row['stopped_at'])
+            self.assertEqual(row['incomplete_reason'],'capture_storage_error')
+            self.assertEqual(conn.execute("SELECT count(*) FROM execution_observation_events WHERE session_id=? AND phase='admission'",(session['id'],)).fetchone()[0],0)
+
 
 if __name__=='__main__':
     import unittest
