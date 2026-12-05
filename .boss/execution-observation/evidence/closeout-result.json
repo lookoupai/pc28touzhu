@@ -1,0 +1,86 @@
+{
+  "closure": {
+    "rule_id": 19,
+    "rule_status": "inactive",
+    "batch_id": 132,
+    "batch_status": "paused",
+    "observation_id": "276801ae-0477-4a55-9c94-13644b75dc2d",
+    "enabled": false,
+    "observation_state": "stopped",
+    "stopped_at": "2026-12-05T07:36:57.738021Z",
+    "lease": {
+      "run_until": "2026-12-06T14:11:09.033271Z",
+      "expired": false
+    },
+    "financial": {
+      "rule": {
+        "ledger": [
+          446,
+          -22.0,
+          446.0
+        ],
+        "unresolved": 0,
+        "inflight": 0
+      },
+      "lab": {
+        "days": [
+          [
+            "2026-12-04",
+            268,
+            -200
+          ],
+          [
+            "2026-12-05",
+            178,
+            -2000
+          ]
+        ],
+        "pending": 0
+      }
+    },
+    "financial_unchanged": true,
+    "pending_or_inflight": 0
+  },
+  "final_comparison": {
+    "status": "incomplete",
+    "difference_count": 0,
+    "evidence_gap_count": 117,
+    "candidate_count": 701,
+    "unsettled_count": 0
+  },
+  "archive": "data/validation/observation-closeout-20261205",
+  "archive_checksums": {
+    "closure.json": {
+      "bytes": 771,
+      "sha256": "c0d10ea8ba8155752961d6e7f8a8eeee15b1ed669327741b391bb3759f6d3d84"
+    },
+    "before-stop-financial.json": {
+      "bytes": 302,
+      "sha256": "9ca82708887e1642c7d6695c9c6b9c1b81333ad63126f296b932036d5a9a65a0"
+    },
+    "final-evidence.jsonl": {
+      "bytes": 4255837,
+      "sha256": "fe4d7a08c92bf851c65638c8d6541a4a02ad23ef03def1fd6c042b261637f2ee"
+    },
+    "analysis.json": {
+      "bytes": 9893,
+      "sha256": "06757e3478ca33754ba4da1947b5e6dca166836da5139b1ecd7d850195687531"
+    },
+    "before-closeout.jsonl": {
+      "bytes": 4251624,
+      "sha256": "6443248f38a47531b1d391e740c6bfa1717c0a0b93ca9e8ce0b1bb5d2170f40e"
+    },
+    "snapshot.json": {
+      "bytes": 7356534,
+      "sha256": "73af59731c411625aaa9f64281646f6ce938d3a78d557d2337be7973334fa7dd"
+    },
+    "final-detail.json": {
+      "bytes": 5687,
+      "sha256": "515f018c51eb936cad6f5eaacb9bf812d3b4925c4f9e85d1f7867908be00349b"
+    },
+    "periods.csv": {
+      "bytes": 50207,
+      "sha256": "2053684a50596ae603975139a004d202b73bf57301e8ddc2ab39f75781bf496d"
+    }
+  }
+}
