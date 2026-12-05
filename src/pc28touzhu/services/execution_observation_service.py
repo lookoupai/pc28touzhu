@@ -18,6 +18,9 @@ _CORE_FIELDS=('accepted','bet_value','planned_legs','stake_cents','feature_issue
               'admission_day','accounting_day','net_cents','settlement_status','stop_reason','stop_scope')
 _TIMING_FIELDS=('published_at','source_observed_at','source_available_at','decision_at',
                 'draw_open_at','result_available_at','settled_at','processed_at')
+_NON_ADMISSION_REASONS={'condition_unmatched','closed_window','prediction_missing','prediction_unavailable',
+    'daily_risk_stopped','route_daily_risk_stopped','day_loss_limit','day_profit_target',
+    'subscription_not_active','source_not_active','rule_not_active','cooldown'}
 
 
 def _now():return audit.timestamp(audit.datetime.now(timezone.utc).isoformat())
@@ -322,10 +325,13 @@ class ExecutionObservationService:
             issue=event['issue_no'];payload=event['payload']
             if issue!=current:
                 if fold is not None:yield current,fold
-                current=issue;fold=dict(candidate=None,source=None,admission=None,settlement=None,delivery=[],accepted_ids=set())
+                current=issue;fold=dict(candidate=None,evaluated_candidate=None,source=None,admission=None,
+                    settlement=None,delivery=[],accepted_ids=set(),latest_status=None,latest_status_at=None)
             if event['phase']=='candidate':
                 if payload.get('reason')=='source_observed':fold['source']=payload
-                else:fold['candidate']=payload
+                else:
+                    fold['candidate']=payload
+                    if payload.get('condition_evaluated'):fold['evaluated_candidate']=payload
             elif event['phase']=='admission':
                 if payload.get('accepted'):
                     fold['admission']=payload;fold['accepted_ids'].add(event['event_key'])
@@ -334,25 +340,40 @@ class ExecutionObservationService:
             elif event['phase']=='delivery':
                 if len(fold['delivery'])<16:fold['delivery'].append(payload)
                 else:fold['delivery'][-1]=payload
+            if event['phase'] in ('candidate','admission') and payload.get('reason')!='source_observed':
+                if fold['latest_status_at'] is None or event['observed_at']>=fold['latest_status_at']:
+                    fold['latest_status']=payload;fold['latest_status_at']=event['observed_at']
         if fold is not None:yield current,fold
 
     @staticmethod
     def _canonical(fold):
         if fold is None:return None
         candidate=fold['candidate'] or {};admission=fold['admission'] or {};settlement=fold['settlement'] or {};source=fold.get('source') or candidate
-        accepted=admission.get('accepted') is True
-        selected=admission if admission else candidate
-        risk=settlement.get('risk_day') or selected.get('risk_day') or candidate.get('risk_day') or {}
+        evaluated=fold.get('evaluated_candidate') or candidate
+        accepted=admission.get('accepted') if type(admission.get('accepted')) is bool else None
+        if not admission and not settlement and not fold['delivery']:
+            evidence=evaluated if evaluated.get('condition_evaluated') else candidate
+            if evidence.get('reason') in _NON_ADMISSION_REASONS and not evidence.get('continuing'):accepted=False
+        selected=admission or evaluated
+        latest=fold.get('latest_status') or candidate or admission
+        # A later status explains a rejected candidate. It cannot rewrite an
+        # accepted decision or its financial settlement.
+        final=settlement or (admission if accepted else latest)
+        risk=final.get('risk_day') or {}
         stop=_reason(settlement.get('stop_reason') or risk.get('stop_reason'))
         value=dict(accepted=accepted,bet_value=admission.get('bet_value') if accepted else None,
-            planned_legs=admission.get('planned_legs',[]) if accepted else [],stake_cents=admission.get('stake_cents',0) if accepted else 0,
+            planned_legs=admission.get('planned_legs') if accepted else [],stake_cents=admission.get('stake_cents') if accepted else 0,
             feature_issue_no=selected.get('feature_issue_no'),admission_day=admission.get('admission_day') if accepted else None,
             accounting_day=settlement.get('accounting_day'),net_cents=settlement.get('net_cents'),
             settlement_status=settlement.get('status'),stop_reason=stop,
             stop_scope=settlement.get('stop_scope') or ('day' if risk.get('stop_reason') else ''),
-            condition_evaluated=candidate.get('condition_evaluated') is True,
-            condition_matched=candidate.get('condition_matched'),condition_value=candidate.get('condition_value'),
-            continuing=candidate.get('continuing',False),decision_at=selected.get('decision_at'),
+            condition_evaluated=evaluated.get('condition_evaluated') is True,
+            condition_matched=evaluated.get('condition_matched'),condition_value=evaluated.get('condition_value'),
+            continuing=evaluated.get('continuing',False),decision_at=selected.get('decision_at'),
+            decision_reason=selected.get('reason'),decision_risk_day=selected.get('risk_day') or {},
+            final_reason=final.get('status') or final.get('reason'),
+            final_observed_at=(settlement.get('processed_at') or settlement.get('settled_at')) if settlement else
+                admission.get('decision_at') if accepted else fold.get('latest_status_at'),
             settled_at=settlement.get('settled_at'),processed_at=settlement.get('processed_at'),
             published_at=source.get('published_at'),source_observed_at=source.get('source_observed_at'),
             source_available_at=source.get('source_available_at'),draw_open_at=settlement.get('draw_open_at'),
@@ -462,7 +483,7 @@ class ExecutionObservationService:
                 max_ids[side],snapshot_counts[side]=snapshot
         streams={side:iter(self._periods(side,row,max_ids[side],boundary['cutoff'])) for side in ('lab','rule')}
         heads={side:next(stream,None) for side,stream in streams.items()}
-        items=[];next_cursor=None;differences=timing=candidates=unsettled=0;first_difference=None
+        items=[];next_cursor=None;differences=timing=candidates=unsettled=gaps=0;first_difference=None
         days={'lab':{},'rule':{}};settled={'lab':0,'rule':0};accepted={'lab':0,'rule':0}
         remote_counts={'confirmed':0,'unknown':0,'rejected':0}
         source_first=boundary['first'];source_last=boundary['closed_until']
@@ -486,6 +507,7 @@ class ExecutionObservationService:
                 for fold in folds.values():row_reasons.extend(self._required_evidence(fold))
                 for side,value in pair.items():
                     if not value:continue
+                    if value['accepted'] is None:row_reasons.append('admission_evidence_missing')
                     if value['accepted']:
                         accepted[side]+=1
                         if not value['feature_issue_no']:row_reasons.append('admission_cutoff_unavailable')
@@ -502,9 +524,15 @@ class ExecutionObservationService:
                         remote_counts['confirmed' if state=='accepted' else 'rejected' if state=='rejected' else 'unknown']+=1
                 left,right=pair['lab'],pair['rule']
                 if left and right:
-                    fields=[key for key in _CORE_FIELDS if left[key]!=right[key]]
-                    if left['condition_evaluated'] and right['condition_evaluated'] and not (left['continuing'] or right['continuing']):
-                        fields.extend(key for key in ('condition_matched','condition_value') if left[key]!=right[key])
+                    known=left['accepted'] is not None and right['accepted'] is not None
+                    if known and left['accepted']!=right['accepted']:fields=['accepted']
+                    elif known:
+                        keys=_CORE_FIELDS
+                        if left['accepted'] and not (left['settlement_status'] and right['settlement_status']):
+                            keys=[key for key in keys if key not in ('stop_reason','stop_scope','accounting_day','net_cents','settlement_status')]
+                        fields=[key for key in keys if left[key] is not None and right[key] is not None and left[key]!=right[key]]
+                    if known and left['condition_evaluated'] and right['condition_evaluated'] and not (left['continuing'] or right['continuing']):
+                        fields.extend(key for key in ('condition_matched','condition_value') if left[key] is not None and right[key] is not None and left[key]!=right[key])
                     if left['settlement_status'] and right['settlement_status']:
                         for key in set(left['risk_day'])&set(right['risk_day']):
                             if left['risk_day'][key]!=right['risk_day'][key]:fields.append('risk_day.'+key)
@@ -517,6 +545,7 @@ class ExecutionObservationService:
                         differences+=1
                         if first_difference is None:first_difference=dict(issue_no=str(issue),fields=fields,lab=left,rule=right)
             if issue<source_first or issue>boundary['last_candidate']:row_reasons.append('candidate_outside_source_boundary')
+            if closed and row_reasons:gaps+=1
             reasons.extend(row_reasons)
             if cursor is None or issue>int(cursor):
                 if len(items)<limit:items.append(dict(issue_no=str(issue),lab=pair['lab'],rule=pair['rule'],closed=closed,differences=fields,incomplete_reasons=row_reasons))
@@ -528,7 +557,7 @@ class ExecutionObservationService:
         if boundary['ended'] and unsettled:reasons.append('unsettled_at_window_end')
         status='incomplete' if reasons else 'different' if differences else 'collecting' if unsettled or not candidates else 'equal' if boundary['ended'] else 'equal_so_far'
         summary=dict(status=status,candidate_count=candidates,difference_count=differences,first_difference=first_difference,
-            timing_difference_count=timing,unsettled_count=unsettled,incomplete_reasons=reasons,
+            timing_difference_count=timing,evidence_gap_count=gaps,unsettled_count=unsettled,incomplete_reasons=reasons,
             lab_accepted=accepted['lab'],rule_accepted=accepted['rule'],lab_settled=settled['lab'],rule_settled=settled['rule'],
             lab_days=[days['lab'][day] for day in sorted(days['lab'])],rule_days=[days['rule'][day] for day in sorted(days['rule'])],
             financial_days_equal=days['lab']==days['rule'],complete=status=='equal',

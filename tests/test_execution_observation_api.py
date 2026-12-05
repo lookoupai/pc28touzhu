@@ -408,6 +408,90 @@ class ObservationApiTests(PromotionFixture):
             self.assertEqual(row['incomplete_reason'],'capture_storage_error')
             self.assertEqual(conn.execute("SELECT count(*) FROM execution_observation_events WHERE session_id=? AND phase='admission'",(session['id'],)).fetchone()[0],0)
 
+    def test_missing_acceptance_is_unknown_evidence_not_a_rejected_bet(self):
+        session=self.create_pair();self.activate_business();self.observe_period()
+        with self.store._connect(write=True) as conn:
+            conn.execute("DELETE FROM execution_observation_events WHERE session_id=? AND phase IN ('admission','settlement')",(session['id'],))
+        result=self.request(PREFIX+'/'+session['id'])['body']
+        self.assertEqual(result['comparison']['status'],'incomplete')
+        self.assertEqual(result['comparison']['difference_count'],0)
+        self.assertIsNone(result['items'][0]['lab']['accepted'])
+        self.assertIn('admission_evidence_missing',result['items'][0]['incomplete_reasons'])
+        self.assertEqual(result['comparison']['evidence_gap_count'],1)
+
+    def test_pending_refusal_and_later_day_stop_are_separate_facts(self):
+        session=self.create_pair()
+        with self.store._connect(write=True) as lab,self.repo._connect() as rule:
+            for conn in (lab,rule):
+                audit.append_event(conn,session_id=session['id'],event_key='admission:wait',issue_no='1001',phase='admission',
+                    observed_at=stamp(self.now),occurred_at=stamp(self.now),payload=dict(metric='big_small',accepted=False,
+                        reason='risk_scope_pending_settlement',decision_at=stamp(self.now),feature_issue_no='1000',
+                        risk_day=dict(stat_date='2026-12-02',net_cents=-1900,stop_reason='')))
+                audit.append_event(conn,session_id=session['id'],event_key='candidate:daystop',issue_no='1001',phase='candidate',
+                    observed_at=stamp(self.now+timedelta(seconds=20)),occurred_at=stamp(self.now+timedelta(seconds=20)),
+                    payload=dict(metric='big_small',reason='daily_risk_stopped',condition_evaluated=False,
+                        decision_at=stamp(self.now+timedelta(seconds=20)),feature_issue_no='1000',
+                        risk_day=dict(stat_date='2026-12-02',net_cents=-2000,stop_reason='day_loss_limit')))
+        self.fixture.draw(1001,self.opened+timedelta(seconds=210));self.now=self.opened+timedelta(seconds=250)
+        detail=self.request(PREFIX+'/'+session['id'])['body']
+        for side in ('lab','rule'):
+            fact=detail['items'][0][side]
+            self.assertFalse(fact['accepted'])
+            self.assertEqual(fact['decision_reason'],'risk_scope_pending_settlement')
+            self.assertEqual(fact['decision_risk_day']['net_cents'],-1900)
+            self.assertEqual(fact['final_reason'],'daily_risk_stopped')
+            self.assertEqual(fact['stop_reason'],'day_loss_limit')
+            self.assertEqual(fact['risk_day']['net_cents'],-2000)
+        self.assertEqual(detail['comparison']['difference_count'],0)
+
+    def test_latest_status_does_not_overwrite_accepted_decision_or_settlement(self):
+        session=self.create_pair();self.activate_business();self.observe_period()
+        with self.repo._connect() as conn:
+            audit.append_event(conn,session_id=session['id'],event_key='candidate:later-daystop',issue_no='1001',phase='candidate',
+                observed_at=stamp(self.now),occurred_at=stamp(self.now),payload=dict(metric='big_small',
+                    reason='daily_risk_stopped',condition_evaluated=False,decision_at=stamp(self.now),feature_issue_no='1001',
+                    risk_day=dict(stat_date='2026-12-02',net_cents=-2000,stop_reason='day_loss_limit')))
+        detail=self.request(PREFIX+'/'+session['id'])['body']
+        fact=detail['items'][0]['rule']
+        self.assertTrue(fact['accepted']);self.assertEqual(fact['net_cents'],99)
+        self.assertEqual(fact['stop_reason'],'')
+        self.assertEqual(fact['decision_reason'],'execution_admitted')
+        self.assertEqual(fact['final_reason'],'settled')
+        self.assertEqual(detail['comparison']['difference_count'],0)
+
+    def test_missing_one_sided_amount_does_not_invent_zero_amount_difference(self):
+        session=self.create_pair();self.activate_business();self.observe_period()
+        with self.store._connect(write=True) as conn:
+            row=conn.execute("SELECT id,payload_json FROM execution_observation_events WHERE phase='admission'").fetchone()
+            payload=json.loads(row['payload_json']);payload.pop('stake_cents')
+            conn.execute('UPDATE execution_observation_events SET payload_json=? WHERE id=?',(json.dumps(payload),row['id']))
+        detail=self.request(PREFIX+'/'+session['id'])['body']
+        self.assertEqual(detail['comparison']['status'],'incomplete')
+        self.assertNotIn('stake_cents',detail['items'][0]['differences'])
+
+    def test_actual_opposing_acceptance_is_still_a_business_difference(self):
+        session=self.create_pair();self.activate_business();self.observe_period()
+        with self.store._connect(write=True) as conn:
+            conn.execute("DELETE FROM execution_observation_events WHERE phase='settlement'")
+            row=conn.execute("SELECT id,payload_json FROM execution_observation_events WHERE phase='admission'").fetchone()
+            payload=json.loads(row['payload_json']);payload.update(accepted=False,reason='day_loss_limit')
+            conn.execute('UPDATE execution_observation_events SET payload_json=? WHERE id=?',(json.dumps(payload),row['id']))
+        detail=self.request(PREFIX+'/'+session['id'])['body']
+        self.assertEqual(detail['comparison']['difference_count'],1)
+        self.assertIn('accepted',detail['items'][0]['differences'])
+
+    def test_known_financial_difference_survives_unrelated_missing_field(self):
+        session=self.create_pair();self.activate_business();self.observe_period()
+        with self.store._connect(write=True) as conn:
+            row=conn.execute("SELECT id,payload_json FROM execution_observation_events WHERE phase='settlement'").fetchone()
+            payload=json.loads(row['payload_json']);payload['net_cents']=98;payload.pop('draw_open_at')
+            conn.execute('UPDATE execution_observation_events SET payload_json=? WHERE id=?',(json.dumps(payload),row['id']))
+        detail=self.request(PREFIX+'/'+session['id'])['body']
+        self.assertEqual(detail['comparison']['status'],'incomplete')
+        self.assertEqual(detail['comparison']['difference_count'],1)
+        self.assertIn('net_cents',detail['items'][0]['differences'])
+        self.assertIn('settlement_fields_missing',detail['items'][0]['incomplete_reasons'])
+
 
 if __name__=='__main__':
     import unittest
