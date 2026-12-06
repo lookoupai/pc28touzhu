@@ -31,7 +31,9 @@ class HistoryCrossModuleQATests(unittest.TestCase):
     def run_until(self, predicate, *, now=NOW, limit=100):
         # Recreate the worker to test persisted progress, not an in-memory cache.
         for _ in range(limit):
-            result = RuleLabWorker(self.store, self.source, max_tick_seconds=.5).tick(now=now)
+            reference=datetime.fromisoformat(now.replace('Z','+00:00'))
+            self._worker_clock=max(reference,getattr(self,'_worker_clock',reference))+timedelta(seconds=1)
+            result = RuleLabWorker(self.store, self.source, max_tick_seconds=.5).tick(now=stamp(self._worker_clock))
             if predicate():
                 return result
         self.fail('workflow did not finish: %r' % result)

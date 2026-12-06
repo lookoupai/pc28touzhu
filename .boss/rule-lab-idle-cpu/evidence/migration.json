@@ -1,0 +1,12 @@
+{
+  "old_data_unchanged": true,
+  "table_count": 34,
+  "row_count": 792814,
+  "added_columns": [
+    "next_poll_at",
+    "poll_failures",
+    "poll_state"
+  ],
+  "quick_check": "ok",
+  "seconds": 4.126345690339804
+}

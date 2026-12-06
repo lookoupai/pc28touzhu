@@ -735,7 +735,13 @@
         if (!state.overview) return;
         const overview = state.overview, worker = overview.worker || {}, storage = overview.storage || {};
         putSummary($("labWorkerSummary"), [["后台状态", workerNames[worker.state] || "—"], ["后台更新于（北京时间）", time(worker.heartbeat_at)], ["我的实验版本", overview.batches.reduce((sum, batch) => sum + batch.experiment_count, 0)], ["模拟存储 / 预算", bytes(storage.used_bytes) + " / " + bytes(storage.budget_bytes)]]);
-        $("labWorkerMessage").textContent = worker.message || "";
+        const activity=[],capture=worker.capture;
+        if(capture?.enabled_streams){
+            const status=capture.retrying_streams?capture.retrying_streams+' 个来源等待重试':capture.backlog_streams?'正在补采后续数据':capture.due_streams?'等待检查后续数据':'后续数据已追平';
+            activity.push(status+(capture.next_poll_at?'；下次检查（北京时间）'+time(capture.next_poll_at):''));
+        }else if(capture){activity.push('后续数据采集未开启');}
+        if(worker.maintenance_pending)activity.push('正在分批检查与清理历史数据');
+        $("labWorkerMessage").textContent = [worker.message,...activity].filter(Boolean).join(' · ');
         fillOwnerSelect('labBatchSelect',overview.batches.filter(batch=>batch.status!=='deleting'),state.selectedId,'暂无实验批次');
     }
     function updatePreview() {

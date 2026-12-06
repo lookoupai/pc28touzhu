@@ -14,6 +14,17 @@ const {chromium}=require(path.join(process.env.PC28_UI_NODE_MODULES||'/tmp/pc28-
   const api=async(route,data)=>{const r=await context.request[data===undefined?'get':'post'](info.url+base+route,data===undefined?{}:{data});assert.ok(r.ok(),await r.text());return r.json()};
   assert.equal((await page.goto(info.url+'/rule-lab')).status(),200);await ready();await page.getByRole('heading',{name:'规则实验室',exact:true}).waitFor();assert.equal(await page.locator('#labGenerator').isVisible(),false);assert.equal(await page.locator('#labResultsBody button[data-experiment-id]').count(),0);
   await click('labSystemToggle');assert.match(await page.locator('#labPerformanceStatus').innerText(),/省资源.*0\.2 核/);await click('labFastButton');assert.match(await page.locator('#labPerformanceStatus').innerText(),/1 核/);await click('labEconomyButton');
+  // Worker capture and housekeeping are independent of a completed replay.
+  for(const [capture,maintenance,expected] of [
+   [{enabled_streams:9,due_streams:0,retrying_streams:0,backlog_streams:0,next_poll_at:'2026-12-06T04:00:15Z'},false,/后续数据已追平.*下次检查（北京时间）/],
+   [{enabled_streams:9,due_streams:0,retrying_streams:2,backlog_streams:0,next_poll_at:'2026-12-06T04:00:30Z'},true,/2 个来源等待重试.*分批检查与清理/],
+   [{enabled_streams:0,due_streams:0,retrying_streams:0,backlog_streams:0,next_poll_at:null},false,/后续数据采集未开启/]
+  ]){
+   await page.keyboard.press('Escape');
+   await page.route(info.url+base,async route=>{const response=await route.fetch(),data=await response.json();data.worker={...data.worker,capture,maintenance_pending:maintenance};await route.fulfill({response,json:data});},{times:1});
+   await click('labRefreshButton');await click('labSystemToggle');assert.match(await page.locator('#labWorkerMessage').innerText(),expected);
+   await page.setViewportSize({width:390,height:844});assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);await page.setViewportSize({width:1440,height:1000});
+  }
   let posts=0;await page.route('**/api/platform/rule-lab/performance',async route=>{if(route.request().method()==='POST'){posts++;await route.fetch();await route.abort()}else await route.continue()});await click('labFastButton');await page.locator('#labPerformanceFeedback').filter({hasText:'已重新核对'}).waitFor();assert.equal(posts,1);assert.equal(await page.locator('#labFastButton').getAttribute('aria-pressed'),'true');await page.unroute('**/api/platform/rule-lab/performance');await click('labEconomyButton');await page.keyboard.press('Escape');
   await click('labNewExperiment');assert.match(await page.locator('[data-source-id="2"]').locator('xpath=..').innerText(),/<img/);assert.equal(await page.locator('#labSelfServicePanel img').count(),0);assert.equal(await page.evaluate(()=>window.labXss),undefined);
   await page.locator('[data-source-id="1"]').check();await page.locator('#labBulkMode').selectOption('live');await page.locator('[data-metric-check="odd_even"]').check();for(const metric of ['big_small','combo','kill_group']){const control=page.locator('[data-metric-check="'+metric+'"]');if(await control.isChecked())await control.uncheck()}

@@ -1,0 +1,47 @@
+{
+  "before": {
+    "scenario": "paired",
+    "issues_per_batch": 100,
+    "versions": 100,
+    "wall_seconds": 8.5616,
+    "cpu_seconds": 4.173,
+    "processed_periods": 200,
+    "periods_per_second": 23.36,
+    "tick_count": 5,
+    "max_tick_ms": 2037.457,
+    "rss_kib": 40068,
+    "ledger_digest": "b2f3ae5f2c7ebf625acc7c04c268bfc8efedb681c8fbc73ab7913caa13eb00a4",
+    "rows": {
+      "lab_experiments": 100,
+      "lab_decisions": 0,
+      "lab_daily": 50,
+      "lab_risk_days": 34,
+      "lab_rounds": 27,
+      "batches": 2
+    },
+    "store_bytes": 905216
+  },
+  "after": {
+    "scenario": "paired",
+    "issues_per_batch": 100,
+    "versions": 100,
+    "wall_seconds": 8.5526,
+    "cpu_seconds": 4.1622,
+    "processed_periods": 200,
+    "periods_per_second": 23.385,
+    "tick_count": 5,
+    "max_tick_ms": 2028.588,
+    "rss_kib": 40056,
+    "ledger_digest": "b2f3ae5f2c7ebf625acc7c04c268bfc8efedb681c8fbc73ab7913caa13eb00a4",
+    "rows": {
+      "lab_experiments": 100,
+      "lab_decisions": 0,
+      "lab_daily": 50,
+      "lab_risk_days": 34,
+      "lab_rounds": 27,
+      "batches": 2
+    },
+    "store_bytes": 909312
+  },
+  "ledger_equal": true
+}

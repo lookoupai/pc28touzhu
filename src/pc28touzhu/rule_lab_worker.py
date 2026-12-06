@@ -50,7 +50,6 @@ class RuleLabWorker:
         self._last_live_poll = None
         self._processed_total = 0
         self._last_backtest_id = 0
-        self._last_capture_poll = None
         self._history_turn = False
         self._experiment_config_cache = {}
         self._experiment_runtime_cache = {}
@@ -89,14 +88,10 @@ class RuleLabWorker:
 
     def _capture_inputs(self):
         """Reserve part of the existing tick for fair, bounded input capture."""
-        if self._last_capture_poll is not None and (self._reference - self._last_capture_poll).total_seconds() < 15:
-            return
         capture_deadline = min(self._deadline, time.monotonic() + min(.5, self.max_tick_seconds / 3))
         tasks = self.store.capture_work_items(now=self._now, limit=10)
-        caught_up = True
         for task in tasks:
             if time.monotonic() >= capture_deadline or not self._remaining():
-                caught_up = False
                 break
             try:
                 page = self._source('capture_page', task['predictor_id'],
@@ -105,19 +100,19 @@ class RuleLabWorker:
                 committed = self.store.commit_capture(task['id'], task['revision'],
                     draws=page['draws'], predictions=page['predictions'], coverage=page['coverage'],
                     next_issue=page['next_issue'], highest_seen_issue=page['highest_seen_issue'],
-                    source_identity=page.get('source_identity'), now=self._now)
+                    source_identity=page.get('source_identity'), now=self._now,
+                    poll_kind=task.get('capture_kind','overlap'),has_more=page.get('has_more',False))
                 if committed['committed']:
                     self._result['captured_periods'] += len(page['draws'])
-                if page.get('has_more') or int(task.get('seed_after_issue', 0)) < int(task.get('seed_until_issue', 0)):
-                    caught_up = False
             except RuleLabError as exc:
-                self.store.set_capture_error(task['id'], exc.code, exc.message, now=self._now)
-                self._result.update(state='resource_paused' if exc.code == 'storage_limit' else 'error', message=exc.message)
+                self.store.set_capture_error(task['id'], exc.code, exc.message, now=self._now,schedule_poll=True)
+                self._result['capture_error']=exc.message
             except (ValueError, TypeError, KeyError):
-                self.store.set_capture_error(task['id'], 'source_unavailable', '输入采集返回的数据格式异常，稍后重试', now=self._now)
-                self._result.update(state='error', message='输入采集返回的数据格式异常，稍后重试')
-        self._result['capture_pending'] = bool(tasks) and not caught_up
-        self._last_capture_poll = self._reference if caught_up else None
+                self.store.set_capture_error(task['id'], 'source_unavailable', '输入采集返回的数据格式异常，稍后重试', now=self._now,schedule_poll=True)
+                self._result['capture_error']='输入采集返回的数据格式异常，稍后重试'
+        status=self.store.capture_status(now=self._now)
+        self._result['capture']=status
+        self._result['capture_pending']=bool(status['due_streams'])
 
     def _prepare_history_inputs(self):
         from pc28touzhu.services.rule_lab_history import process_jobs
@@ -851,6 +846,7 @@ class RuleLabWorker:
         try:
             maintenance=self.store.management_maintenance(now=self._now,limit=500,max_pages=256)
             self._result.update(maintenance_pending=maintenance['maintenance_pending'],
+                                management_pending=maintenance['maintenance_pending'],
                                 maintenance_rows=maintenance['processed_rows'],freed_bytes=maintenance['freed_bytes'])
             remaining=500-maintenance['processed_rows']
             if remaining>0:
@@ -938,8 +934,28 @@ class RuleLabWorker:
         self._processed_total += self._result['processed_issues']
         self._result['elapsed_ms'] = round((time.monotonic() - started) * 1000, 3)
         self.store.set_worker_status(dict(state=self._result['state'], message=self._result['message'],
-                    last_tick_ms=self._result['elapsed_ms'], processed_issues=self._processed_total), now=self._now)
+                    last_tick_ms=self._result['elapsed_ms'], processed_issues=self._processed_total,
+                    capture=self._result.get('capture'),maintenance_pending=self._result['maintenance_pending']), now=self._now)
         return self._result
+
+
+def next_delay(result, *, active_backtest=False, failures=0, now=None):
+    """Wake for due work, independent of one source's retry/repair backoff."""
+    if failures:
+        return min(60.0, 2 ** failures)
+    if result.get('capture_pending') or active_backtest:
+        return .25
+    next_poll=(result.get('capture') or {}).get('next_poll_at')
+    delay=15.0  # also bounds live polling, controls and worker heartbeats
+    if result.get('maintenance_pending'):
+        # User-requested deletion/reclamation and productive cleanup progress
+        # quickly. A sweep over still-required input is quiet background work.
+        delay=.25 if (result.get('management_pending') or result.get('maintenance_rows')
+                      or result.get('freed_bytes')) else 5.0
+    if next_poll:
+        reference=_time(now) if now is not None else datetime.now(UTC)
+        delay=min(delay,max(.25,(_time(next_poll)-reference).total_seconds()))
+    return delay
 
 
 def main():
@@ -971,8 +987,8 @@ def main():
                 failures = min(failures + 1, 5) if result['state'] == 'error' else 0
                 if args.once:
                     break
-                active_history = result.get('capture_pending') or result.get('maintenance_pending') or any(b['mode'] == 'backtest' and b['status'] == 'running' for b in store.list_work_batches())
-                delay = min(60.0, 2 ** failures) if failures else .25 if active_history else 15.0
+                active_backtest = any(b['mode'] == 'backtest' and b['status'] == 'running' for b in store.list_work_batches())
+                delay = next_delay(result,active_backtest=active_backtest,failures=failures)
             except (RuleLabError, OSError) as exc:
                 failures = min(failures + 1, 5)
                 if failures == 1:

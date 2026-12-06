@@ -125,9 +125,14 @@ def _backfill(c,row):
     return False
 
 
-def dependencies(c):
-    """Small current consumer state, ranges and isolated pending issue references."""
-    from pc28touzhu.services.rule_lab_series import series_for_batch
+def input_dependencies(c):
+    """Fresh input protection without decoding cleanup-only experiment runtimes."""
+    return dependencies(c, inputs_only=True)
+
+
+def dependencies(c, *, inputs_only=False):
+    """Shared input rules, with optional result-cleanup dependencies, in one snapshot."""
+    from pc28touzhu.services.rule_lab_store import _day
     from pc28touzhu.services.rule_lab_history_policy import retained_source_ids
     result=dict(ranges={},points={},dates={},risk_days={},checkpoints=set(),streams={},batches={},
                 retained_sources=retained_source_ids(c))
@@ -135,23 +140,40 @@ def dependencies(c):
         if low and high and low<=high:result['ranges'].setdefault(pid,[]).append((int(low),int(high)))
     for stream in c.execute('SELECT * FROM lab_capture_streams'):
         result['streams'][stream['id']]=dict(stream)
+    series_by_batch={r['owner_id']:r for r in c.execute("SELECT * FROM lab_series WHERE owner_kind='batch'")}
+    for r in c.execute("""SELECT s.*,sb.batch_id FROM lab_series s JOIN lab_study_batches sb
+        ON s.owner_kind='study' AND s.owner_id=sb.study_id"""):
+        series_by_batch.setdefault(r['batch_id'],r)
+    active_by_series={r['series_id']:r for r in c.execute(
+        "SELECT * FROM lab_segments WHERE status IN ('queued','running','paused')")}
+    pending_by_batch={};pending_by_experiment={}
+    for pending in c.execute("""SELECT d.issue_key,d.risk_date,d.decided_at,d.experiment_id,e.batch_id
+        FROM lab_decisions d JOIN lab_experiments e ON e.id=d.experiment_id WHERE d.status='pending'"""):
+        pending_by_batch.setdefault(pending['batch_id'],[]).append(pending)
+        pending_by_experiment.setdefault(pending['experiment_id'],[]).append(pending)
+    latest_checkpoints={};experiments={}
+    if not inputs_only:
+        latest_checkpoints={r['batch_id']:r['segment_id'] for r in c.execute('''SELECT batch_id,segment_id
+            FROM lab_checkpoints WHERE id IN (SELECT MAX(id) FROM lab_checkpoints GROUP BY batch_id)''')}
+        for exp in c.execute('SELECT id,batch_id,risk_runtime_json FROM lab_experiments'):
+            experiments.setdefault(exp['batch_id'],[]).append(exp)
+    boundaries={}
     for row in c.execute("SELECT * FROM lab_batches WHERE status!='deleting'").fetchall():
         pid=row['predictor_id'];bid=row['id'];cursor=_load(row['cursor_json']);last=int(cursor.get('last_issue_no') or 0)
         result['batches'][bid]=dict(row)
         if last:interval(pid,max(1,last-99),last)
-        series=series_for_batch(c,bid)
+        series=series_by_batch.get(bid)
         if series:
             stream=result['streams'].get(series['stream_id'])
             if stream and series['capture_enabled']:
                 interval(pid,last+1,stream['highest_seen_issue'])
                 interval(pid,max(1,stream['after_issue']-19),stream['after_issue'])
             if series['replay_target_issue']:interval(pid,last+1,series['replay_target_issue'])
-            active=c.execute("SELECT * FROM lab_segments WHERE series_id=? AND status IN ('queued','running','paused')",(series['id'],)).fetchone()
+            active=active_by_series.get(series['id'])
             if active:
                 interval(pid,last+1,active['cutoff_issue'])
-                if active['predecessor_id']:result['checkpoints'].add((active['predecessor_id'],bid))
-            latest=c.execute('SELECT segment_id FROM lab_checkpoints WHERE batch_id=? ORDER BY id DESC LIMIT 1',(bid,)).fetchone()
-            if latest:result['checkpoints'].add((latest[0],bid))
+                if not inputs_only and active['predecessor_id']:result['checkpoints'].add((active['predecessor_id'],bid))
+            if bid in latest_checkpoints:result['checkpoints'].add((latest_checkpoints[bid],bid))
         if row['mode']=='backtest' and not cursor.get('replay_complete') and not series:
             maximum=int(cursor.get('replay_max_issue') or 0)
             if last and maximum:interval(pid,last+1,maximum)
@@ -163,29 +185,28 @@ def dependencies(c):
                 result['dates'].setdefault(pid,[]).append((begin,end))
                 first=cursor.get('warm_before_issue')
                 if not first:
-                    found=c.execute('SELECT issue_key FROM lab_draws WHERE open_at>=? AND open_at<? ORDER BY issue_key LIMIT 1',
-                        (begin.isoformat().replace('+00:00','Z'),end.isoformat().replace('+00:00','Z'))).fetchone()
-                    first=found[0] if found else None
+                    boundary=(begin.isoformat().replace('+00:00','Z'),end.isoformat().replace('+00:00','Z'))
+                    if boundary not in boundaries:
+                        found=c.execute('SELECT MIN(issue_key) FROM lab_draws WHERE open_at>=? AND open_at<?',boundary).fetchone()
+                        boundaries[boundary]=found[0]
+                    first=boundaries[boundary]
                 if first:interval(pid,max(1,int(first)-100),int(first)-1)
         elif row['mode']=='live' and not last:
             highest=c.execute('SELECT MAX(issue_key) FROM lab_draws').fetchone()[0]
             if highest:interval(pid,max(1,highest-99),highest)
-        pending=list(c.execute('''SELECT d.issue_key,d.risk_date,d.decided_at FROM lab_decisions d
-            JOIN lab_experiments e ON e.id=d.experiment_id WHERE e.batch_id=? AND d.status='pending' ''',(bid,)))
+        pending=pending_by_batch.get(bid,())
         result['points'].setdefault(pid,set()).update(r['issue_key'] for r in pending)
         if not (cursor.get('retention_v1') or {}).get('frontier_verified'):
             points=result['points'].setdefault(pid,set())
             if cursor.get('warm_before_issue'):points.add(int(cursor['warm_before_issue']))
             points.update(r[0] for r in c.execute('SELECT last_settled_issue FROM lab_experiments WHERE batch_id=? AND last_settled_issue>0',(bid,)))
-        for exp in c.execute('SELECT id,risk_runtime_json FROM lab_experiments WHERE batch_id=?',(bid,)):
+        simulation_day=_day(cursor['simulation_time']) if not inputs_only and cursor.get('simulation_time') else None
+        for exp in experiments.get(bid,()):
             runtime=_load(exp['risk_runtime_json']);days=set()
             if runtime.get('latest_day'):days.add(runtime['latest_day'])
-            if cursor.get('simulation_time'):
-                from pc28touzhu.services.rule_lab_store import _day
-                days.add(_day(cursor['simulation_time']))
+            if simulation_day:days.add(simulation_day)
             if runtime.get('active_round',{}):days.add(runtime['active_round'].get('start_date'))
-            for pending_row in c.execute("SELECT risk_date,decided_at FROM lab_decisions WHERE experiment_id=? AND status='pending'",(exp['id'],)):
-                from pc28touzhu.services.rule_lab_store import _day
+            for pending_row in pending_by_experiment.get(exp['id'],()):
                 days.add(pending_row['risk_date'] or _day(pending_row['decided_at']))
             result['risk_days'][exp['id']]=days
     if c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='lab_history_jobs'").fetchone():
@@ -343,7 +364,10 @@ def maintain(store,*,now,limit=500):
         while scanned<limit:
             phase=state['phase'];table,rows=_rows(c,phase,state.get('cursor',0),limit-scanned)
             if rows:
-                if phase not in ('frontiers','streams','decisions','rounds') and protection is None:protection=dependencies(c)
+                if phase not in ('frontiers','streams','decisions','rounds') and protection is None:
+                    # All remaining phases after monthly consume input protection
+                    # only. Do not decode every experiment's risk runtime per page.
+                    protection=dependencies(c,inputs_only=PHASES.index(phase)>PHASES.index('monthly'))
                 if phase in ('decisions','rounds'):
                     keys=[r['retention_rowid'] for r in rows if r['status'] in (('settled','skipped') if phase=='decisions' else ('closed',))]
                     if keys:

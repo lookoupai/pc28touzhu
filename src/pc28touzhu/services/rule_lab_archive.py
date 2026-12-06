@@ -68,6 +68,10 @@ def init_schema(c):
         c.execute('ALTER TABLE lab_capture_streams ADD COLUMN recheck_after_issue INTEGER NOT NULL DEFAULT 0')
     if 'pending_recheck_after_issue' not in columns:
         c.execute('ALTER TABLE lab_capture_streams ADD COLUMN pending_recheck_after_issue INTEGER NOT NULL DEFAULT 0')
+    for name, definition in (('next_poll_at', 'TEXT'), ('poll_failures', 'INTEGER NOT NULL DEFAULT 0'),
+                             ('poll_state', "TEXT NOT NULL DEFAULT 'due'")):
+        if name not in columns:
+            c.execute('ALTER TABLE lab_capture_streams ADD COLUMN ' + name + ' ' + definition)
     input_columns={r[1] for r in c.execute('PRAGMA table_info(lab_input_versions)')}
     if 'deleted' not in input_columns:
         c.execute('ALTER TABLE lab_input_versions ADD COLUMN deleted INTEGER NOT NULL DEFAULT 0')
@@ -313,7 +317,7 @@ def _capture_state(c, stream_id, covered):
 
 
 def commit_capture(store, stream_id, expected_revision, *, draws, predictions, coverage, next_issue, now,
-                   highest_seen_issue=None, source_identity=None):
+                   highest_seen_issue=None, source_identity=None, poll_kind=None, has_more=False):
     if len(draws)>200 or len(predictions)>200 or len(coverage)>400:
         raise ValueError('单次档案采集超过批量限制')
     store._require_space(reserve=True)
@@ -328,8 +332,8 @@ def commit_capture(store, stream_id, expected_revision, *, draws, predictions, c
         if stream['source_identity'] and identity != stream['source_identity']:
             raise RuleLabError('source_changed','预测来源身份发生变化，不能合并到原输入档案',409)
         if c.execute('SELECT 1 FROM lab_series WHERE stream_id=? LIMIT 1',(stream_id,)).fetchone():
-            from pc28touzhu.services.rule_lab_retention import dependencies,input_required
-            protection=dependencies(c)
+            from pc28touzhu.services.rule_lab_retention import input_dependencies,input_required
+            protection=input_dependencies(c)
             opened={int(value['issue_no']):value.get('open_at') for value in draws}
             def needed(value,kind):
                 issue=int(value['issue_no'])
@@ -337,6 +341,7 @@ def commit_capture(store, stream_id, expected_revision, *, draws, predictions, c
             draws=[value for value in draws if needed(value,'draw')]
             predictions=[value for value in predictions if needed(value,'prediction')]
             coverage=[value for value in coverage if needed(value,'prediction')]
+        previous_revision = archive_revision(c)
         revision = _save_page(c,stream,draws,predictions,coverage,now)
         scanned_issues={int(row['issue_no']) for row in draws}
         attempted_pending=c.execute('''SELECT issue_key FROM lab_input_rechecks WHERE stream_id=?
@@ -355,6 +360,23 @@ def commit_capture(store, stream_id, expected_revision, *, draws, predictions, c
         c.execute('''UPDATE lab_capture_streams SET revision=revision+1,after_issue=?,highest_seen_issue=?,
             covered_through_issue=?,source_identity=?,last_success_at=?,updated_at=?,state=?,error=?,recheck_after_issue=? WHERE id=?''',
             (after,highest,covered,identity,now,now,state,error,recheck,stream_id))
+        if poll_kind is not None:
+            progressed = (after > stream['after_issue'] or covered > stream['covered_through_issue']
+                          or revision > previous_revision)
+            # A full overlap page is not evidence of forward backlog. Repairs
+            # may continue quickly only when this transaction changed inputs.
+            backlog = after < highest or (has_more and scanned < highest)
+            seed_pending = stream['seed_after_issue'] < stream['seed_until_issue']
+            if seed_pending or (backlog and progressed):
+                delay, failures, poll_state = .25, 0, 'catching_up'
+            elif not progressed and (backlog or poll_kind == 'repair'):
+                failures = min(stream['poll_failures'] + 1, 3)
+                delay, poll_state = 15 * 2 ** (failures - 1), 'retry'
+            else:
+                delay, failures, poll_state = 15, 0, 'waiting'
+            next_poll = (_time(now) + timedelta(seconds=delay)).isoformat().replace('+00:00', 'Z')
+            c.execute('UPDATE lab_capture_streams SET next_poll_at=?,poll_failures=?,poll_state=? WHERE id=?',
+                      (next_poll, failures, poll_state, stream_id))
         return dict(committed=True,revision=expected_revision+1,archive_revision=revision,covered_through_issue=covered)
 
 
@@ -587,9 +609,10 @@ def capture_work_items(store, *, now, limit=10):
     with store._connect() as c:
         saved=c.execute("SELECT value_json FROM lab_runtime WHERE key='capture_last_stream'").fetchone()
         previous=int(json.loads(saved[0])) if saved else 0
-        rows = c.execute('''SELECT s.* FROM lab_capture_streams s WHERE EXISTS (
+        rows = c.execute('''SELECT s.* FROM lab_capture_streams s
+            WHERE (s.next_poll_at IS NULL OR julianday(s.next_poll_at)<=julianday(?)) AND EXISTS (
             SELECT 1 FROM lab_series r WHERE r.stream_id=s.id AND r.capture_enabled=1)
-            ORDER BY CASE WHEN s.id>? THEN 0 ELSE 1 END,s.id LIMIT ?''',(previous,limit)).fetchall()
+            ORDER BY CASE WHEN s.id>? THEN 0 ELSE 1 END,s.id LIMIT ?''',(now,previous,limit)).fetchall()
         result=[]
         for row in rows:
             item=dict(row)
@@ -612,12 +635,32 @@ def capture_work_items(store, *, now, limit=10):
             # does not prevent preserving newly available source inputs.
             if pending and row['revision']%3==1:
                 item['capture_after_issue']=max(0,pending[0]-1)
+                item['capture_kind']='recheck'
             elif repair is not None and row['revision']%2==0:
                 item['capture_after_issue']=max(0,repair-1)
-            elif forward:item['capture_after_issue']=row['after_issue']
-            else:item['capture_after_issue']=max(0,row['after_issue']-20,min(row['recheck_after_issue'],row['after_issue']))
+                item['capture_kind']='repair'
+            elif forward:
+                item['capture_after_issue']=row['after_issue']
+                item['capture_kind']='forward'
+            else:
+                item['capture_after_issue']=max(0,row['after_issue']-20,min(row['recheck_after_issue'],row['after_issue']))
+                item['capture_kind']='overlap'
             result.append(item)
         return result
+
+
+def capture_status(store, *, now):
+    """Only stream metadata: do not discover gaps or rebuild input dependencies."""
+    with store._connect() as c:
+        row = c.execute('''SELECT COUNT(*) AS enabled_streams,
+            COALESCE(SUM(s.next_poll_at IS NULL OR julianday(s.next_poll_at)<=julianday(?)),0) AS due_streams,
+            MIN(s.next_poll_at) AS next_poll_at,
+            COALESCE(SUM(s.poll_state='retry'),0) AS retrying_streams,
+            COALESCE(SUM(s.after_issue<s.highest_seen_issue OR s.seed_after_issue<s.seed_until_issue
+                         OR s.poll_state='catching_up'),0) AS backlog_streams
+            FROM lab_capture_streams s WHERE EXISTS (
+                SELECT 1 FROM lab_series r WHERE r.stream_id=s.id AND r.capture_enabled=1)''', (now,)).fetchone()
+        return dict(row)
 
 
 class ArchiveSource:

@@ -850,6 +850,9 @@ class RuleLabStore:
     def set_worker_status(self,payload,*,now):
         value=dict(state=payload.get('state','idle'),heartbeat_at=now,message=str(payload.get('message',''))[:300],
                    last_tick_ms=payload.get('last_tick_ms'),processed_issues=int(payload.get('processed_issues',0)))
+        if payload.get('capture') is not None:
+            value['capture']=payload['capture']
+        value['maintenance_pending']=bool(payload.get('maintenance_pending'))
         with self._connect(write=True) as c:
             c.execute("INSERT INTO lab_runtime(key,value_json) VALUES('worker',?) ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json",(_dump(value),))
 
@@ -1387,24 +1390,40 @@ class RuleLabStore:
 
     def capture_work_items(self,*,now,limit=10):
         from pc28touzhu.services.rule_lab_archive import capture_work_items,seed_cache_page
-        with self._connect(write=True,reserve=True) as c:
+        with self._connect() as c:
             rows=c.execute('''SELECT DISTINCT s.stream_id FROM lab_series s JOIN lab_capture_streams t ON t.id=s.stream_id
-                WHERE s.capture_enabled=1 AND t.seed_after_issue<t.seed_until_issue ORDER BY t.updated_at,t.id LIMIT ?''',(max(1,min(10,limit)),)).fetchall()
-            for row in rows:seed_cache_page(c,row['stream_id'],limit=200,now=now)
+                WHERE s.capture_enabled=1 AND t.seed_after_issue<t.seed_until_issue
+                AND (t.next_poll_at IS NULL OR julianday(t.next_poll_at)<=julianday(?))
+                ORDER BY t.updated_at,t.id LIMIT ?''',(now,max(1,min(10,limit)))).fetchall()
+        if rows:
+            with self._connect(write=True,reserve=True) as c:
+                for row in rows:seed_cache_page(c,row['stream_id'],limit=200,now=now)
         return capture_work_items(self,now=now,limit=limit)
 
-    def commit_capture(self,stream_id,expected_revision,*,draws,predictions,coverage,next_issue,now,highest_seen_issue=None,source_identity=None):
+    def capture_status(self,*,now):
+        from pc28touzhu.services.rule_lab_archive import capture_status
+        return capture_status(self,now=now)
+
+    def commit_capture(self,stream_id,expected_revision,*,draws,predictions,coverage,next_issue,now,highest_seen_issue=None,source_identity=None,poll_kind=None,has_more=False):
         from pc28touzhu.services.rule_lab_archive import commit_capture
         return commit_capture(self,stream_id,expected_revision,draws=draws,predictions=predictions,
-            coverage=coverage,next_issue=next_issue,now=now,highest_seen_issue=highest_seen_issue,source_identity=source_identity)
+            coverage=coverage,next_issue=next_issue,now=now,highest_seen_issue=highest_seen_issue,source_identity=source_identity,
+            poll_kind=poll_kind,has_more=has_more)
 
     def reconcile_corrected_streams(self,source,stream_ids,**correction):
         from pc28touzhu.services.rule_lab_archive import reconcile_corrected_streams
         return reconcile_corrected_streams(self,source,stream_ids,**correction)
 
-    def set_capture_error(self,stream_id,code,message,*,now):
+    def set_capture_error(self,stream_id,code,message,*,now,schedule_poll=False):
         state=code if code in ('archive_gap','storage_paused','source_unavailable') else 'storage_paused' if code=='storage_limit' else 'source_unavailable'
         with self._connect(write=True,reserve=True) as c:
+            if schedule_poll:
+                row=c.execute('SELECT poll_failures FROM lab_capture_streams WHERE id=?',(stream_id,)).fetchone()
+                if row is None:return
+                failures=min(row[0]+1,3)
+                next_poll=(_time(now)+timedelta(seconds=15*2**(failures-1))).isoformat().replace('+00:00','Z')
+                c.execute("UPDATE lab_capture_streams SET next_poll_at=?,poll_failures=?,poll_state='retry' WHERE id=?",
+                          (next_poll,failures,stream_id))
             c.execute('UPDATE lab_capture_streams SET state=?,error=?,updated_at=? WHERE id=?',(state,str(message)[:300],now,stream_id))
             c.execute("INSERT INTO lab_runtime(key,value_json) VALUES('capture_last_stream',?) ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json",(_dump(stream_id),))
             c.execute('UPDATE lab_series SET state=?,error=?,updated_at=? WHERE stream_id=?',(state,str(message)[:300],now,stream_id))

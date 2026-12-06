@@ -1,0 +1,14 @@
+[
+  {
+    "function": "input_dependencies",
+    "seconds": 0.009507793933153152,
+    "sql_statements": 41,
+    "protection_equal": true
+  },
+  {
+    "function": "dependencies",
+    "seconds": 0.10276202857494354,
+    "sql_statements": 43,
+    "protection_equal": true
+  }
+]

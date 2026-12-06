@@ -54,7 +54,10 @@ class HistoryIntegrationTests(unittest.TestCase):
     def run_until(self, predicate, limit=100):
         worker=RuleLabWorker(self.store,self.source)
         for _ in range(limit):
-            worker.tick(now=NOW)
+            # Capture cooldowns persist across ticks/restarts. Model elapsed
+            # time instead of repeatedly demanding work at one frozen instant.
+            self._worker_clock=getattr(self,'_worker_clock',datetime.fromisoformat(NOW.replace('Z','+00:00')))+timedelta(seconds=1)
+            worker.tick(now=stamp(self._worker_clock))
             if predicate():return
         self.fail('history workflow failed to reach expected state')
 

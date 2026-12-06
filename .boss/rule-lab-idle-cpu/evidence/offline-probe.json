@@ -1,0 +1,18 @@
+{
+  "cpu_seconds": 10.264452751,
+  "simulated_seconds": 601.252552,
+  "simulated_cpu_percent": 1.7071782426297295,
+  "ticks": 120,
+  "max_tick_ms": 288.343,
+  "phases": {
+    "input_predictions": 120
+  },
+  "delay_counts": {
+    "5_seconds": 80,
+    "next_capture_due": 40
+  },
+  "capture_errors": {},
+  "captured_periods_including_rechecks": 7218,
+  "economic_results_unchanged": true,
+  "note": "Virtual elapsed time with measured CPU, not a live CPU measurement."
+}
