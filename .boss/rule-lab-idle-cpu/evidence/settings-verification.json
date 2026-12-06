@@ -1,0 +1,11 @@
+{
+  "capture_enabled_owners": 40,
+  "daily_enabled_owners": 40,
+  "next_daily_times": [
+    [
+      "2026-12-06T16:10:00Z"
+    ]
+  ],
+  "long_term_history_enabled": 0,
+  "active_observation_sessions": 0
+}

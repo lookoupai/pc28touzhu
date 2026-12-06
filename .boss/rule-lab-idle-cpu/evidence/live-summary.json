@@ -1,0 +1,41 @@
+{
+  "pid": 1612280,
+  "observed_seconds": 600.0014508962631,
+  "cpu_percent": 1.788329008866873,
+  "cpu_seconds": 10.73,
+  "peak_interval_cpu_percent": 2.0659766431076334,
+  "max_rss_mib": 28.00390625,
+  "running_batches_max": 0,
+  "polls_per_stream": {
+    "1": 40,
+    "2": 40,
+    "3": 40,
+    "4": 40,
+    "5": 40,
+    "6": 40,
+    "7": 40,
+    "8": 40,
+    "9": 40
+  },
+  "new_issues_per_stream": {
+    "1": 2,
+    "2": 2,
+    "3": 2,
+    "4": 2,
+    "5": 2,
+    "6": 2,
+    "7": 2,
+    "8": 2,
+    "9": 2
+  },
+  "samples_with_retries": 0,
+  "ending_capture": {
+    "enabled_streams": 9,
+    "due_streams": 0,
+    "next_poll_at": "2026-12-06T05:21:07.729877Z",
+    "retrying_streams": 0,
+    "backlog_streams": 0
+  },
+  "cpu_quota_changed": false,
+  "memory_limit_changed": false
+}

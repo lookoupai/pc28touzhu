@@ -1,0 +1,29 @@
+{
+  "full_discovery_initial": {
+    "tests": 801,
+    "failures": 2,
+    "skipped": 2,
+    "seconds": 321.485,
+    "failures_resolved_by": "Advance deterministic time in the two history workflow test helpers; no production-code changes were needed after this run."
+  },
+  "affected_history_modules_after_clock_fix": {
+    "tests": 19,
+    "failures": 0,
+    "seconds": 81.341
+  },
+  "new_targeted_cases": {
+    "tests": 18,
+    "failures": 0,
+    "seconds": 1.977
+  },
+  "deployed_python_targeted_cases": {
+    "tests": 18,
+    "failures": 0,
+    "seconds": 1.728
+  },
+  "browser_suites": {
+    "lab_flow_and_capture_states": "passed, 1440px and 390px",
+    "refresh_and_focus_races": "passed, 1440px and 390px"
+  },
+  "final_discovered_test_count": 795
+}

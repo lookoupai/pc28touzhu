@@ -1,0 +1,6 @@
+{
+  "release": "b3719820f68696b4a719d0d0a3cfb208ed56c16b",
+  "seconds": 3.5768649578094482,
+  "state": "MainPID=1612280\nActiveState=active\nSubState=running\n",
+  "first_attempt": "code fast-forward succeeded; helper failed because runuser was not on PATH; worker restored by finally and initialized additive columns; service-account backup/preservation check completed on second stop/start"
+}

@@ -1,0 +1,12 @@
+{
+  "other_services_unchanged": true,
+  "services": {
+    "pc28touzhu-rule-lab.service": "MainPID=1612280\nCPUQuotaPerSecUSec=1s\nMemoryMax=268435456\nActiveState=active",
+    "pc28touzhu-platform.service": "MainPID=1164832\nCPUQuotaPerSecUSec=infinity\nMemoryMax=infinity\nActiveState=active",
+    "pc28touzhu-source-sync.service": "MainPID=595718\nCPUQuotaPerSecUSec=infinity\nMemoryMax=infinity\nActiveState=active",
+    "pc28touzhu-auto-trigger.service": "MainPID=595721\nCPUQuotaPerSecUSec=infinity\nMemoryMax=infinity\nActiveState=active",
+    "pc28touzhu-pc28-auto-settlement.service": "MainPID=595722\nCPUQuotaPerSecUSec=infinity\nMemoryMax=infinity\nActiveState=active"
+  },
+  "asset_matches_release": true,
+  "results_match_pre_optimization_snapshot": true
+}
