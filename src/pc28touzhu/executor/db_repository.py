@@ -8506,11 +8506,11 @@ class DatabaseRepository:
         }
 
     def set_subscription_launch_mode(self, *, subscription_id: int, user_id: int, mode: str) -> None:
-        if mode not in {'unstarted', 'direct', 'automatic'}:
+        if mode not in {'unstarted', 'direct', 'automatic', 'manual_once'}:
             raise ValueError('启动方式无效')
         with self._connect() as conn:
             conn.execute('''UPDATE user_subscriptions SET launch_mode=?,
-                direct_after_signal_id=CASE WHEN ?='direct' THEN
+                direct_after_signal_id=CASE WHEN ? IN ('direct','manual_once') THEN
                     COALESCE((SELECT MAX(id) FROM normalized_signals WHERE source_id=user_subscriptions.source_id),0)
                     ELSE direct_after_signal_id END WHERE id=? AND user_id=?''',
                 (mode, mode, int(subscription_id), int(user_id)))
@@ -8520,6 +8520,87 @@ class DatabaseRepository:
             WHERE subscription_id=? AND user_id=? AND auto_trigger_rule_id IS NULL
               AND status IN ('pending','placed') LIMIT 1''', (int(subscription_id),int(user_id)))
         return row is not None
+
+    def subscription_allows_direct_dispatch(self, *, subscription_id: int, user_id: int) -> bool:
+        """An automatic legacy plan needs explicit manual intent, even on shared targets."""
+        row = self._fetch_one('''SELECT 1 FROM user_subscriptions s
+            WHERE s.id=? AND s.user_id=? AND s.status='active'
+              AND (s.launch_mode IN ('direct','manual_once') OR (s.launch_mode='legacy' AND NOT EXISTS (
+                SELECT 1 FROM auto_trigger_rules r WHERE r.user_id=s.user_id AND r.status!='archived'
+                  AND (r.scope_mode='all_subscriptions' OR EXISTS (
+                    SELECT 1 FROM json_each(r.subscription_ids_json) ids WHERE ids.value=s.id)))))''',
+            (subscription_id,user_id))
+        return row is not None
+
+    def subscription_has_automatic_activity(self, *, subscription_id: int, user_id: int) -> bool:
+        row = self._fetch_one('''SELECT 1 WHERE
+            EXISTS (SELECT 1 FROM auto_trigger_rule_runs
+                WHERE subscription_id=? AND user_id=? AND status='active')
+            OR EXISTS (SELECT 1 FROM subscription_progression_events
+                WHERE subscription_id=? AND user_id=? AND auto_trigger_rule_id IS NOT NULL
+                  AND status IN ('pending','placed'))
+            OR EXISTS (SELECT 1 FROM auto_trigger_cycle_states
+                WHERE subscription_id=? AND user_id=? AND pending_plan_json!='')''',
+            (subscription_id,user_id,subscription_id,user_id,subscription_id,user_id))
+        return row is not None
+
+    def stop_manual_subscription_round(self, *, subscription_id: int, user_id: int,
+                                       reason: str = 'manual_stop', resume_automatic: bool = True) -> None:
+        with self.transaction() as unit:
+            unit._transaction_connection.execute("""UPDATE user_subscriptions SET status=?
+                WHERE id=? AND user_id=? AND launch_mode='manual_once' AND status!='archived'""",
+                ('standby' if resume_automatic else 'inactive',subscription_id,user_id))
+            unit._finish_manual_subscription_round(unit._transaction_connection,
+                subscription_id=subscription_id,user_id=user_id,reason=reason)
+
+    def _finish_manual_subscription_round(self, conn, *, subscription_id: int, user_id: int,
+                                          reason: str = '') -> None:
+        """Drain an explicitly started manual round before restoring automatic standby.
+
+        A delivered or uncertain bet keeps its original ledger until settlement.
+        Only manual_once owns this transition; ordinary direct plans are unaffected.
+        """
+        sub = conn.execute('SELECT status,launch_mode FROM user_subscriptions WHERE id=? AND user_id=?',
+                           (subscription_id,user_id)).fetchone()
+        if not sub or sub['launch_mode'] != 'manual_once':
+            return
+        if reason:
+            conn.execute("UPDATE user_subscriptions SET status=CASE WHEN status='active' THEN 'standby' ELSE status END, updated_at=? WHERE id=? AND user_id=?",
+                         (_utc_now_iso(),subscription_id,user_id))
+            jobs = conn.execute('''SELECT j.id,j.progression_event_id FROM execution_jobs j
+                JOIN subscription_progression_events e ON e.id=j.progression_event_id
+                WHERE j.subscription_id=? AND j.user_id=? AND e.auto_trigger_rule_id IS NULL
+                  AND e.status IN ('pending','placed')
+                  AND j.status IN ('pending','failed')''',(subscription_id,user_id)).fetchall()
+            conn.executemany("UPDATE execution_jobs SET status='skipped',retry_eligible=0,error_message=?,updated_at=? WHERE id=?",
+                             [('手动轮次已结束：'+reason,_utc_now_iso(),row['id']) for row in jobs])
+            for event_id in {row['progression_event_id'] for row in jobs}:
+                self._sync_progression_event_delivery_status(conn,progression_event_id=event_id,
+                    now=_utc_now_iso(),void_reason='manual_round_stopped')
+        elif sub['status'] == 'active':
+            return
+        pending = conn.execute('''SELECT 1 WHERE
+            EXISTS (SELECT 1 FROM subscription_progression_events WHERE subscription_id=? AND user_id=?
+                AND auto_trigger_rule_id IS NULL AND status IN ('pending','placed'))
+            OR EXISTS (SELECT 1 FROM subscription_cycle_states WHERE subscription_id=? AND user_id=? AND pending_plan_json!='')
+            OR EXISTS (SELECT 1 FROM execution_jobs j LEFT JOIN subscription_progression_events e ON e.id=j.progression_event_id
+                WHERE j.subscription_id=? AND j.user_id=? AND e.auto_trigger_rule_id IS NULL
+                  AND j.status IN ('pending','sending','unconfirmed'))''',
+            (subscription_id,user_id,subscription_id,user_id,subscription_id,user_id)).fetchone()
+        if pending:
+            return
+        now = _utc_now_iso()
+        conn.execute("""UPDATE user_subscriptions SET launch_mode='automatic',
+            status=CASE WHEN status='active' THEN 'standby' ELSE status END,updated_at=?
+            WHERE id=? AND user_id=? AND launch_mode='manual_once'""",(now,subscription_id,user_id))
+        conn.execute("""UPDATE subscription_runtime_runs SET status='closed',ended_at=COALESCE(ended_at,?),
+            end_reason=CASE WHEN end_reason='' THEN ? ELSE end_reason END,updated_at=?
+            WHERE subscription_id=? AND user_id=? AND status='active' AND auto_trigger_rule_run_id IS NULL""",
+            (now,reason or 'manual_stop',now,subscription_id,user_id))
+        conn.execute("""UPDATE subscription_cycle_states SET status='stopped',
+            stop_reason=COALESCE(NULLIF(stop_reason,''),?),updated_at=?
+            WHERE subscription_id=? AND user_id=? AND pending_plan_json=''""",
+            (reason or 'manual_stop',now,subscription_id,user_id))
 
     def list_subscription_automatic_activity(self, user_id: int) -> list[dict]:
         return self._fetch_all('''SELECT rr.subscription_id, rr.rule_id, r.name AS rule_name,
@@ -10111,6 +10192,9 @@ class DatabaseRepository:
                     now,
                 ),
             )
+            self._finish_manual_subscription_round(conn,subscription_id=subscription_id,user_id=user_id,
+                reason=str(state.get('stop_reason') or 'cycle_stopped')
+                    if state.get('status') == 'stopped' or state.get('day_closed') else '')
         return self.get_subscription_cycle_state(subscription_id=int(subscription_id)) or {}
 
     def list_pending_win_streak_cycles(self, user_id: Optional[int] = None) -> list[Dict[str, Any]]:
@@ -11400,6 +11484,10 @@ class DatabaseRepository:
                     updated_at=now,
                 )
 
+            if current_event.get('auto_trigger_rule_id') is None:
+                self._finish_manual_subscription_round(conn,subscription_id=subscription_id,user_id=user_id,
+                    reason=threshold_status)
+
         if auto_trigger_daily_risk.get("stopped") and auto_trigger_daily_risk.get("cancel_pending_jobs", True):
             auto_trigger_daily_risk["cancel"] = self.cancel_pending_auto_trigger_rule_jobs(
                 rule_id=int(auto_trigger_daily_risk["rule_id"]),
@@ -11567,6 +11655,8 @@ class DatabaseRepository:
                 """,
                 (int(subscription_id), int(user_id), now, reset_note, now),
             )
+            conn.execute("UPDATE subscription_financial_state SET threshold_scope='subscription' WHERE subscription_id=? AND user_id=?",
+                         (int(subscription_id),int(user_id)))
 
         return {
             "item": self.get_subscription(int(subscription_id)) or {},
@@ -11771,6 +11861,8 @@ class DatabaseRepository:
                 unit.apply_auto_trigger_execution_risk(user_id=event['user_id'],group_id=event['risk_group_id'])
         from pc28touzhu.services.execution_observation import record_settlement
         record_settlement(conn,event_id=progression_event_id,now=now,funding_repository=self)
+        if event['auto_trigger_rule_id'] is None:
+            self._finish_manual_subscription_round(conn,subscription_id=event['subscription_id'],user_id=event['user_id'])
 
     def list_execution_jobs(
         self,
@@ -12206,6 +12298,15 @@ class DatabaseRepository:
             target = conn.execute('SELECT * FROM delivery_targets WHERE id=?', (row['delivery_target_id'],)).fetchone()
             if not target or target['status'] != 'active':
                 return False
+            event = conn.execute('SELECT * FROM subscription_progression_events WHERE id=?',
+                                 (row['progression_event_id'],)).fetchone() if row['progression_event_id'] else None
+            from_rule = bool(event and event['auto_trigger_rule_id'])
+            if row['subscription_id'] and target['dispatch_mode'] not in ('shared','rule_only' if from_rule else 'direct_only'):
+                return False
+            if row['subscription_id'] and not from_rule:
+                unit=copy.copy(self);unit._transaction_connection=conn
+                if not unit.subscription_allows_direct_dispatch(subscription_id=row['subscription_id'],user_id=row['user_id']):
+                    return False
             identity = _safe_json_loads(row['delivery_identity_json'])
             if identity and identity != DatabaseRepository._delivery_identity(conn,target,row['telegram_account_id']):
                 return False
@@ -12285,7 +12386,7 @@ class DatabaseRepository:
             WHERE s.id = ?
               AND s.status = 'ready'
               AND us.status = 'active'
-              AND us.launch_mode IN ('legacy','direct')
+              AND us.launch_mode IN ('legacy','direct','manual_once')
               AND s.id > us.direct_after_signal_id
               AND (
                   COALESCE(sfs.threshold_status, '') = ''
@@ -12476,7 +12577,7 @@ class DatabaseRepository:
               AND us.id = ?
               AND s.status = 'ready'
               AND us.status = 'active'
-              AND us.launch_mode IN ('legacy','direct')
+              AND us.launch_mode IN ('legacy','direct','manual_once')
               AND s.id > us.direct_after_signal_id
               AND (
                   COALESCE(sfs.threshold_status, '') = ''

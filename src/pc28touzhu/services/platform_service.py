@@ -1486,6 +1486,16 @@ def _guard_manual_cycle_reset(repository: Any, *, subscription_id: int, user_id:
             raise ValueError("手动过关仍有待结算任务，暂不能重置")
 
 
+def _uses_automatic_standby(repository: Any, subscription: dict) -> bool:
+    if subscription.get('launch_mode') in {'automatic','manual_once'} or subscription.get('status')=='standby':
+        return True
+    if subscription.get('launch_mode','legacy') != 'legacy':
+        return False
+    return any(rule.get('status')!='archived' and
+        (rule.get('scope_mode')=='all_subscriptions' or subscription['id'] in rule.get('subscription_ids',[]))
+        for rule in repository.list_auto_trigger_rules(user_id=subscription['user_id']))
+
+
 def _attach_launch_views(repository: Any, items: list[dict], user_id: int) -> None:
     rules = repository.list_auto_trigger_rules(user_id=user_id)
     activity = repository.list_subscription_automatic_activity(user_id)
@@ -1494,12 +1504,14 @@ def _attach_launch_views(repository: Any, items: list[dict], user_id: int) -> No
             (rule.get('scope_mode') == 'all_subscriptions' or int(item['id']) in rule.get('subscription_ids', []))]
         running = [entry for entry in activity if entry['subscription_id'] == item['id'] and entry['run_status'] == 'active']
         mode = item.get('launch_mode', 'legacy')
+        automatic_plan = mode=='automatic' or item['status']=='standby' or (mode=='legacy' and bool(associated))
         manual = _manual_cycle_view(repository,int(item['id'])) or {}
         if item['status'] == 'archived': label = '已归档'
+        elif mode == 'manual_once': label = '手动一轮运行中' if item['status']=='active' else '手动轮已停止，等待在途结算'
         elif item['status'] == 'inactive': label = '未启动' if mode == 'unstarted' else '已暂停'
-        elif running and (mode == 'automatic' or item['status'] == 'standby'):
+        elif running and automatic_plan:
             label = '自动规则运行中' if any(row['rule_status'] == 'active' for row in running) else '规则已暂停，等待在途结算'
-        elif mode == 'automatic' or item['status'] == 'standby':
+        elif automatic_plan:
             today = datetime.now(timezone(timedelta(hours=8))).strftime('%Y-%m-%d')
             enabled = [rule for rule in associated if rule['status']=='active']
             closed_ids = {entry['rule_id'] for entry in activity if entry['subscription_id']==item['id'] and
@@ -1517,7 +1529,12 @@ def _attach_launch_views(repository: Any, items: list[dict], user_id: int) -> No
                 automatic_settlements.append({'rule_name':rule['name'], 'rule_status':rule['status'],
                     'route_name':(route or {}).get('name') or '', 'source':'route_override' if override else 'subscription',
                     'policy':route.get('settlement_policy') or {} if override else settlement})
+        manual_blocked = bool(running)
+        if automatic_plan and hasattr(repository,'subscription_has_automatic_activity'):
+            manual_blocked = repository.subscription_has_automatic_activity(subscription_id=item['id'],user_id=user_id)
         item['launch_view'] = {'mode':mode, 'status_label':label,
+            'supports_manual_round':bool(automatic_plan),
+            'manual_start_blocked_reason':'自动轮次正在运行或等待在途结算' if manual_blocked else '',
             'rules':[{'id':rule['id'],'name':rule['name'],'status':rule['status']} for rule in associated],
             'running':[{'rule_id':row['rule_id'],'rule_name':row['rule_name'],'win_streak':row['win_streak'],'target_streak':row['target_streak'],
                 'settlement_policy':(json.loads(row['policy_json'] or '{}').get('_strategy_snapshot') or {}).get('settlement_policy')} for row in running],
@@ -1695,12 +1712,19 @@ def update_subscription_status(repository: Any, *, subscription_id: Any, user_id
         current = unit.get_subscription(normalized_subscription_id)
         if not current or int(current['user_id']) != normalized_user_id:
             raise ValueError('subscription_id 对应的订阅不存在')
+        if normalized_status == 'active' and _uses_automatic_standby(unit,current):
+            return restart_subscription_cycle(unit,subscription_id=normalized_subscription_id,
+                user_id=normalized_user_id,payload={'note':'手动开一轮'})
+        if current.get('launch_mode') == 'manual_once' and normalized_status in {'inactive','standby'}:
+            unit.stop_manual_subscription_round(subscription_id=normalized_subscription_id,user_id=normalized_user_id,
+                resume_automatic=normalized_status=='standby')
+            return {'item':present_subscription_item(unit.get_subscription(normalized_subscription_id))}
+        if current.get('launch_mode') == 'manual_once' and normalized_status == 'archived':
+            raise ValueError('请先结束手动轮次并完成在途结算，再归档方案')
         launch_mode = 'direct' if normalized_status == 'active' else 'automatic'
         if normalized_status in {'active', 'standby'} and (normalized_status != current['status'] or current.get('launch_mode') != launch_mode):
             if normalized_status == 'standby' and unit.subscription_has_manual_pending(subscription_id=normalized_subscription_id, user_id=normalized_user_id):
                 raise ValueError('当前有直接跟单的待发送或待结算投注，处理完成后再切换自动待命')
-            if normalized_status == 'active' and current.get('launch_mode') == 'automatic':
-                raise ValueError('该方案采用自动规则启动；请新建或复制一个直接跟单方案，避免两种启动方式同时发单')
             unit.set_subscription_launch_mode(subscription_id=normalized_subscription_id, user_id=normalized_user_id,
                 mode=launch_mode)
         item = unit.update_subscription_status(subscription_id=normalized_subscription_id,
@@ -2021,8 +2045,16 @@ def resolve_pending_subscription_progressions(repository: Any, *, user_id: Any, 
 
 
 def reset_subscription_runtime(repository: Any, *, subscription_id: Any, user_id: Any, payload: Dict[str, Any]) -> Dict[str, Any]:
+    with repository.transaction() as unit:
+        return _reset_subscription_runtime(unit,subscription_id=subscription_id,user_id=user_id,payload=payload)
+
+
+def _reset_subscription_runtime(repository: Any, *, subscription_id: Any, user_id: Any, payload: Dict[str, Any]) -> Dict[str, Any]:
     normalized_subscription_id = _to_positive_int(subscription_id, "subscription_id")
     normalized_user_id = _to_positive_int(user_id, "user_id")
+    current = repository.get_subscription(normalized_subscription_id)
+    if current and int(current['user_id']) == normalized_user_id and current.get('launch_mode') == 'manual_once':
+        raise ValueError('请先结束手动轮次并完成结算，再手动开一轮；运行中不能重置账目')
     _guard_manual_cycle_reset(repository, subscription_id=normalized_subscription_id, user_id=normalized_user_id)
     # 手动重置只清订阅直派轮次；route 跟单的 rule_run 与在途单归规则体系管，不得波及
     note = str(payload.get("note") or "").strip()
@@ -2090,6 +2122,10 @@ def reset_win_streak_roll_cycle_for_restart(
 
     subscription_id = int(subscription["id"])
     policy = normalize_win_streak_roll_policy(staking_policy)
+    if subscription.get('launch_mode') == 'manual_once':
+        # One explicit manual round never inherits automatic continuation/rebuy.
+        policy['stop_policy'] = {'on_target':'close_day','on_bust':'close_day',
+                                 'close_scope':'rule','max_cycles_per_day':1}
     today = datetime.now(timezone(timedelta(hours=8))).strftime("%Y-%m-%d")
     previous = (
         repository.get_subscription_cycle_state(subscription_id=subscription_id)
@@ -2128,14 +2164,28 @@ def restart_subscription_cycle(repository: Any, *, subscription_id: Any, user_id
     normalized_subscription_id = _to_positive_int(subscription_id, "subscription_id")
     normalized_user_id = _to_positive_int(user_id, "user_id")
     with repository.transaction() as repository:
-        _guard_manual_cycle_reset(repository, subscription_id=normalized_subscription_id, user_id=normalized_user_id)
         current = repository.get_subscription(normalized_subscription_id)
         if not current or int(current.get("user_id") or 0) != normalized_user_id:
             raise ValueError("subscription_id 对应的订阅不存在")
         if str(current.get("status") or "") == "archived":
             raise ValueError("已归档的跟单策略不能直接开始新一轮，请先恢复后再试")
-        if current.get('launch_mode') == 'automatic':
-            raise ValueError('该方案由自动规则启动，请在对应规则中恢复待命或开始新轮')
+        manual_once = _uses_automatic_standby(repository,current)
+        if current.get('launch_mode') == 'manual_once' and current.get('status') == 'active':
+            return {'item':present_subscription_item(current),'restarted':False,'already_running':True}
+        if manual_once:
+            if repository.subscription_has_automatic_activity(subscription_id=normalized_subscription_id,user_id=normalized_user_id):
+                raise ValueError('自动规则轮次正在运行或仍有在途投注，请先结束自动轮次并完成结算，再手动开一轮')
+            if repository.subscription_has_manual_pending(subscription_id=normalized_subscription_id,user_id=normalized_user_id):
+                raise ValueError('上一手动轮次仍有待发送或待结算投注，请完成结算后再开一轮')
+            source = repository.get_source(int(current['source_id'])) or {}
+            if source.get('status') != 'active':
+                raise ValueError('信号来源未启用，请先启用来源再手动开一轮')
+            selected = ((current.get('strategy_v2') or current.get('strategy') or {}).get('dispatch') or {}).get('delivery_target_ids') or []
+            targets = repository.list_delivery_targets(user_id=normalized_user_id)
+            if not any(t.get('status')=='active' and t.get('dispatch_mode')!='rule_only'
+                       and (not selected or t['id'] in selected) for t in targets):
+                raise ValueError('方案没有允许手动跟单的启用群组，请先检查方案群组和派单模式，再点击手动开一轮')
+        _guard_manual_cycle_reset(repository, subscription_id=normalized_subscription_id, user_id=normalized_user_id)
 
         # 手动开始新一轮只重置订阅直派轮次；route 跟单的 rule_run 与在途单归规则体系管，不得波及
         note = str(payload.get("note") or "").strip()
@@ -2150,7 +2200,8 @@ def restart_subscription_cycle(repository: Any, *, subscription_id: Any, user_id
             user_id=normalized_user_id,
             status="active",
         )
-        repository.set_subscription_launch_mode(subscription_id=normalized_subscription_id, user_id=normalized_user_id, mode='direct')
+        repository.set_subscription_launch_mode(subscription_id=normalized_subscription_id, user_id=normalized_user_id,
+                                               mode='manual_once' if manual_once else 'direct')
         item = repository.get_subscription(normalized_subscription_id)
         if not item:
             raise ValueError("subscription_id 对应的订阅不存在")

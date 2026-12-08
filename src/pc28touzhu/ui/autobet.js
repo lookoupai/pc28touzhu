@@ -2565,6 +2565,7 @@
 
     function isSubscriptionRiskBlocked(item) {
         const financial = item && item.financial && typeof item.financial === "object" ? item.financial : null;
+        if (financial && financial.threshold_scope && financial.threshold_scope !== "subscription") return false;
         const thresholdStatus = String(financial && financial.threshold_status || "").trim();
         return thresholdStatus === "profit_target_hit" || thresholdStatus === "loss_limit_hit";
     }
@@ -2580,10 +2581,10 @@
             return "策略未启用";
         }
         const financial = item && item.financial && typeof item.financial === "object" ? item.financial : null;
-        if (String(financial && financial.threshold_status || "") === "profit_target_hit") {
+        if (isSubscriptionRiskBlocked(item) && String(financial && financial.threshold_status || "") === "profit_target_hit") {
             return "风控止盈阻塞";
         }
-        if (String(financial && financial.threshold_status || "") === "loss_limit_hit") {
+        if (isSubscriptionRiskBlocked(item) && String(financial && financial.threshold_status || "") === "loss_limit_hit") {
             return "风控止损阻塞";
         }
         return "已接入跟单";
@@ -4405,9 +4406,15 @@
             const source = sourceById(item.source_id);
             const copyAction = '<button class="ghost-btn copy-subscription-btn" type="button" data-subscription-id="' + item.id + '">复制为未启动方案</button>';
             const statusAction = entityStatusAction(item.status, "暂停直接跟单", "开始直接跟单");
-            if (item.launch_mode === "automatic" && item.status !== "archived") { statusAction.nextStatus = item.status === "standby" ? "inactive" : "standby"; statusAction.actionText = item.status === "standby" ? "暂停自动待命" : "恢复自动待命"; }
+            if ((item.launch_mode === "automatic" || item.launch_view?.supports_manual_round) && item.status !== "archived") { statusAction.nextStatus = item.status === "inactive" ? "standby" : "inactive"; statusAction.actionText = item.status === "inactive" ? "恢复自动待命" : "暂停自动待命"; }
             const normalizedStatus = String(item.status || "inactive");
-            const standbyAction = "";
+            const manualRound = item.launch_mode === "manual_once";
+            const canManualRound = item.status !== "archived" && !manualRound && (item.launch_view?.supports_manual_round || item.launch_mode === "automatic" || item.status === "standby");
+            const manualBlockedReason = item.launch_view?.manual_start_blocked_reason || "";
+            const standbyAction = canManualRound
+                ? '<button class="ghost-btn manual-round-start-btn" type="button" data-subscription-id="' + item.id + '"' + (manualBlockedReason ? ' disabled title="' + escapeHtml(manualBlockedReason) + '"' : '') + '>手动开一轮</button>'
+                : manualRound && item.status === "active"
+                    ? '<button class="ghost-btn manual-round-stop-btn" type="button" data-subscription-id="' + item.id + '">结束手动轮</button>' : "";
             const archiveAction = isArchivedItem(item)
                 ? '<button class="ghost-btn danger-btn delete-subscription-btn" type="button" data-subscription-id="' + item.id + '">删除策略</button>'
                 : '<button class="ghost-btn archive-subscription-btn" type="button" data-subscription-id="' + item.id + '">归档策略</button>';
@@ -4486,8 +4493,8 @@
                 : "";
             const isRollPlanRow = isWinStreakRollSubscription(item);
             const resetActionText = (isSubscriptionRiskBlocked(item) || isRollPlanRow) ? "手动开始新一轮" : "重置手动盈亏";
-            const resetAction = item.launch_mode === "automatic" || item.launch_mode === "unstarted" ? "" : '<button class="ghost-btn reset-subscription-runtime-btn" type="button" data-subscription-id="' + item.id + '">' + resetActionText + '</button>';
-            const stoppedReasonMarkup = financial && financial.stopped_reason
+            const resetAction = canManualRound || item.launch_mode === "unstarted" || manualRound ? "" : '<button class="ghost-btn reset-subscription-runtime-btn" type="button" data-subscription-id="' + item.id + '">' + resetActionText + '</button>';
+            const stoppedReasonMarkup = financial && financial.stopped_reason && (!financial.threshold_scope || financial.threshold_scope === "subscription")
                 ? ('<div class="config-card-note subscription-runtime-note">' + escapeHtml(financial.stopped_reason) + '</div>')
                 : "";
             const blockerCount = chainState.summaries.reduce(function (total, entry) { return total + entry.count; }, 0);
@@ -4508,7 +4515,7 @@
                     '<span class="config-status-pill">' + escapeHtml(subscriptionLaunchLabel(item)) + '</span>',
                 ],
                 summaryMarkup: renderConfigSummaryGrid([
-                    renderConfigSummaryItem("启动方式", item.launch_mode === "automatic" || item.status === "standby" ? "自动规则" : item.launch_mode === "unstarted" ? "尚未选择" : "直接跟单"),
+                    renderConfigSummaryItem("启动方式", manualRound ? "手动一轮，结束后自动待命" : canManualRound ? "自动规则，可手动开一轮" : item.launch_mode === "unstarted" ? "尚未选择" : "直接跟单"),
                     renderConfigSummaryItem("策略方式", summarizeStrategyMode(item.strategy || {})),
                     renderConfigSummaryItem("当日净盈亏", signedAmountText(subscriptionDailyNet(item)), subscriptionDailyNet(item) >= 0 ? "amount-positive" : "amount-negative"),
                     renderConfigSummaryItem("当前轮次", signedAmountText(subscriptionRuntimeNet(item)), subscriptionRuntimeNet(item) >= 0 ? "amount-positive" : "amount-negative"),
@@ -4525,11 +4532,12 @@
                         renderConfigDetailRow("投递概况", "命中 " + String(chainState.effectiveTargets.length) + " 个群组 · 已配置 " + String(chainState.configuredTargets.length) + " 个群组"),
                     ]),
                     stoppedReasonMarkup,
+                    canManualRound && manualBlockedReason ? '<div class="config-card-note">' + escapeHtml(manualBlockedReason) + '，结束并完成结算后可手动开一轮。</div>' : '',
                     renderManualCycleState(item),
                     settlementPanelMarkup,
                     expandedDetailMarkup,
                 ].join(""),
-                footerMarkup: "<div class=\"config-list-actions\"><button class=\"ghost-btn subscription-detail-toggle-btn\" type=\"button\" data-subscription-id=\"" + item.id + "\">" + detailToggleText + "</button><button class=\"ghost-btn edit-subscription-btn\" type=\"button\" data-subscription-id=\"" + item.id + "\">编辑</button><button class=\"ghost-btn toggle-subscription-btn\" type=\"button\" data-subscription-id=\"" + item.id + "\" data-next-status=\"" + statusAction.nextStatus + "\">" + statusAction.actionText + "</button>" + standbyAction + resetAction + archiveAction + copyAction + progressionActions + '<a class="ghost-btn link-btn" href="/auto-triggers?subscription_id=' + encodeURIComponent(item.id) + '">配置自动规则</a></div>',
+                footerMarkup: "<div class=\"config-list-actions\"><button class=\"ghost-btn subscription-detail-toggle-btn\" type=\"button\" data-subscription-id=\"" + item.id + "\">" + detailToggleText + "</button><button class=\"ghost-btn edit-subscription-btn\" type=\"button\" data-subscription-id=\"" + item.id + "\">编辑</button>" + (manualRound ? "" : "<button class=\"ghost-btn toggle-subscription-btn\" type=\"button\" data-subscription-id=\"" + item.id + "\" data-next-status=\"" + statusAction.nextStatus + "\">" + statusAction.actionText + "</button>") + standbyAction + resetAction + archiveAction + copyAction + progressionActions + '<a class="ghost-btn link-btn" href="/auto-triggers?subscription_id=' + encodeURIComponent(item.id) + '">配置自动规则</a></div>',
             });
         }).join("");
         renderSubscriptionWorkspaceSummary();
@@ -6345,6 +6353,24 @@
                 return;
             }
             if (!(target instanceof HTMLElement)) {
+                return;
+            }
+            if (target.classList.contains('manual-round-start-btn') || target.classList.contains('manual-round-stop-btn')) {
+                const subscriptionId = target.dataset.subscriptionId;
+                const starting = target.classList.contains('manual-round-start-btn');
+                const message = starting
+                    ? '手动开一轮将使用本方案配置的群组、金额和止盈止损，从下一条新信号开始。达到停止条件、过关结束或手动结束后回到自动待命。确认开始吗？'
+                    : '结束手动轮后停止新增投注，已发送的投注继续结算，结算完成后回到自动待命。确认结束吗？';
+                if (!subscriptionId || !confirmDangerousAction(message)) return;
+                try {
+                    setButtonBusy(target, true, '处理中...');
+                    await request('/api/platform/subscriptions/' + subscriptionId + (starting ? '/restart' : '/status'), {
+                        method: 'POST', body: starting ? {note:'前端手动开一轮'} : {status:'standby'},
+                    });
+                    await refreshAll();
+                    setStatus(starting ? '手动轮已启动，从下一条新信号开始；结束后回到自动待命。' : '已结束手动轮，待在途投注结算完成后自动待命。', false);
+                } catch (error) { setStatus(error.message, true); }
+                finally { setButtonBusy(target, false, starting ? '手动开一轮' : '结束手动轮'); }
                 return;
             }
             if (target.classList.contains('copy-subscription-btn')) {

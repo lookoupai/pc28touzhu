@@ -31,6 +31,7 @@ const root = path.resolve(__dirname, '..');
         const page = await context.newPage();
         const errors = [];
         page.on('pageerror', error => errors.push(String(error)));
+        page.on('dialog', dialog => dialog.accept());
 
         async function saved(pathname, click) {
             const response = page.waitForResponse(r => r.request().method() === 'POST' && new URL(r.url()).pathname === pathname);
@@ -102,6 +103,18 @@ const root = path.resolve(__dirname, '..');
         assert.match(await autoCard.innerText(), /自动规则.*等待时间窗口／条件|等待时间窗口／条件.*自动规则/s);
         assert.equal(await autoCard.getByRole('button', {name:'开始直接跟单', exact:true}).count(), 0);
         assert.match(await autoCard.innerText(), /彩28满赔2.0.*路由覆盖/);
+        await saved('/api/platform/subscriptions/'+sub.id+'/restart', () => autoCard.locator('.manual-round-start-btn').click());
+        current = (await items('subscriptions')).find(s=>s.id===sub.id);
+        assert.equal(current.launch_mode, 'manual_once');
+        assert.equal(current.status, 'active');
+        assert.match(await autoCard.innerText(), /手动一轮运行中/);
+        assert.equal(await autoCard.locator('.reset-subscription-runtime-btn').count(), 0);
+        await saved('/api/platform/subscriptions/'+sub.id+'/status', () => autoCard.locator('.manual-round-stop-btn').click());
+        current = (await items('subscriptions')).find(s=>s.id===sub.id);
+        assert.equal(current.launch_mode, 'automatic');
+        assert.equal(current.status, 'standby');
+        assert.equal((await items('auto-trigger-rules')).find(r=>r.id===rule.id).status, 'active');
+        assert.equal(await autoCard.locator('.manual-round-start-btn').isEnabled(), true);
         const copy = await saved('/api/platform/subscriptions', () => autoCard.locator('.copy-subscription-btn').click());
         assert.equal(copy.status, 'inactive');
         assert.equal(copy.launch_mode, 'unstarted');

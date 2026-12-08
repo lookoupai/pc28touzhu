@@ -879,6 +879,8 @@ def update_auto_trigger_rule_status(repository: Any, *, rule_id: Any, user_id: A
             for sub in scoped:
                 if sub['status'] == 'archived':
                     raise ValueError('关联方案已归档，请先取消归档：%s' % sub.get('name',sub['id']))
+                if sub.get('launch_mode') == 'manual_once':
+                    raise ValueError('方案正在手动运行或等待在途结算，请先结束手动轮次再启用自动规则')
                 if sub.get('launch_mode') != 'automatic' and unit.subscription_has_manual_pending(subscription_id=sub['id'],user_id=normalized_user_id):
                     raise ValueError('方案 %s 有直接跟单的待发送或待结算投注，处理完成后再启用自动规则' % (sub.get('name') or sub['id']))
             for sub in scoped:
@@ -2829,6 +2831,7 @@ def evaluate_auto_trigger_rule(
             with transaction as unit:
                 # 条件查询可能耗时；写入前重新检查停用、停轮与日风控，避免重置用户刚结束的轮次。
                 current_rule = unit.get_auto_trigger_rule(int(rule["id"]))
+                current_subscription = unit.get_subscription(int(subscription['id'])) or {}
                 current_run = unit.get_auto_trigger_rule_run_for_subscription_date(
                     rule_id=int(rule["id"]), subscription_id=int(subscription["id"]), stat_date=stat_date,
                 )
@@ -2837,6 +2840,8 @@ def evaluate_auto_trigger_rule(
                 stop_reason = ""
                 if not current_rule or current_rule.get("status") != "active":
                     stop_reason = "rule_not_active"
+                elif current_subscription.get('status') not in {'active','standby'} or current_subscription.get('launch_mode','legacy') not in {'legacy','automatic'}:
+                    stop_reason = 'subscription_not_automatic'
                 elif any(current_rule.get(key) != rule.get(key) for key in ("trigger_mode", "schedule", "conditions", "guard_groups")):
                     stop_reason = "rule_configuration_changed"
                 elif not time_gate["allowed"]:

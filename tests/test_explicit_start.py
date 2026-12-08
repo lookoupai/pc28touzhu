@@ -203,12 +203,192 @@ class ExplicitStartTests(unittest.TestCase):
         self.assertEqual(self.repo.get_auto_trigger_cycle_daily_starts(rule_id=rule['id'],subscription_id=sub['id'],user_id=self.uid,
             stat_date=datetime.now(timezone(timedelta(hours=8))).strftime('%Y-%m-%d'))['starts_count'],1)
 
-    def test_automatic_plan_cannot_direct_start_or_restart(self):
-        sub=self.sub(); self.enable(sub)
-        with self.assertRaisesRegex(ValueError,'自动规则'):
-            update_subscription_status(self.repo,subscription_id=sub['id'],user_id=self.uid,status='active')
-        with self.assertRaisesRegex(ValueError,'自动规则'):
+    def test_automatic_plan_can_explicitly_start_one_manual_round(self):
+        sub=self.sub(); rule=self.enable(sub); old=self.signal()
+        update_subscription_status(self.repo,subscription_id=sub['id'],user_id=self.uid,status='active')
+        current=self.repo.get_subscription(sub['id'])
+        self.assertEqual((current['status'],current['launch_mode']),('active','manual_once'))
+        self.assertEqual(dispatch_signal(self.repo,old['id'])['created_count'],0)
+        fresh=self.signal('1002')
+        # Repeated start must not reset the round or advance its signal cutoff.
+        restart_subscription_cycle(self.repo,subscription_id=sub['id'],user_id=self.uid,payload={})
+        self.assertEqual(self.run_rule(rule,latest='1001')['summary']['triggered_count'],0)
+        job=dispatch_signal(self.repo,fresh['id'])['jobs'][0]
+        self.assertIsNone(self.repo.get_progression_event(job['progression_event_id'])['auto_trigger_rule_id'])
+        self.assertEqual(self.repo.get_auto_trigger_rule(rule['id'])['status'],'active')
+
+    def test_manual_round_profit_stop_returns_to_automatic_standby(self):
+        self.strategy['risk_control']={'enabled':True,'profit_target':1,'loss_limit':10}
+        sub=self.sub(); rule=self.enable(sub)
+        restart_subscription_cycle(self.repo,subscription_id=sub['id'],user_id=self.uid,payload={})
+        job=dispatch_signal(self.repo,self.signal()['id'])['jobs'][0]
+        self.repo.report_job_result(str(job['id']),'offline',1,'delivered','offline-only',datetime.now(timezone.utc).isoformat(),{},None)
+        self.repo.settle_progression_event(subscription_id=sub['id'],user_id=self.uid,
+            progression_event_id=job['progression_event_id'],result_type='hit')
+        current=self.repo.get_subscription(sub['id'])
+        self.assertEqual((current['status'],current['launch_mode']),('standby','automatic'))
+        self.assertEqual(dispatch_signal(self.repo,self.signal('1002')['id'])['created_count'],0)
+        self.assertEqual(self.run_rule(rule,latest='1001')['summary']['triggered_count'],1)
+
+    def test_manual_stop_waits_for_delivered_bet_then_returns_to_standby(self):
+        sub=self.sub(); rule=self.enable(sub)
+        restart_subscription_cycle(self.repo,subscription_id=sub['id'],user_id=self.uid,payload={})
+        job=dispatch_signal(self.repo,self.signal()['id'])['jobs'][0]
+        self.repo.report_job_result(str(job['id']),'offline',1,'delivered','offline-only',datetime.now(timezone.utc).isoformat(),{},None)
+        update_subscription_status(self.repo,subscription_id=sub['id'],user_id=self.uid,status='standby')
+        current=self.repo.get_subscription(sub['id'])
+        self.assertEqual((current['status'],current['launch_mode']),('standby','manual_once'))
+        self.assertEqual(self.repo.get_progression_event(job['progression_event_id'])['status'],'placed')
+        self.signal('1002')
+        self.assertEqual(self.run_rule(rule,latest='1001')['summary']['triggered_count'],0)
+        with self.assertRaisesRegex(ValueError,'结算'):
             restart_subscription_cycle(self.repo,subscription_id=sub['id'],user_id=self.uid,payload={})
+        self.repo.settle_progression_event(subscription_id=sub['id'],user_id=self.uid,
+            progression_event_id=job['progression_event_id'],result_type='miss')
+        current=self.repo.get_subscription(sub['id'])
+        self.assertEqual((current['status'],current['launch_mode']),('standby','automatic'))
+
+    def test_manual_stop_cancels_only_unsent_manual_jobs(self):
+        sub=self.sub(); self.enable(sub)
+        restart_subscription_cycle(self.repo,subscription_id=sub['id'],user_id=self.uid,payload={})
+        job=dispatch_signal(self.repo,self.signal()['id'])['jobs'][0]
+        update_subscription_status(self.repo,subscription_id=sub['id'],user_id=self.uid,status='standby')
+        self.assertEqual(self.repo.get_execution_job(job['id'])['status'],'skipped')
+        self.assertIn(self.repo.get_progression_event(job['progression_event_id'])['status'],('void','cancelled'))
+        self.assertEqual(self.repo.get_subscription(sub['id'])['launch_mode'],'automatic')
+
+    def test_manual_start_cannot_interrupt_active_automatic_round(self):
+        sub=self.sub();rule=self.enable(sub)
+        self.signal();self.run_rule(rule)
+        jobs=copy.deepcopy(self.repo.list_execution_jobs(user_id=self.uid))
+        self.assertTrue(list_subscriptions(self.repo,self.uid)['items'][0]['launch_view']['manual_start_blocked_reason'])
+        with self.assertRaisesRegex(ValueError,'自动.*轮次|自动.*结算'):
+            restart_subscription_cycle(self.repo,subscription_id=sub['id'],user_id=self.uid,payload={})
+        self.assertEqual(self.repo.get_subscription(sub['id'])['launch_mode'],'automatic')
+        self.assertEqual(self.repo.list_execution_jobs(user_id=self.uid),jobs)
+
+    def test_group_mode_changes_do_not_start_waiting_or_finished_plan(self):
+        from pc28touzhu.services.platform_service import update_delivery_target
+        sub=self.sub();self.enable(sub)
+        def edit_mode(mode):
+            update_delivery_target(self.repo,delivery_target_id=self.target['id'],user_id=self.uid,
+                payload={'executor_type':'telegram_group','target_key':'-1001','dispatch_mode':mode})
+        for index,mode in enumerate(('rule_only','shared','direct_only','shared')):
+            edit_mode(mode)
+            self.assertEqual(dispatch_signal(self.repo,self.signal(str(2000+index))['id'])['created_count'],0)
+        restart_subscription_cycle(self.repo,subscription_id=sub['id'],user_id=self.uid,payload={})
+        update_subscription_status(self.repo,subscription_id=sub['id'],user_id=self.uid,status='standby')
+        edit_mode('rule_only');edit_mode('shared')
+        self.assertEqual(dispatch_signal(self.repo,self.signal('3001')['id'])['created_count'],0)
+        self.assertEqual(self.repo.get_subscription(sub['id'])['status'],'standby')
+
+    def test_legacy_automatic_plan_cannot_fall_back_to_direct_on_shared_target(self):
+        legacy=self.repo.create_subscription_record(user_id=self.uid,source_id=self.source['id'],status='active',strategy=self.strategy)
+        rule=self.rule(legacy)
+        self.repo.update_auto_trigger_rule_status(rule_id=rule['id'],user_id=self.uid,status='active')
+        signal=self.signal()
+        self.assertEqual(dispatch_signal(self.repo,signal['id'])['created_count'],0)
+        self.repo.update_delivery_target_record(delivery_target_id=self.target['id'],user_id=self.uid,
+            telegram_account_id=None,executor_type='telegram_group',target_key='-1001',dispatch_mode='rule_only')
+        self.repo.update_delivery_target_record(delivery_target_id=self.target['id'],user_id=self.uid,
+            telegram_account_id=None,executor_type='telegram_group',target_key='-1001',dispatch_mode='shared')
+        self.assertEqual(dispatch_signal(self.repo,self.signal('1002')['id'])['created_count'],0)
+        self.assertEqual(self.run_rule(rule,latest='1001')['summary']['triggered_count'],1)
+
+    def test_manual_roll_finishes_before_automatic_standby_returns(self):
+        from pc28touzhu.services.pc28_auto_settlement_service import _resolve_pending_win_streak_cycles
+        self.strategy['staking_policy']={'mode':'win_streak_roll','structure':'single_play','play_type':'big_small',
+            'selection_mode':'follow','base_amount':10,'target_streak':1,'roll_mode':'chain',
+            'stop_policy':{'on_target':'continue','on_bust':'new_cycle','max_cycles_per_day':10}}
+        self.strategy['settlement_policy']={'rule_source':'subscription_fixed','settlement_rule_id':'pc28_fullpay_2_8_regular'}
+        sub=self.sub();self.enable(sub)
+        restart_subscription_cycle(self.repo,subscription_id=sub['id'],user_id=self.uid,payload={})
+        job=dispatch_signal(self.repo,self.signal()['id'])['jobs'][0]
+        restart_subscription_cycle(self.repo,subscription_id=sub['id'],user_id=self.uid,payload={})
+        self.repo.report_job_result(str(job['id']),'offline',1,'delivered','offline-only',datetime.now(timezone.utc).isoformat(),{},None)
+        resolve_pending_pc28_progressions_from_draws(self.repo,user_id=self.uid,
+            draw_items=[{'issue_no':'1001','draw_context':{'result_number':20}}])
+        self.assertEqual(self.repo.get_subscription(sub['id'])['launch_mode'],'manual_once')
+        _resolve_pending_win_streak_cycles(self.repo)
+        current=self.repo.get_subscription(sub['id'])
+        self.assertEqual((current['status'],current['launch_mode']),('standby','automatic'))
+        self.assertEqual(current['strategy_v2']['staking_policy']['stop_policy']['on_target'],'continue')
+        self.assertEqual(dispatch_signal(self.repo,self.signal('1002')['id'])['created_count'],0)
+
+    def test_rule_enable_cannot_take_over_manual_round_even_before_first_bet(self):
+        sub=self.sub();rule=self.enable(sub)
+        restart_subscription_cycle(self.repo,subscription_id=sub['id'],user_id=self.uid,payload={})
+        with self.assertRaisesRegex(ValueError,'手动'):
+            update_auto_trigger_rule_status(self.repo,rule_id=rule['id'],user_id=self.uid,status='active')
+        self.assertEqual(self.repo.get_subscription(sub['id'])['launch_mode'],'manual_once')
+
+    def test_manual_stop_preserves_uncertain_delivery_until_resolved(self):
+        sub=self.sub();self.enable(sub)
+        restart_subscription_cycle(self.repo,subscription_id=sub['id'],user_id=self.uid,payload={})
+        job=dispatch_signal(self.repo,self.signal()['id'])['jobs'][0]
+        with self.repo._connect() as conn:
+            conn.execute("UPDATE execution_jobs SET status='unconfirmed' WHERE id=?",(job['id'],))
+        update_subscription_status(self.repo,subscription_id=sub['id'],user_id=self.uid,status='standby')
+        self.assertEqual(self.repo.get_execution_job(job['id'])['status'],'unconfirmed')
+        self.assertEqual(self.repo.get_subscription(sub['id'])['launch_mode'],'manual_once')
+        with self.repo.transaction() as unit:
+            conn=unit._transaction_connection
+            conn.execute("UPDATE execution_jobs SET status='rejected' WHERE id=?",(job['id'],))
+            unit._sync_progression_event_delivery_status(conn,progression_event_id=job['progression_event_id'],now=datetime.now(timezone.utc).isoformat())
+        self.assertEqual(self.repo.get_subscription(sub['id'])['launch_mode'],'automatic')
+
+    def test_group_change_cannot_authorize_previously_queued_legacy_direct_job(self):
+        legacy=self.repo.create_subscription_record(user_id=self.uid,source_id=self.source['id'],status='active',strategy=self.strategy)
+        job=dispatch_signal(self.repo,self.signal()['id'])['jobs'][0]
+        self.rule(legacy)
+        with self.repo._connect() as conn:
+            self.assertFalse(self.repo._delivery_still_allowed(conn,[job['id']]))
+
+    def test_reset_cannot_void_a_running_manual_round(self):
+        from pc28touzhu.services.platform_service import reset_subscription_runtime
+        sub=self.sub();self.enable(sub)
+        restart_subscription_cycle(self.repo,subscription_id=sub['id'],user_id=self.uid,payload={})
+        job=dispatch_signal(self.repo,self.signal()['id'])['jobs'][0]
+        with self.assertRaisesRegex(ValueError,'手动轮次'):
+            reset_subscription_runtime(self.repo,subscription_id=sub['id'],user_id=self.uid,payload={})
+        self.assertEqual(self.repo.get_progression_event(job['progression_event_id'])['status'],'pending')
+
+    def test_pausing_entire_plan_does_not_resume_automatic_after_settlement(self):
+        sub=self.sub();self.enable(sub)
+        restart_subscription_cycle(self.repo,subscription_id=sub['id'],user_id=self.uid,payload={})
+        job=dispatch_signal(self.repo,self.signal()['id'])['jobs'][0]
+        self.repo.report_job_result(str(job['id']),'offline',1,'delivered','offline-only',datetime.now(timezone.utc).isoformat(),{},None)
+        update_subscription_status(self.repo,subscription_id=sub['id'],user_id=self.uid,status='inactive')
+        self.repo.settle_progression_event(subscription_id=sub['id'],user_id=self.uid,
+            progression_event_id=job['progression_event_id'],result_type='miss')
+        current=self.repo.get_subscription(sub['id'])
+        self.assertEqual((current['status'],current['launch_mode']),('inactive','automatic'))
+
+    def test_stale_condition_evaluation_cannot_take_over_manual_round(self):
+        sub=self.sub();rule=self.enable(sub);self.signal()
+        def fetcher(_):
+            restart_subscription_cycle(self.repo,subscription_id=sub['id'],user_id=self.uid,payload={})
+            return {'latest_settled_issue':'1000','metrics':{'big_small':{'streaks':{'current_miss_streak':2}}}}
+        now=datetime.now(timezone.utc)
+        result=run_auto_trigger_cycle(self.repo,user_id=self.uid,rule_id=rule['id'],now=now,
+            draw_clock={'latest_issue_no':'1000','latest_open_time':(now-timedelta(seconds=10)).isoformat(),'fetched_at':now.isoformat(),'stale':False},
+            fetcher=fetcher)
+        self.assertEqual(result['summary']['triggered_count'],0)
+        self.assertEqual(self.repo.get_subscription(sub['id'])['launch_mode'],'manual_once')
+        self.assertEqual(self.repo.list_execution_jobs(user_id=self.uid),[])
+
+    def test_manual_start_resets_old_rule_threshold_scope(self):
+        self.strategy['risk_control']={'enabled':True,'loss_limit':10}
+        sub=self.sub();self.enable(sub)
+        with self.repo._connect() as conn:
+            conn.execute("INSERT INTO subscription_financial_state(subscription_id,user_id,threshold_status,threshold_scope) VALUES (?,?,'profit_target_hit','auto_trigger_rule')",(sub['id'],self.uid))
+        restart_subscription_cycle(self.repo,subscription_id=sub['id'],user_id=self.uid,payload={})
+        self.assertEqual(self.repo.get_subscription_financial_state(sub['id'])['threshold_scope'],'subscription')
+        job=dispatch_signal(self.repo,self.signal()['id'])['jobs'][0]
+        self.repo.report_job_result(str(job['id']),'offline',1,'delivered','offline-only',datetime.now(timezone.utc).isoformat(),{},None)
+        self.repo.settle_progression_event(subscription_id=sub['id'],user_id=self.uid,
+            progression_event_id=job['progression_event_id'],result_type='miss')
+        self.assertEqual(self.repo.get_subscription(sub['id'])['launch_mode'],'automatic')
 
     def test_real_old_schema_migration_preserves_legacy_dispatch(self):
         legacy=self.repo.create_subscription_record(user_id=self.uid,source_id=self.source['id'],status='active',strategy=self.strategy)

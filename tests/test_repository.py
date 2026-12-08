@@ -2169,6 +2169,7 @@ class DatabaseRepositoryTests(unittest.TestCase):
             subscription_id=subscription["id"],
             stat_date="2026-09-05",
         )
+        self.repo.set_subscription_launch_mode(subscription_id=subscription['id'],user_id=user_id,mode='direct')
         signal = self.repo.create_signal_record(
             source_id=source_id,
             lottery_type="pc28",

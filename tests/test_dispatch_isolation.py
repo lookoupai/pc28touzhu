@@ -340,6 +340,7 @@ class DispatchIsolationTests(unittest.TestCase):
             )
 
     def test_direct_event_ignores_active_and_stopped_route_rules(self):
+        self.repo.set_subscription_launch_mode(subscription_id=self.subscription['id'],user_id=self.user_id,mode='direct')
         for stop in (False, True):
             with self.subTest(stopped=stop):
                 rule = self._rule()
@@ -400,6 +401,7 @@ class DispatchIsolationTests(unittest.TestCase):
         self.assertEqual(self._rows("SELECT id FROM auto_trigger_route_subscription_runtime_runs WHERE status='active'"), [])
 
     def test_direct_loss_limit_does_not_close_route_rule(self):
+        self.repo.set_subscription_launch_mode(subscription_id=self.subscription['id'],user_id=self.user_id,mode='direct')
         self.repo.update_subscription_record(
             subscription_id=self.subscription["id"], user_id=self.user_id, source_id=self.source["id"],
             strategy={"mode": "follow", "stake_amount": 10, "risk_control": {"enabled": True, "loss_limit": 10}},
@@ -684,7 +686,9 @@ class DispatchIsolationTests(unittest.TestCase):
         )
         signal = self._signal()
         self.assertEqual(self._route_dispatch(rule, signal, context=context)["created_count"], 0)
-        self.assertEqual(dispatch_signal(self.repo, signal["id"])["created_count"], 1)
+        self.assertEqual(dispatch_signal(self.repo, signal["id"])["created_count"], 0)
+        self.repo.set_subscription_launch_mode(subscription_id=self.subscription['id'],user_id=self.user_id,mode='direct')
+        self.assertEqual(dispatch_signal(self.repo, self._signal()["id"])["created_count"], 1)
 
     def test_stopping_one_subscription_keeps_other_subscription_jobs(self):
         source = self.repo.create_source_record(owner_user_id=self.user_id, source_type="internal_ai", name="第二信号")
@@ -852,6 +856,7 @@ class DispatchIsolationTests(unittest.TestCase):
             subscription_id=self.subscription["id"], user_id=self.user_id, source_id=self.source["id"],
             strategy={"mode": "follow", "stake_amount": 10, "risk_control": {"enabled": True, "loss_limit": 10}},
         )
+        self.repo.set_subscription_launch_mode(subscription_id=self.subscription['id'],user_id=self.user_id,mode='direct')
         direct_job = dispatch_signal(self.repo, self._signal()["id"], subscription_id=self.subscription["id"], auto_trigger_context={})["jobs"][0]
         self._settle(direct_job)
         with self.repo._connect() as conn:

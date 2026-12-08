@@ -713,9 +713,7 @@ class AutoTriggerServiceTests(unittest.TestCase):
             published_at="2026-09-02T10:08:00Z",
         )
         direct_result = dispatch_signal(self.repo, follow_up["id"])
-        self.assertEqual(direct_result["created_count"], 1)
-        self.assertIsNone(direct_result["jobs"][0]["auto_trigger_route_id"])
-        self.assertIsNone(self.repo.get_progression_event(direct_result["jobs"][0]["progression_event_id"])["auto_trigger_rule_id"])
+        self.assertEqual(direct_result["created_count"], 0)
 
     def test_manual_stop_without_active_run_is_noop(self):
         rule = create_legacy_rule(self.repo, user_id=self.user_id, payload=self._schedule_payload())["item"]
@@ -838,6 +836,7 @@ class AutoTriggerServiceTests(unittest.TestCase):
             payload={"subscription_id": self.subscription["id"]},
         )
         self.assertTrue(stopped["stopped"])
+        self.repo.set_subscription_launch_mode(subscription_id=self.subscription['id'],user_id=self.user_id,mode='direct')
         follow_up = self.repo.create_signal_record(
             source_id=self.source["id"], lottery_type="pc28", issue_no="20260902421",
             bet_type="big_small", bet_value="小", normalized_payload={"message_text": "小1"},
@@ -1329,8 +1328,7 @@ class AutoTriggerServiceTests(unittest.TestCase):
             published_at="2026-04-18T09:35:00Z",
         )
         dispatch_result = dispatch_signal(self.repo, next_signal["id"])
-        self.assertEqual(dispatch_result["created_count"], 1)
-        self.assertIsNone(dispatch_result["jobs"][0]["auto_trigger_route_id"])
+        self.assertEqual(dispatch_result["created_count"], 0)
         next_event = self.repo.get_progression_event_by_signal(
             subscription_id=self.subscription["id"],
             signal_id=next_signal["id"],

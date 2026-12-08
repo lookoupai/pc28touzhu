@@ -1384,6 +1384,10 @@ def _dispatch_signal(
         strategy = strategy or {}
         subscription_id = int(candidate["subscription_id"])
         resolved_auto_trigger_context = _resolve_auto_trigger_context(repository, candidate, auto_trigger_context)
+        if (not resolved_auto_trigger_context and hasattr(repository,'subscription_allows_direct_dispatch')
+                and not repository.subscription_allows_direct_dispatch(subscription_id=subscription_id,user_id=int(candidate['user_id']))):
+            skipped_count += 1
+            continue
         if (strategy.get("staking_policy") or {}).get("execution_limits") and not resolved_auto_trigger_context:
             # A finite experimental budget has no manual-subscription ledger.
             # Fail closed instead of silently wagering without its limits.
@@ -1407,6 +1411,9 @@ def _dispatch_signal(
             repository, strategy=strategy, subscription_id=subscription_id, user_id=int(candidate["user_id"]),
         ):
             # 直派订阅当日命中率熔断：路由单有自己的规则/路由风控，不走这条闸。
+            if hasattr(repository, 'stop_manual_subscription_round'):
+                repository.stop_manual_subscription_round(subscription_id=subscription_id,
+                    user_id=int(candidate['user_id']),reason='daily_hit_rate_low')
             skipped_count += 1
             continue
         if _staking_policy_mode(strategy, signal) == MODE_WIN_STREAK_ROLL:
