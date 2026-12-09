@@ -242,6 +242,22 @@ class RuleLabSource:
                                (before, limit))
         return self._draw_page(rows, observed_at=observed_at, limit=limit, width=len(before), reverse=True)
 
+    def decision_history(self, predictor_id, *, before_issue, observed_at):
+        draws = self.history_draws(before_issue=before_issue, observed_at=observed_at)['items']
+        issues = [row['issue_no'] for row in draws]
+        predictions = {row['issue_no']:row for row in
+                       self.get_predictions(predictor_id,issues,observed_at=observed_at)['items']}
+        history = []
+        for draw in draws:
+            prediction = predictions.get(draw['issue_no'], {})
+            history.append(dict(issue_no=draw['issue_no'], open_at=draw['open_at'],
+                draw_available_at=draw['source_created_at'], triplet=draw['triplet'],
+                prediction_values=prediction, prediction_created_at=prediction.get('created_at'),
+                prediction_settled_at=prediction.get('settled_at'),
+                prediction_external_fetched_at=prediction.get('external_fetched_at'),
+                prediction_timing_conflict=bool(prediction.get('timing_invalid') or prediction.get('timing_conflict'))))
+        return history
+
     def get_predictions(self, predictor_id, issue_nos, *, observed_at):
         target = self.for_predictor(predictor_id)
         if target is not self:

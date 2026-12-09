@@ -423,6 +423,12 @@ def _normalize_route_settlement_policy(value: Any) -> dict:
 def _normalize_route_staking_policy(value: Any) -> dict:
     payload = value if isinstance(value, dict) else {}
     mode = str(payload.get("mode") or "fixed").strip() or "fixed"
+    chase = payload.get("chase")
+    if "chase" in payload:
+        if (not isinstance(chase, dict) or set(chase) != {"max_losses"} or
+                type(chase["max_losses"]) is not int or not 1 <= chase["max_losses"] <= 20 or
+                mode not in {"fixed", "martingale"} or "execution_limits" not in payload):
+            raise ValueError("分段策略须使用有限资金的均注或整数倍投，段长为1至20层")
     if mode not in {"fixed", "follow_source", "martingale", "win_streak_roll"}:
         raise ValueError("routes[].staking_policy.mode 仅支持 fixed、follow_source、martingale 或 win_streak_roll")
     if mode == "win_streak_roll":
@@ -472,6 +478,14 @@ def _normalize_route_staking_policy(value: Any) -> dict:
         from pc28touzhu.domain.auto_trigger_funding import normalize_execution_limits
         result["execution_limits"] = normalize_execution_limits(
             payload["execution_limits"], field_prefix="routes[].staking_policy.execution_limits")
+    if chase:
+        amount = result["fixed_amount"] if mode == "fixed" else result["base_stake"]
+        if not float(amount).is_integer() or (mode == "martingale" and (
+            not multiplier.is_integer() or not 2 <= multiplier <= 10 or
+            max_steps != chase["max_losses"] or refund_action != "hold" or cap_action != "reset"
+        )):
+            raise ValueError("分段策略须使用整数注额，倍投层数须与段长一致")
+        result["chase"] = {"max_losses": chase["max_losses"]}
     return result
 
 
@@ -621,6 +635,17 @@ def normalize_rule_payload(payload: Dict[str, Any], *, current: Optional[Dict[st
         "routes": _normalize_rule_routes(payload.get("routes", None), source=source),
     }
     from pc28touzhu.domain.execution_calendar import contract_version, normalize_execution_contract
+    active_routes = [route for route in result["routes"] if route.get("status") == "active"]
+    if any(route.get("staking_policy", {}).get("chase") for route in active_routes):
+        if (contract_version(result["daily_risk_control"]) != 2 or trigger_mode != "condition" or
+                not result["action"]["dispatch_latest_signal"]):
+            raise ValueError("分段策略须使用当前执行口径和条件触发，并在开段时派单")
+        if not all(route.get("staking_policy", {}).get("chase") for route in active_routes):
+            raise ValueError("同一规则的启用路由须统一使用分段策略，以保持入场证据口径一致")
+        from pc28touzhu.domain.rule_lab import METRICS
+        members = conditions + [item for group in result["guard_groups"] for item in group["conditions"]]
+        if any(item["metric"] not in METRICS or item.get("prediction_value") for item in members):
+            raise ValueError("分段策略的入场条件须使用实验室支持的玩法和预测方向口径")
     control=result['daily_risk_control'];metadata=normalize_execution_contract(control)
     for route in result['routes']:
         route_control=route.get('route_risk_control') or {}
@@ -783,6 +808,22 @@ def update_auto_trigger_rule(repository: Any, *, rule_id: Any, user_id: Any, pay
             repository.check_auto_trigger_execution_contract_change(user_id=normalized_user_id,rule_id=normalized_rule_id,
                 control=payload['daily_risk_control'],routes=current.get('routes'))
         normalized = normalize_rule_payload(payload, current=current)
+        if "routes" in payload or "action" in payload:
+            next_routes = {route.get("id"): route for route in normalized["routes"]}
+            protected_fields = ("staking_mode","staking_policy","play_filter_mode","play_filter",
+                                "settlement_mode","settlement_policy","subscription_risk_mode",
+                                "subscription_risk_control","delivery_target_id")
+            for route in current.get("routes", ()):
+                if not route.get("staking_policy", {}).get("chase"):
+                    continue
+                following = next_routes.get(route["id"], {})
+                if (normalized["action"] != current["action"] or
+                        any(route.get(key) != following.get(key) for key in protected_fields)):
+                    for subscription_id in current["subscription_ids"]:
+                        last = repository.get_latest_chase_round(
+                            route_id=route["id"],subscription_id=subscription_id,user_id=normalized_user_id)
+                        if last.get("status") == "active":
+                            raise ValueError("分段轮次仍在运行，请在停段后调整执行配置")
         _validate_rule_routes(repository, user_id=normalized_user_id, routes=normalized.get("routes") or [])
         item = repository.update_auto_trigger_rule_record(rule_id=normalized_rule_id, user_id=normalized_user_id, **normalized)
         if not item:
@@ -1294,6 +1335,20 @@ def _match_condition(condition: Dict[str, Any], performance: Dict[str, Any]) -> 
     condition_type = str(condition.get("type") or "hit_rate").strip() or "hit_rate"
     if condition_type == "always":
         return {**condition, "metric_label": METRIC_LABELS.get(metric_key, metric_key)}
+    chase_features = performance.get("chase_features")
+    if chase_features is not None:
+        from pc28touzhu.domain.rule_lab import match_condition
+        features = chase_features.get(metric_key)
+        if features is None:
+            return None
+        value = match_condition(condition, features)["value"]
+        if value is not None and _compare(value, condition["operator"], condition["threshold"]):
+            result = {**condition, "actual_"+condition_type: value, "metric_label": METRIC_LABELS.get(metric_key, metric_key)}
+            if condition_type == "hit_rate":
+                window = features["rates"][str(condition["window_size"])]
+                result.update(sample_count=window["sample_count"], hit_count=window["hit_count"])
+            return result
+        return None
     if condition_type in DRAW_CONDITION_TYPES:
         draw_snapshot = performance.get("draw_streak") or {}
         snapshot_key = "absent_metrics" if condition_type == "draw_absence" else "metrics"
@@ -1519,6 +1574,26 @@ def _is_in_cooldown(repository: Any, rule: Dict[str, Any], subscription_id: int,
     if distance is None:
         return str(latest_issue_no or "") == str(last_event.get("latest_issue_no") or "")
     return distance < cooldown_issues
+
+
+def _chase_route_can_open(repository, rule, subscription, route, dispatch_gate, feature_issue):
+    subscription_id = int(subscription["id"])
+    if not route.get("staking_policy", {}).get("chase"):
+        return not _is_in_cooldown(repository, rule, subscription_id, feature_issue)
+    financial = repository.get_auto_trigger_route_subscription_financial_state(
+        route_id=int(route["id"]), subscription_id=subscription_id, user_id=int(rule["user_id"]))
+    if financial.get("threshold_status") == "chase_exhausted":
+        return False
+    last = repository.get_latest_chase_round(
+        route_id=int(route["id"]), subscription_id=subscription_id, user_id=int(rule["user_id"]))
+    if not last:
+        return True
+    if last["status"] == "active" or last["end_reason"] in {"insufficient_base", "insufficient_next_stake"}:
+        return False
+    evidence_distance = _issue_distance(feature_issue, last["last_issue_no"])
+    start_distance = _issue_distance(dispatch_gate["signal_issue_no"], last["started_issue_no"])
+    return (evidence_distance is not None and evidence_distance > 0 and start_distance is not None
+            and start_distance >= int(rule.get("cooldown_issues") or 0))
 
 
 def _record_event(
@@ -2528,6 +2603,27 @@ def _apply_always_evidence(performance: dict, clock: dict) -> None:
     performance['latest_settled_issue'] = latest
 
 
+def _read_chase_performance(source, conditions, draw_clock, now, cache):
+    from pc28touzhu.domain.rule_lab import build_features
+    from pc28touzhu.services.rule_lab_auto_trigger import _source_identity, _trusted_origin
+    from pc28touzhu.services.rule_lab_source import RuleLabSource
+    identity = _source_identity(source)
+    if not identity or identity[0] != _trusted_origin([source]):
+        raise ValueError("分段策略需要可与实验室逐期数据核对的预测来源")
+    predictor_id = identity[1]
+    issue = draw_clock['latest_issue_no']
+    key = ('chase_history', predictor_id, issue)
+    if key not in cache:
+        cache[key] = RuleLabSource().decision_history(
+            predictor_id, before_issue=str(int(issue)+1), observed_at=now.isoformat())
+    features = {metric:build_features(metric, cache[key], decision_at=now.isoformat(), include_timing=True)
+                for metric in {item["metric"] for item in conditions}}
+    # The simulator breaks streaks when the target's immediate predecessor is missing.
+    if not features or any(item["latest_issue_no"] != issue for item in features.values()):
+        return {"latest_settled_issue": "", "chase_features": {}}
+    return {"latest_settled_issue": issue, "chase_features": features}
+
+
 def _add_prediction_direction_streaks(repository: Any, *, source_id: int, conditions: list[dict], performance: dict) -> None:
     selected = [c for c in conditions if c.get("type") in PREDICTION_STREAK_TYPES and c.get("prediction_value")]
     latest = str(performance.get("latest_settled_issue") or "")
@@ -2725,7 +2821,13 @@ def evaluate_auto_trigger_rule(
             performance = {"metrics": {}}
             performance_fetch = {"source": "draw_history", "attempts": 0}
             condition_draw_clock = draw_clock
-            if has_prediction_conditions:
+            segmented = has_routes and any(route.get("staking_policy", {}).get("chase") for route in active_routes)
+            if segmented:
+                condition_draw_clock = _always_trigger_clock(condition_draw_clock, draw_fetcher=draw_fetcher)
+                performance = _read_chase_performance(source, all_conditions, condition_draw_clock,
+                    now or datetime.now(timezone.utc), draw_data_cache)
+                performance_fetch = {"source": "rule_lab_decision_history", "attempts": 1}
+            elif has_prediction_conditions:
                 try:
                     performance_url = _performance_url_from_source(source)
                     if performance_url in performance_results_by_url:
@@ -2745,7 +2847,7 @@ def evaluate_auto_trigger_rule(
                 _add_prediction_direction_streaks(
                     repository, source_id=int(subscription["source_id"]), conditions=all_conditions, performance=performance,
                 )
-            if has_draw_conditions:
+            if has_draw_conditions and not segmented:
                 performance = copy.deepcopy(performance)
                 performance.pop("draw_streak", None)
                 try:
@@ -2766,7 +2868,7 @@ def evaluate_auto_trigger_rule(
                     performance["latest_settled_issue"] = snapshot["latest_issue_no"]
                     performance["draw_streak"] = snapshot
                     condition_draw_clock = draw_data["clock"]
-            if has_always_condition:
+            if has_always_condition and not segmented:
                 condition_draw_clock = _always_trigger_clock(condition_draw_clock, draw_fetcher=draw_fetcher)
                 _apply_always_evidence(performance,condition_draw_clock)
             latest_issue_no = str(performance.get("latest_settled_issue") or "")
@@ -2784,7 +2886,7 @@ def evaluate_auto_trigger_rule(
                 )
                 summary["skipped_count"] += 1
                 continue
-            if _is_in_cooldown(repository, rule, int(subscription["id"]), latest_issue_no):
+            if not segmented and _is_in_cooldown(repository, rule, int(subscription["id"]), latest_issue_no):
                 events.append(
                     _record_event(
                         repository,
@@ -2844,6 +2946,9 @@ def evaluate_auto_trigger_rule(
                     stop_reason = 'subscription_not_automatic'
                 elif any(current_rule.get(key) != rule.get(key) for key in ("trigger_mode", "schedule", "conditions", "guard_groups")):
                     stop_reason = "rule_configuration_changed"
+                elif segmented and any(current_rule.get(key) != rule.get(key)
+                                       for key in ("action", "routes", "cooldown_issues")):
+                    stop_reason = "rule_configuration_changed"
                 elif not time_gate["allowed"]:
                     stop_reason = time_gate["reason"]
                 elif current_day.get("stopped"):
@@ -2893,6 +2998,16 @@ def evaluate_auto_trigger_rule(
                         ))
                         summary["skipped_count"] += 1
                         continue
+                    if segmented:
+                        active_routes = [
+                            route for route in active_routes if
+                            _chase_route_can_open(unit, rule, subscription, route, dispatch_gate, latest_issue_no)
+                        ]
+                        if not active_routes:
+                            events.append(_record_event(unit, rule=rule, subscription=subscription,
+                                performance=performance, status="skipped", reason="chase_waiting_to_reopen"))
+                            summary["skipped_count"] += 1
+                            continue
                 if subscription_status == "standby" and not has_routes:
                     activated = unit.update_subscription_status(
                         subscription_id=int(subscription["id"]),
@@ -2987,6 +3102,12 @@ def evaluate_auto_trigger_rule(
                         draw_clock=condition_draw_clock,
                         rule=rule,
                     )
+                if segmented and not (dispatch_result or {}).get("created_count"):
+                    events.append(_record_event(unit, rule=rule, subscription=subscription,
+                        performance=performance, status="skipped", reason="chase_open_not_dispatched",
+                        dispatch_result=dispatch_result))
+                    summary["skipped_count"] += 1
+                    continue
                 event = _record_event(
                     unit,
                     rule=rule,

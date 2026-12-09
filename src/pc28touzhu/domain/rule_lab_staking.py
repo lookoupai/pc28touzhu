@@ -310,6 +310,16 @@ def reserve_stake(policy, runtime, plan, *, round_no):
     return dict(runtime=r, context=context)
 
 
+def chase_transition(step, max_losses, net_cents):
+    if net_cents > 0:
+        return 1, 'chase_profit'
+    if net_cents < 0:
+        if step == max_losses:
+            return 1, 'chase_loss_cap'
+        return step + 1, ''
+    return step, ''
+
+
 def _update_equity(runtime):
     balance = _safe_money(runtime['balance_cents'])
     runtime['peak_equity_cents'] = max(runtime['peak_equity_cents'], balance)
@@ -355,17 +365,9 @@ def settle_stake(policy, runtime, context, outcome):
     _update_equity(r)
     close_reason = ''
     if policy.get('chase'):
-        step=context['step']
-        if net>0:
-            close_reason='chase_profit'
-        elif net<0:
-            if step<policy['chase']['max_losses']:
-                r['step']=step+1
-            else:
-                r['cap_hits']+=1
-                close_reason='chase_loss_cap'
-        else:
-            r['step']=step
+        r['step'], close_reason = chase_transition(context['step'], policy['chase']['max_losses'], net)
+        if close_reason == 'chase_loss_cap':
+            r['cap_hits'] += 1
         if close_reason:
             r.update(state='waiting',step=1,stop_reason=close_reason,stop_issue=context['issue_no'],
                      last_closed_issue=context['issue_no'])

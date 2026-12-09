@@ -6975,6 +6975,36 @@ class DatabaseRepository:
             ).fetchone()
         return self._serialize_subscription_runtime_run_row(dict(row)) if row else None
 
+    def get_latest_chase_round(self, *, route_id: int, subscription_id: int, user_id: int) -> dict:
+        return self._fetch_one("""
+            SELECT r.id,r.status,r.started_issue_no,r.last_issue_no,r.end_reason
+            FROM auto_trigger_route_subscription_runtime_runs r
+            JOIN subscription_progression_events e ON e.id=(
+                SELECT first.id FROM subscription_progression_events first
+                WHERE first.auto_trigger_route_id=r.route_id AND first.subscription_id=r.subscription_id
+                  AND first.auto_trigger_runtime_run_id=r.id ORDER BY first.id LIMIT 1)
+            WHERE r.route_id=? AND r.subscription_id=? AND r.user_id=?
+              AND json_type(e.execution_snapshot_json,'$.chase')='object'
+            ORDER BY r.id DESC LIMIT 1
+            """, (route_id, subscription_id, user_id)) or {}
+
+    def stop_chase_for_execution_limit(self, *, user_id, rule_id, subscription_id, route_id,
+                                       rule_run_id, issue_no, reason):
+        result = self.stop_auto_trigger_route_round_runtime(
+            user_id=user_id, rule_id=rule_id, subscription_id=subscription_id, route_id=route_id,
+            rule_run_id=rule_run_id, end_reason=reason)
+        conn = self._execution_risk_connection()
+        if result['closed']:
+            conn.execute('UPDATE auto_trigger_route_subscription_runtime_runs SET last_issue_no=? WHERE id=?',
+                         (issue_no, result['runtime_run_id']))
+        if reason in ('insufficient_base','insufficient_next_stake'):
+            conn.execute("""UPDATE auto_trigger_route_subscription_financial_state
+                SET threshold_status='chase_exhausted', stopped_reason=?, updated_at=?
+                WHERE route_id=? AND subscription_id=? AND user_id=?""",
+                (reason,_utc_now_iso(),route_id,subscription_id,user_id))
+        self._close_orphaned_auto_trigger_rule_runs(conn,rule_id=rule_id,user_id=user_id,
+                                                  subscription_id=subscription_id)
+
     def ensure_auto_trigger_rule_run(
         self,
         *,
@@ -10268,6 +10298,9 @@ class DatabaseRepository:
             rule_daily_risk_control=control,route_daily_risk_control=route_control,
             subscription_risk_control=subscription_control,
             runtime_scope='route' if route_id else 'subscription')
+        chase = (strategy.get('staking_policy') or {}).get('chase')
+        if chase and route_id:
+            snapshot['chase'] = copy.deepcopy(chase)
         config = {key:value for key,value in snapshot.items() if key != 'decision_at'}
         snapshot['config_hash'] = hashlib.sha256(json.dumps(config,sort_keys=True,separators=(',',':'),
             ensure_ascii=False,allow_nan=False).encode()).hexdigest()
@@ -10977,7 +11010,11 @@ class DatabaseRepository:
         settlement=_event_settlement_context(current_event=event,signal=signal,strategy=strategy)
         profit,loss,net=_progression_money_deltas(result_type=result_type,settlement_context=settlement,
             signal=_leg_aware_signal(signal,context,event.get('result_context')),stake_amount=event['stake_amount'],result_context=context)
-        if result_type=='hit':step=1
+        if frozen.get('chase'):
+            from pc28touzhu.domain.rule_lab_staking import chase_transition
+            step, _ = chase_transition(int(event['progression_step']), frozen['chase']['max_losses'],
+                                       self._risk_money_cents(net))
+        elif result_type=='hit':step=1
         elif result_type=='refund':step=int(event['progression_step']) if event['refund_action']=='hold' else 1
         elif int(event['progression_step'])>=int(event['max_steps']):step=1 if event['cap_action']=='reset' else int(event['max_steps'])
         else:step=int(event['progression_step'])+1
@@ -11060,6 +11097,16 @@ class DatabaseRepository:
             self._stop_execution_runtime(conn,event=event,reason=reason,scope='round',day=day,now=now)
             outcomes.append(dict(stopped=True,scope='round',reason=reason,rule_id=rid,route_id=route_id,
                                  stat_date=day,runtime_run_id=runtime_id,cause_event_id=event['id']))
+        elif snapshot.get('chase') and runtime['status']=='active':
+            from pc28touzhu.domain.rule_lab_staking import chase_transition
+            _, close_reason = chase_transition(int(event['progression_step']),
+                                               snapshot['chase']['max_losses'], group['net_cents'])
+            if close_reason:
+                self._stop_execution_runtime(conn,event=event,reason=close_reason,scope='round',day=day,now=now)
+                self._close_orphaned_auto_trigger_rule_runs(conn,rule_id=rid,user_id=user_id,
+                                                          subscription_id=event['subscription_id'])
+                outcomes.append(dict(stopped=True,scope='round',reason=close_reason,rule_id=rid,route_id=route_id,
+                                     stat_date=day,runtime_run_id=runtime_id,cause_event_id=event['id']))
         result=outcomes[0] if outcomes else dict(stopped=False,scope='rule',rule_id=rid,stat_date=day)
         conn.execute('UPDATE auto_trigger_risk_groups SET risk_evaluated_at=?,risk_outcome_json=? WHERE id=?',
                      (now,_safe_json_dumps(result),group_id))

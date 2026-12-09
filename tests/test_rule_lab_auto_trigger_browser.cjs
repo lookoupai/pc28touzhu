@@ -7,7 +7,7 @@ const {chromium}=require('/tmp/pc28-cycle-ui-tools/node_modules/playwright-core'
  const api=async(url,body)=>{const r=await context.request[body===undefined?'get':'post'](info.url+url,body===undefined?{}:{data:body});assert.ok(r.ok(),await r.text());return r.json();};
  const evidence='/tmp/pc28-rule-link-ui-evidence';fs.mkdirSync(evidence,{recursive:true});const original=await api('/__fixture/state');
  class AdoptionPage{
-  async openExperiment(eid=info.experiment_id){await page.goto(info.url+'/rule-lab?batch_id='+info.batch_id+'&experiment_id='+eid);await page.locator('#labAutoTriggerDetailButton').waitFor({state:'visible'});await page.waitForFunction(()=>!document.getElementById('labAutoTriggerDetailButton').disabled);}
+  async openExperiment(eid=info.experiment_id,batch=info.batch_id){await page.goto(info.url+'/rule-lab?batch_id='+batch+'&experiment_id='+eid);await page.locator('#labAutoTriggerDetailButton').waitFor({state:'visible'});await page.waitForFunction(()=>!document.getElementById('labAutoTriggerDetailButton').disabled);}
   async open(){await page.getByRole('button',{name:'创建自动触发规则',exact:true}).click();await page.locator('#labAutoTriggerRuleName').waitFor();await this.idle();}
   async idle(){await page.waitForFunction(()=>document.getElementById('labAutoTriggerPanel').getAttribute('aria-busy')!=='true');}
   async configure(name){await page.getByLabel('规则名称',{exact:true}).fill(name);await page.getByLabel('本地测试目标',{exact:true}).check();await page.locator('#labAutoTriggerRiskSummary').click();await page.getByLabel('每日最多启动次数',{exact:true}).fill('0');}
@@ -29,5 +29,19 @@ const {chromium}=require('/tmp/pc28-cycle-ui-tools/node_modules/playwright-core'
  // Favorite of an upstream predictor with no platform source creates all missing objects.
  await page.goto(info.url+'/rule-lab');await page.getByRole('button',{name:'研究工作区',exact:true}).click();await page.getByRole('tab',{name:'候选收藏',exact:true}).click();await page.locator('[data-favorite-auto-trigger="'+info.favorite_id+'"]').click();await page.locator('#labAutoTriggerRuleName').waitFor();await flow.idle();await flow.configure('收藏创建新来源');await flow.preview();await flow.save();assert.match(await page.locator('#labAutoTriggerBody').innerText(),/先启用来源/);assert.equal((await api('/__fixture/state')).signal_sources,original.signal_sources+1);assert.equal(await page.locator('#labAutoTriggerBody img').count(),0);
  await page.setViewportSize({width:390,height:844});await flow.openExperiment(info.rate_id);await flow.open();await flow.configure('手机预览');await flow.preview();assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);assert.equal(await page.locator('#labAutoTriggerPanel').evaluate(n=>n.scrollWidth<=n.clientWidth),true,JSON.stringify(await page.locator('#labAutoTriggerPanel').evaluate(n=>[...n.querySelectorAll('*')].filter(e=>e.getBoundingClientRect().right>innerWidth+1).map(e=>({tag:e.tagName,id:e.id,cls:e.className,right:e.getBoundingClientRect().right})))));await page.locator('#labAutoTriggerPanel').screenshot({path:path.join(evidence,'adoption-mobile.png')});page.once('dialog',d=>d.accept());await page.keyboard.press('Escape');assert.equal(await page.locator('#labAutoTriggerPanel').isVisible(),false);assert.equal(await page.locator('#labBatchSelect').evaluate(n=>n===document.activeElement),true);
+ for(const [i,row] of info.chase_rows.entries()){
+  const multiplier=i+2,name='杀组分段倍投'+multiplier+'倍';
+  await flow.openExperiment(row.experiment,row.batch);await flow.open();await flow.configure(name);
+  assert.equal(await page.getByLabel('执行预算（元）',{exact:true}).inputValue(),'1000');
+  await page.getByLabel('执行预算（元）',{exact:true}).fill('100');await flow.preview();
+  const preview=await page.locator('#labAutoTriggerPreviewResult').innerText();
+  assert.match(preview,/分段倍投/);assert.match(preview,/整期净盈利或末层净亏结束本段/);
+  assert.match(preview,multiplier===2?/3.00 元 → 6.00 元 → 12.00 元/:/3.00 元 → 9.00 元 → 27.00 元/);
+  await flow.save();
+  const saved=(await api('/__fixture/state')).rules.find(r=>r.name===name);
+  assert.equal(saved.status,'inactive');assert.equal(saved.conditions[0].min_sample_count,50);
+  assert.equal(saved.routes[0].staking_policy.execution_limits.initial_capital,100);
+  assert.deepEqual(saved.routes[0].staking_policy.chase,{max_losses:3});
+ }
  assert.deepEqual(errors,[]);const final=await api('/__fixture/state');assert.equal(final.execution_jobs,0);assert.equal(final.auto_trigger_rule_runs,0);console.log('Adoption Chromium passed: new fixed, existing two-leg roll, exact lost-response retry, always editor, drift, favorite missing source, deep links, mobile and zero dispatch. '+evidence);
 }finally{if(browser)await browser.close();child.stdin.end();child.kill('SIGTERM');}})().catch(e=>{console.error(e);process.exitCode=1;});

@@ -20,6 +20,13 @@ class CrossDayExecutionParityTests(unittest.TestCase):
     def test_delayed_results_and_worker_restart(self):
         self.run_case(count=16,delays={1:240,3:250},page_size=1,restart=True)
 
+    def test_kill_group_chase_matches_laboratory_issue_by_issue(self):
+        for multiplier in (2,3):
+            with self.subTest(multiplier=multiplier):
+                result=self.run_case(count=78,metric='kill_group',mode='martingale',
+                    settlement='pc28_high_regular',chase_multiplier=multiplier)
+                self.assertTrue(any(row['stop_reason']=='chase_profit' for row in result['right']))
+
     def test_visible_prediction_streak_condition(self):
         self.run_case(count=24,condition=dict(type='hit_streak',operator='gte',threshold=2))
 

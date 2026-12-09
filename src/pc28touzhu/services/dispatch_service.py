@@ -679,6 +679,14 @@ def _dispatch_signal_for_auto_trigger_routes(
             auto_trigger_route_id=route_id,
         )
         if not progression_event:
+            chase = strategy["staking_policy"].get("chase")
+            if chase:
+                if not v2 or not issue_window or issue_window.get("clock_stale") or issue_window.get("remaining_seconds") is None:
+                    _skip_route(route, "chase_draw_clock_unavailable")
+                    continue
+                if issue_window["remaining_seconds"] < 40 or issue_window.get("issue_offset") != 1:
+                    _skip_route(route, "chase_issue_window_closed")
+                    continue
             progression_state = repository.get_auto_trigger_route_progression_state(
                 route_id=route_id,
                 subscription_id=int(subscription_id),
@@ -698,6 +706,11 @@ def _dispatch_signal_for_auto_trigger_routes(
                 stake_units=int((stake_plan_preview.get("group_play") or {}).get("unit_count") or 1),
             )
             if not limit_verdict["allowed"]:
+                if chase and route_rule_run_id:
+                    repository.stop_chase_for_execution_limit(
+                        user_id=user_id, rule_id=int(auto_trigger_context["rule_id"]),
+                        route_id=route_id, subscription_id=int(subscription_id), rule_run_id=int(route_rule_run_id),
+                        issue_no=str(route_signal["issue_no"]), reason=limit_verdict["reason"])
                 _skip_route(route, str(limit_verdict["reason"]),
                             planned_amount=float(stake_plan_preview["amount"]))
                 continue

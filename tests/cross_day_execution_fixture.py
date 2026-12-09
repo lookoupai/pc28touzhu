@@ -5,14 +5,17 @@ No decision, stake, risk, or settlement implementation is mocked.
 """
 import copy
 import json
+import os
 import sqlite3
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from unittest.mock import patch
 
 from tests.execution_runtime_fixture import ExecutionRuntimeFixture
 from tests.test_rule_lab_source import SourceFixture, stamp, SHANGHAI
 from pc28touzhu.domain.rule_lab import build_experiments_from_conditions, normalize_batch_payload
+from pc28touzhu.domain.rule_lab_group import source_value
 from pc28touzhu.rule_lab_worker import RuleLabWorker
 from pc28touzhu.services.rule_lab_source import RuleLabSource
 from pc28touzhu.services.rule_lab_store import RuleLabStore
@@ -81,7 +84,8 @@ class TracedStore(RuleLabStore):
 
 
 def dual_run(*,count=32,metric='big_small',mode='fixed',origin=None,delays=None,pattern=None,
-             settlement='pc28_fullpay_netdisk_regular',page_size=200,restart=False,output=None,condition=None):
+             settlement='pc28_fullpay_netdisk_regular',page_size=200,restart=False,output=None,condition=None,
+             chase_multiplier=None):
     fixture=ExecutionRuntimeFixture('runTest');fixture.setUp()
     try:
         f=fixture
@@ -89,12 +93,23 @@ def dual_run(*,count=32,metric='big_small',mode='fixed',origin=None,delays=None,
         pattern=pattern or PATTERN;delays=delays or {}
         risk=dict(version=1,mode='round',round=dict(enabled=True,profit_target=20,loss_limit=30),
             day=dict(enabled=True,profit_target=50,loss_limit=50),cooldown_issues=2)
-        f.v2(mode=mode,metric=metric,risk=risk,settlement=settlement)
+        if chase_multiplier:
+            risk.update(round=dict(enabled=False),day=dict(enabled=False),cooldown_issues=10,
+                        execution_contract_version=2)
+            f.promote(mode=mode,metric=metric,risk=risk,settlement=settlement,amount=1,
+                      chase={'max_losses':3},max_steps=3,multiplier=chase_multiplier,cap_action='stop_round',
+                      initial_capital=100,condition=condition)
+        else:
+            f.v2(mode=mode,metric=metric,risk=risk,settlement=settlement)
         condition=condition or {'type':'always'}
         runtime_condition=dict(condition,metric=metric)
         f.rule=update_auto_trigger_rule(f.repo,user_id=f.uid,rule_id=f.rid,
             payload={'conditions':[runtime_condition]})['item']
         source=SourceFixture(Path(f.tmp.name)/'dual-source.db')
+        if chase_multiplier:
+            environment=patch.dict(os.environ,{'RULE_LAB_SOURCE_DB':str(source.path)})
+            environment.start()
+            f.addCleanup(environment.stop)
         source.execute("INSERT INTO predictors VALUES(15,'local audit','pc28',1,1,'records','must-not-export')")
         facts=[]
         with sqlite3.connect(source.path) as conn:
@@ -115,7 +130,7 @@ def dual_run(*,count=32,metric='big_small',mode='fixed',origin=None,delays=None,
         last_day=target[-1]['open'].astimezone(SHANGHAI).date().isoformat()
         now=stamp(max(item['available'] for item in facts)+timedelta(days=1))
         config=normalize_batch_payload(dict(name='actual dual engine evidence',mode='backtest',predictor_id=15,
-            metric=metric,stake_amount=10,start_date=first_day,end_date=last_day,
+            metric=metric,stake_amount=1 if chase_multiplier else 10,start_date=first_day,end_date=last_day,
             risk_policy=dict(f.config['risk_policy'],execution_contract_version=2),staking_policy=f.config['staking_policy']),now=now)
         store=TracedStore(Path(f.tmp.name)/'dual-lab.db');store.initialize()
         defs=build_experiments_from_conditions(metric,[condition],settlement_rule_ids=[settlement])
@@ -210,7 +225,8 @@ def dual_run(*,count=32,metric='big_small',mode='fixed',origin=None,delays=None,
                 if not previous['open']<=at<=previous['open']+timedelta(seconds=170):continue
                 f.latest=latest
                 if current not in signal_ids:
-                    signal_ids[current]=f.signal()['id']
+                    value=source_value({'combo':'大单'}) if chase_multiplier and metric=='kill_group' else None
+                    signal_ids[current]=f.signal(value)['id']
                 clock=dict(latest_issue_no=str(latest),latest_open_time=stamp(previous['open']),fetched_at=stamp(at),stale=False)
                 # Independent public performance adapter, for the optional streak case.
                 hits=[]

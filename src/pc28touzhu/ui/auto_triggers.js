@@ -678,7 +678,7 @@
                         '上限 ' + Number(executionLimits.max_stake).toFixed(2) + ' 元；跨日延续'
                     : '';
                 const base = staking.base_amount || staking.fixed_amount || staking.base_stake;
-                const cycle = staking.mode === 'win_streak_roll' ? '过 ' + staking.target_streak + ' 关 · ' : '';
+                const cycle = staking.chase ? (staking.mode === 'martingale' ? '分段倍投 ' + staking.multiplier + ' 倍 · ' : '分段均注 · ') + staking.chase.max_losses + ' 层 · ' : staking.mode === 'win_streak_roll' ? '过 ' + staking.target_streak + ' 关 · ' : '';
                 const amount = base != null ? '起始 ' + base : '跟随来源金额';
                 const override = route?.settlement_mode === 'override';
                 const policy = override ? route.settlement_policy || {} : sub.strategy_v2?.settlement_policy || {};
@@ -1179,6 +1179,9 @@
     function originMoney(value) { return value === null || value === undefined ? '未记录' : Number(value).toFixed(2) + ' 元'; }
     function originRisk(risk) { const gate=risk?.hit_rate_gate||{}, basis=gate.basis==='financial'?'按整期盈亏':gate.basis==='prediction'?'按预测覆盖':gate.basis?'未知口径':'沿用原有口径';if (!risk?.enabled) return gate.basis?'关闭；熔断口径记录为'+basis:'关闭'; return [risk.profit_target ? '止盈 ' + originMoney(risk.profit_target) : '', risk.loss_limit ? '止损 ' + originMoney(risk.loss_limit) : '', gate.enabled ? basis+'命中率低于 ' + gate.threshold + '%（至少 ' + gate.min_settled_count + ' 笔）' : ''].filter(Boolean).join('；') || '已启用'; }
     function originStaking(p={}) {
+        if (p.chase) return (p.mode === 'martingale' ? '分段倍投 · ' + p.multiplier + ' 倍 · ' : '分段均注 · ') +
+            p.chase.max_losses + ' 层 · 整期净盈利或末层净亏时停段' +
+            (p.execution_limits ? ' · 执行预算 ' + originMoney(p.execution_limits.initial_capital) : '');
         if (p.mode === 'win_streak_roll') return '过关 · ' + (p.structure === 'single_play' ? ((metricOptions.find(x=>x[0]===p.play_type)||[])[1] || p.play_type) + '单玩法' : '主注单双、辅注组合 · 结构 ' + (p.structure || '跟随信号')) + ' · 起始 ' + originMoney(p.base_amount) + ' · ' + p.target_streak + ' 关 · ' + (p.roll_mode === 'all_in' ? '本轮余额全押' : '链条滚动');
         if (p.mode === 'martingale') return '倍投 · 起注 ' + originMoney(p.base_stake) + ' · ' + p.multiplier + ' 倍 · ' + p.max_steps + ' 层';
         return (p.mode === 'follow_source' ? '跟随来源金额' : '均注 · 每注 ' + originMoney(p.fixed_amount));

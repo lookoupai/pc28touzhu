@@ -33,6 +33,18 @@ def main():
   legacy_config=normalize_batch_payload(dict(name='旧版组合实验',mode='backtest',predictor_id=1,metric='combo',stake_amount=1,start_date='2026-11-01',end_date='2026-11-30',risk_policy=policy(cooldown_issues=10)),now=NOW)
   legacy=store.create_batch(admin['id'],legacy_config,'旧版来源',definitions,now=NOW)
   legacy_exp=store.list_experiments(admin['id'],legacy['id'])[0]
+  chase_rows=[]
+  for multiplier in (2,3):
+   chase_config=normalize_batch_payload(dict(name=f'杀组分段倍投{multiplier}倍',mode='backtest',predictor_id=1,
+       metric='kill_group',stake_amount=1,start_date='2026-11-01',end_date='2026-11-30',
+       risk_policy=dict(version=1,mode='round',round=dict(enabled=False),day=dict(enabled=False),
+                        cooldown_issues=10,execution_contract_version=2),
+       staking_policy=dict(version=2,mode='martingale',multiplier=multiplier,max_steps=3,refund_action='hold',
+                           cap_action='stop_round',chase=dict(max_losses=3),initial_capital=1000,max_stake=500)),now=NOW)
+   chase_defs=build_experiments_from_conditions('kill_group',[dict(type='hit_rate',operator='gte',threshold=85,window_size=50)],
+                                               settlement_rule_ids=['pc28_high_regular'])
+   chase_batch=store.create_batch(admin['id'],chase_config,'jnd28一阶转移增强',chase_defs,now=NOW)
+   chase_rows.append(dict(batch=chase_batch['id'],experiment=store.list_experiments(admin['id'],chase_batch['id'])[0]['id']))
   risk_template=service.save_template(admin['id'],dict(request_id='fixture-risk-template',kind='risk',name='旧版风控数值',description='',definition=dict(metrics=['combo'],policy=policy())),now=NOW)['template']
   favorite=service.save_favorite(admin['id'],dict(request_id='fixture-favorite',batch_id=batches[1]['id'],experiment_id=exps[1][2]['id'],name='候选 <img src=x>',notes='独立快照'),now=NOW)['favorite']
   app=PlatformApiApplication(repo,'offline',secret,rule_lab_service=service)
@@ -44,6 +56,6 @@ def main():
     start('200 OK',[('Content-Type','application/json')]);return [json.dumps(data).encode()]
    return app(env,start)
   with make_server('127.0.0.1',0,serve,handler_class=QuietHandler) as server:
-   print(json.dumps(dict(url='http://127.0.0.1:'+str(server.server_port),cookie_name=SESSION_COOKIE_NAME,cookie=build_session_cookie_value(admin['id'],secret),batch_id=batches[0]['id'],other_batch_id=batches[1]['id'],experiment_id=exps[0][1]['id'],always_id=exps[0][0]['id'],rate_id=exps[0][2]['id'],favorite_id=favorite['id'],target_id=target['id'],subscription_id=existing['id'],legacy_batch_id=legacy['id'],legacy_experiment_id=legacy_exp['id'],risk_template_id=risk_template['id'])),flush=True)
+   print(json.dumps(dict(url='http://127.0.0.1:'+str(server.server_port),cookie_name=SESSION_COOKIE_NAME,cookie=build_session_cookie_value(admin['id'],secret),batch_id=batches[0]['id'],other_batch_id=batches[1]['id'],experiment_id=exps[0][1]['id'],always_id=exps[0][0]['id'],rate_id=exps[0][2]['id'],favorite_id=favorite['id'],target_id=target['id'],subscription_id=existing['id'],legacy_batch_id=legacy['id'],legacy_experiment_id=legacy_exp['id'],risk_template_id=risk_template['id'],chase_rows=chase_rows)),flush=True)
    threading.Thread(target=server.serve_forever,daemon=True).start();sys.stdin.read();server.shutdown()
 if __name__=='__main__':main()

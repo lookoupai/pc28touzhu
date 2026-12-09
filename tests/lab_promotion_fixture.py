@@ -37,7 +37,7 @@ class PromotionRuntimeFixture(PromotionFixture):
         return self.now.astimezone(timezone(timedelta(hours=8))).strftime('%Y-%m-%d')
 
     def promote(self, metric='combo', mode='win_streak_roll', reuse=False, risk=None,
-                selection=None, settlement='pc28_fullpay_netdisk_regular', amount=10, **funding):
+                selection=None, settlement='pc28_fullpay_netdisk_regular', amount=10, condition=None, **funding):
         funds = dict(version=2, mode=mode, initial_capital=1000, max_stake=500)
         if mode == 'win_streak_roll':
             funds.update(target_streak=3, roll_mode='chain')
@@ -51,7 +51,7 @@ class PromotionRuntimeFixture(PromotionFixture):
                    risk_policy=risk or dict(version=1, mode='round'), staking_policy=funds)
         self.config = normalize_batch_payload(raw, now=NOW)
         definitions = build_experiments_from_conditions(metric,
-            [{'type':'miss_streak', 'operator':'gte', 'threshold':2}], settlement_rule_ids=[settlement])
+            [condition or {'type':'miss_streak', 'operator':'gte', 'threshold':2}], settlement_rule_ids=[settlement])
         batch = self.store.create_batch(self.uid, self.config, '预测来源15', definitions, now=NOW)
         self.exp = self.store.list_experiments(self.uid, batch['id'])[0]
         self.snapshot = definitions[0]['settlement_snapshot']

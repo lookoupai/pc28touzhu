@@ -27,6 +27,7 @@ from pc28touzhu.services.rule_lab_store import RuleLabError
 DRAFT_FIELDS = {'rule_name','subscription_mode','source_mode','source_id','subscription_id',
                 'subscription_name','delivery_target_ids','stake_amount','cooldown_issues',
                 'max_starts_per_day','round_risk','day_risk'}
+DRAFT_OPTIONAL_FIELDS = {'initial_capital'}
 RULE_FIELDS = ('name','conditions','guard_groups','action','daily_risk_control','cooldown_issues',
                'cycle_policy','trigger_mode','schedule','routes','scope_mode','subscription_ids')
 CONDITION_FIELDS = ('conditions','guard_groups','trigger_mode','schedule')
@@ -194,7 +195,6 @@ def _compatible(strategy,metric):
 def _reusable(strategy,frozen):
     """Keep the dispatcher family while freezing execution settings on routes."""
     funds=frozen.get('staking_policy') or {}
-    if funds.get('chase'):return False
     if strategy['staking_policy']['mode']!=funds.get('mode','fixed') or not _compatible(strategy,frozen['metric']):
         return False
     selection=funds.get('selection') or {}
@@ -266,7 +266,7 @@ def _draft(source,options,raw):
         max_starts_per_day=min(1000,_lab_daily_starts(risk,source.get('staking_policy'))),
         round_risk=_default_risk(risk.get('round')),day_risk=_default_risk(risk.get('day'),True))
     if raw is not None:
-        _object(raw,DRAFT_FIELDS,DRAFT_FIELDS)
+        _object(raw,DRAFT_FIELDS|DRAFT_OPTIONAL_FIELDS,DRAFT_FIELDS)
         default=copy.deepcopy(raw)
     d=default
     d['rule_name']=_text(d['rule_name'],'规则名称',80)
@@ -281,6 +281,11 @@ def _draft(source,options,raw):
     d['cooldown_issues']=_integer(d['cooldown_issues'],'冷却期数',0,1000000)
     d['max_starts_per_day']=_integer(d['max_starts_per_day'],'每日最多开轮（0为不限）',0,1000)
     d['day_risk']=_risk(d['day_risk'],day=True)
+    funds=source['staking_policy']
+    if funds.get('chase') and d['subscription_mode'] != 'existing':
+        d['initial_capital']=_money(d.get('initial_capital',funds['initial_capital']),'执行预算',1)
+    elif 'initial_capital' in d:
+        raise RuleLabError('invalid_input','执行预算仅适用于按实验配置创建的分段策略')
     if d['subscription_mode']!='existing':
         d['stake_amount']=_money(d['stake_amount'],'起注金额',.01)
         d['round_risk']=_risk(d['round_risk'])
@@ -303,15 +308,16 @@ def _issue(items,code,field,message):
 def _new_strategy(frozen,draft,differences,blockers):
     initial_blockers=len(blockers)
     metric=frozen['metric'];funds=frozen.get('staking_policy') or {};mode=funds.get('mode','fixed')
-    if funds.get('chase'):
-        _issue(blockers,'unsupported_mapping','staking_policy.chase','追损段的盈利退出与亏损层数尚不能完整映射；可选择已有方案仅采用触发条件')
+    chase=funds.get('chase')
     selection=funds.get('selection') or {'mode':'follow'}
     amount=draft['stake_amount']
     if mode=='fixed':staking={'mode':'fixed','fixed_amount':amount}
     elif mode=='martingale':
         staking={key:funds[key] for key in ('mode','multiplier','max_steps','refund_action')}
         staking.update(base_stake=amount,cap_action=funds['cap_action'])
-        if staking['cap_action']=='stop_round':
+        if chase:
+            staking['cap_action']='reset'
+        elif staking['cap_action']=='stop_round':
             _issue(blockers,'unsupported_mapping','staking_policy.cap_action','实盘倍投不支持末层亏损后结束本轮；可选择已有方案仅采用条件')
     elif mode=='win_streak_roll':
         staking=dict(mode=mode,structure='single_play',play_type=metric,selection_mode='follow',base_amount=amount,
@@ -333,9 +339,24 @@ def _new_strategy(frozen,draft,differences,blockers):
         entry=funds.get('entry') or {}
         if entry.get('enabled') and entry.get('receive_delay_seconds',0)>0:
             _issue(blockers,'unsupported_mapping','staking_policy.entry.receive_delay_seconds','实盘自动规则尚不支持实验的开轮接收延迟')
-        staking['execution_limits']=dict(version=1,initial_capital=funds['initial_capital'],
+        if chase and entry.get('enabled'):
+            _issue(blockers,'unsupported_mapping','staking_policy.entry','分段规则当前使用条件开段，暂不能完整采用带时段的分段实验')
+        staking['execution_limits']=dict(version=1,initial_capital=draft.get('initial_capital',funds['initial_capital']),
                                            max_stake=funds['max_stake'],day_transition='carry')
+        if chase:
+            units=3 if metric=='kill_group' else 1
+            budget=staking['execution_limits']['initial_capital']
+            if not float(amount).is_integer():
+                _issue(blockers,'unsupported_mapping','stake_amount','分段策略的起注须为整数元')
+            if budget < amount*units or amount > funds['max_stake']:
+                _issue(blockers,'unsupported_mapping','initial_capital','执行预算和单注上限须能覆盖首层')
+            if budget != funds['initial_capital']:
+                _issue(differences,'edited_capital','initial_capital',
+                       '原实验本金 %g 元，本路由执行预算 %g 元。资金不足时的停投时点应以新预算回放核对。'
+                       % (funds['initial_capital'],budget))
     risk=frozen['risk_policy']
+    if chase and contract_version(risk)!=2:
+        _issue(blockers,'unsupported_mapping','risk_policy.execution_contract_version','分段规则需要按当前执行口径回测后创建')
     for key in ('round','day'):
         if risk.get(key,{}).get('enabled') and risk[key].get('max_bets'):
             _issue(blockers,'unsupported_mapping',key+'.max_bets','当前实盘不支持实验的'+('单轮' if key=='round' else '每日')+'最多下注次数，不能按实验配置创建；可明确选择仅采用条件')
@@ -360,7 +381,11 @@ def _new_strategy(frozen,draft,differences,blockers):
                   settlement_rule_id=frozen['settlement_rule_id'],fallback_profit_ratio=1,odds_overrides=odds),
                   risk_control=draft['round_risk'],dispatch=dict(delivery_target_ids=draft['delivery_target_ids']))
     if len(blockers)>initial_blockers:return None
-    try:return normalize_subscription_strategy_input(strategy)
+    try:
+        strategy=normalize_subscription_strategy_input(strategy)
+        if chase:
+            strategy['staking_policy']['chase']=copy.deepcopy(chase)
+        return strategy
     except ValueError as exc:
         _issue(blockers,'unsupported_mapping','subscription',str(exc))
         return None
@@ -496,7 +521,7 @@ def _build(service,repo,uid,origin,source,frozen,raw_draft,*,current_execution_c
     routes=[dict(delivery_target_id=tid,name='实验关联',subscription_risk_mode='inherit_subscription',
                  route_risk_mode='inherit_rule',staking_mode='inherit',settlement_mode='inherit',
                  play_filter_mode='keep',play_filter={}) for tid in draft['delivery_target_ids']]
-    if draft['subscription_mode']=='reuse' and strategy:
+    if strategy and (draft['subscription_mode']=='reuse' or strategy['staking_policy'].get('chase')):
         selection=(frozen.get('staking_policy') or {}).get('selection') or {}
         keep_filter=selection.get('mode')=='filter' and strategy['staking_policy']['mode']!='win_streak_roll'
         for route in routes:
@@ -570,7 +595,7 @@ def create(service,uid,payload):
     if type(current) is not bool:raise RuleLabError('invalid_input','当前执行口径须为开关')
     request_id=_text(payload['request_id'],'请求编号',128)
     if not re.fullmatch(r'[A-Za-z0-9_.:-]+',request_id):raise RuleLabError('invalid_input','请求编号格式无效')
-    _object(payload['draft'],DRAFT_FIELDS,DRAFT_FIELDS)
+    _object(payload['draft'],DRAFT_FIELDS|DRAFT_OPTIONAL_FIELDS,DRAFT_FIELDS)
     if type(payload['acknowledge_differences']) is not bool or not isinstance(payload['preview_revision'],str) or not re.fullmatch('[a-f0-9]{64}',payload['preview_revision']):
         raise RuleLabError('invalid_input','请先预览并确认实际配置')
     try:request_hash=_hash(payload)
