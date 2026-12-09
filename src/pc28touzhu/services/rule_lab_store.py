@@ -554,7 +554,7 @@ class RuleLabStore:
             JOIN lab_batches b ON b.id=s.batch_id WHERE s.study_id=? ORDER BY s.position''',(row['id'],)):
             evidence=_load(child['cursor_json']).get('evidence') or {}
             count=c.execute('SELECT COUNT(*) FROM lab_experiments WHERE batch_id=?',(child['id'],)).fetchone()[0]
-            children.append(dict(batch_id=child['id'],variant_key=child['variant_key'],label=child['label'],status=child['status'],
+            children.append(dict(batch_id=child['id'],metric=child['metric'],variant_key=child['variant_key'],label=child['label'],status=child['status'],
                 processed_issues=child['processed_issues'],experiment_count=count,changes=_load(child['change_json']),error=child['error']))
             if _load(child['staking_policy_json']):children[-1]['staking_policy']=_load(child['staking_policy_json'])
             signatures.append((evidence.get('digest'),evidence.get('count',0),evidence.get('warm_count',0),
@@ -709,22 +709,27 @@ class RuleLabStore:
             observing=observation_months is not None or observation_partial is not None
             if observing:c.execute('BEGIN')
             study=self._study(c,self._owned_study(c,user_id,study_id));rows=[];baseline={}
+            paired=study.get('origin',{}).get('comparison_settings',{}).get('paired_baselines',{})
             for child in study['children']:
-                batch=c.execute('SELECT risk_policy_json FROM lab_batches WHERE id=?',(child['batch_id'],)).fetchone()
+                batch=c.execute('SELECT metric,risk_policy_json FROM lab_batches WHERE id=?',(child['batch_id'],)).fetchone()
                 for experiment in c.execute('SELECT * FROM lab_experiments WHERE batch_id=? ORDER BY id',(child['batch_id'],)).fetchall():
                     exp=self._experiment(c,experiment)
                     days=c.execute('''SELECT MIN(net_cents) AS worst,SUM(CASE WHEN net_cents>0 THEN 1 ELSE 0 END) AS profitable,
                         COUNT(*) AS betting FROM lab_daily WHERE experiment_id=? AND stake_cents>0''',(exp['id'],)).fetchone()
-                    row=dict(exp,experiment_id=exp['id'],condition_key=experiment['condition_key'],variant_key=child['variant_key'],variant_label=child['label'],
+                    row=dict(exp,experiment_id=exp['id'],metric=batch['metric'],condition_key=experiment['condition_key'],variant_key=child['variant_key'],variant_label=child['label'],
                         risk_policy=_load(batch['risk_policy_json']),worst_day_profit=days['worst']/100 if days['worst'] is not None else None,
                         profitable_days=days['profitable'] or 0,betting_days=days['betting'],completed_rounds=exp['risk_state']['completed_rounds'],
                         comparable=study['comparable'],delta_net_profit=None,delta_roi_pp=None,delta_drawdown=None)
-                    key=(row['condition_key'],row['settlement_rule_id'])
-                    if child['variant_key']=='baseline':baseline[key]=row
+                    key=(child['variant_key'],row['condition_key'],row['settlement_rule_id'])
+                    baseline[key]=row
                     rows.append(row)
-            if study['comparable']:
-                for row in rows:
-                    base=baseline[(row['condition_key'],row['settlement_rule_id'])]
+            for row in rows:
+                base=baseline.get((paired.get(row['variant_key'],'baseline'),row['condition_key'],row['settlement_rule_id']))
+                if base is None:
+                    row['comparable']=False
+                    continue
+                row.update(baseline_experiment_id=base['experiment_id'],baseline_variant_label=base['variant_label'])
+                if study['comparable']:
                     if not row['settled_count'] or not base['settled_count']:continue
                     row.update(delta_net_profit=round(row['net_profit']-base['net_profit'],2),
                         delta_roi_pp=round(row['roi_percent']-base['roi_percent'],2) if row['roi_percent'] is not None and base['roi_percent'] is not None else None,

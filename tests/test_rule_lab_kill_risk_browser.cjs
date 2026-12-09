@@ -12,6 +12,17 @@ const {chromium}=require('/tmp/pc28-cycle-ui-tools/node_modules/playwright-core'
     assert.equal(source.experiment_count,78);const before=await api('/batches/'+source.id);
     const page=await context.newPage(),errors=[];page.on('pageerror',e=>errors.push(String(e)));page.setDefaultTimeout(12000);
     const ready=()=>page.waitForFunction(()=>!document.getElementById('labRefreshButton').disabled),click=async id=>{await page.locator('#'+id).click();await ready()};
+    for(const [type,label] of [['draw_streak','小单连续不出 ≥ 5 期（杀小单连续覆盖）'],['draw_absence','小单连续开出 ≥ 5 期（杀小单连续未覆盖）']]){
+      const experiment=before.experiments.find(e=>e.condition.type===type&&e.condition.bet_value==='小单'&&e.condition.threshold===5);
+      await page.goto(info.url+'/rule-lab?batch_id='+source.id+'&experiment_id='+experiment.id);
+      await page.locator('#labDetailTitle').filter({hasText:label}).waitFor();
+      await click('labCloseDetailButton');
+      if(!await page.locator('#labBatchTools').evaluate(n=>n.open))await page.locator('#labBatchTools summary').click();
+      await click('labCompareButton');
+      const choice=page.locator('[data-compare-condition="'+experiment.condition_key+'"]').locator('..');
+      assert.equal(await choice.locator('span').innerText(),label,'Comparison uses the same event meaning as the detail');
+      await click('labSelfClose');
+    }
     await page.goto(info.url+'/rule-lab');await ready();await page.locator('#labBatchSelect').selectOption(String(source.id));await ready();if(!await page.locator('#labBatchTools').evaluate(n=>n.open))await page.locator('#labBatchTools summary').click();await click('labCompareButton');
     assert.equal(await page.locator('#labSelfFeedback').innerText(),'');assert.equal(await page.locator('[data-compare-condition]').count(),39);assert.equal(await page.locator('[data-compare-odds]').count(),2);
     for(const key of ['round_tp_half','round_sl_half','day_sl_half','gate_off'])assert.ok(await page.locator('[data-candidate-key="'+key+'"]').isDisabled());
@@ -23,6 +34,20 @@ const {chromium}=require('/tmp/pc28-cycle-ui-tools/node_modules/playwright-core'
     await context.request.post(info.url+'/__fixture/tick',{data:{}});const final=await api('/studies/'+study.id);assert.equal(final.study.status,'completed');assert.equal(final.study.comparable,true,final.study.comparison_reason);
     for(const child of final.study.children){const saved=await api('/batches/'+child.batch_id);assert.deepEqual(saved.batch.staking_policy,source.staking_policy);assert.equal(saved.experiments.length,2);for(const e of saved.experiments){const original=before.experiments.find(o=>o.condition_key===e.condition_key&&o.settlement_rule_id===e.settlement_rule_id);assert.deepEqual(e.settlement_odds,original.settlement_odds);assert.ok(e.settled_count>0)}}
     assert.deepEqual(await api('/batches/'+source.id),before);assert.deepEqual(errors,[]);
+    await page.goto(info.url+'/rule-lab');await ready();
+    await page.locator('#labBatchSelect').selectOption(String(source.id));await ready();
+    await click('labTemplatesButton');await click('labTemplateNew');await page.locator('#labTemplateName').fill('条件语义核对');
+    await page.locator('#labTemplateMetric').selectOption('kill_group');await click('labConditionAdd');
+    const editor=page.locator('[data-condition-row]').first(),type=editor.locator('[data-condition-field="type"]');
+    await type.selectOption('draw_absence');
+    assert.equal(await type.locator('option:checked').innerText(),'连续开出（杀组连续未覆盖）');
+    await editor.locator('[data-condition-field="bet_value"]').selectOption('小单');await editor.locator('[data-condition-field="threshold"]').fill('5');
+    await click('labTemplatePreviewButton');assert.match(await page.locator('#labTemplatePreview').innerText(),/小单连续开出 ≥ 5 期（杀小单连续未覆盖）/);
+    await page.locator('#labTemplateMetric').selectOption('combo');assert.equal(await type.locator('option:checked').innerText(),'连续不出');
+    await page.locator('#labTemplateMetric').selectOption('kill_group');await type.selectOption('draw_streak');
+    assert.equal(await type.locator('option:checked').innerText(),'连续不出（杀组连续覆盖）');
+    await click('labTemplatePreviewButton');assert.match(await page.locator('#labTemplatePreview').innerText(),/小单连续不出 ≥ 5 期（杀小单连续覆盖）/);
+    assert.deepEqual(errors,[]);
     console.log('Kill risk comparison passed: 39 conditions/2 odds, disabled shortcuts, custom preview, queue, real replay, unchanged source/funding/odds and mobile.');
   }finally{if(browser)await browser.close();fixture.stdin.end();fixture.kill('SIGTERM')}
 })().catch(e=>{console.error(e);process.exitCode=1});

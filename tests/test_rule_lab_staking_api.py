@@ -99,7 +99,7 @@ class StakingApiTests(unittest.TestCase):
         for uid,code in ((None,401),(self.regular['id'],403),(self.other['id'],404)):
             self.call('/staking-studies/preview',raw,uid=uid,code=code)
         self.call('/staking-studies/preview',dict(raw,unexpected=1),code=400)
-        self.call('/staking-studies/preview',dict(raw,candidates=raw['candidates']*3),code=400)
+        self.call('/staking-studies/preview',dict(raw,candidates=raw['candidates']*16),code=400)
         self.call('/staking-studies/preview',raw,query='page=1',code=400)
 
     def test_funded_draft_edit_can_explicitly_return_to_legacy_and_fork_preserves(self):

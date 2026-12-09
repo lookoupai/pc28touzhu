@@ -14,6 +14,13 @@ MAX_INPUT_CONDITIONS = 200
 MAX_DEFINITION_BYTES = 32768
 CONDITION_TYPES = ('always', 'miss_streak', 'hit_streak', 'draw_streak', 'draw_absence', 'hit_rate')
 CONDITION_FIELDS = {'type', 'metric', 'operator', 'threshold', 'window_size', 'bet_value', 'name', 'condition_key'}
+MAX_STAKING_CANDIDATES = 15
+
+
+def staking_candidates(definition):
+    return [dict(label=f'{multiplier:g}倍 · {steps}层',strategy=dict(mode='martingale',
+        multiplier=multiplier,max_steps=steps,refund_action=definition['refund_action'],cap_action=definition['cap_action']))
+        for multiplier in definition['multipliers'] for steps in definition['max_steps']]
 
 
 def _object(value, allowed, label):
@@ -123,8 +130,8 @@ def compile_conditions(metric, values, *, require_baseline=True):
 
 def normalize_template(kind, name, description, definition, *, preview=False):
     """Validate metadata and freeze a condition or risk template definition."""
-    if not isinstance(kind, str) or kind not in ('condition', 'risk'):
-        raise ValueError('模板类型必须为condition或risk')
+    if not isinstance(kind, str) or kind not in ('condition', 'risk', 'staking'):
+        raise ValueError('模板类型必须为condition、risk或staking')
     if type(preview) is not bool:
         raise ValueError('预览选项必须为开关')
     if not isinstance(name, str) or not (0 if preview else 1) <= len(name.strip()) <= 60:
@@ -141,6 +148,22 @@ def normalize_template(kind, name, description, definition, *, preview=False):
         count = len(compiled['conditions'])
         duplicates = compiled['duplicates_removed']
         warnings = compiled['warnings']
+    elif kind == 'staking':
+        from pc28touzhu.domain.rule_lab_staking import _number, REFUND_ACTIONS, CAP_ACTIONS
+        value=_object(definition,('metrics','multipliers','max_steps','refund_action','cap_action'),'倍投对比模板')
+        selected=value.get('metrics')
+        if not isinstance(selected,list) or not selected:raise ValueError('请选择适用玩法')
+        for metric in selected:_metric(metric)
+        metrics=[metric for metric in METRICS if metric in selected]
+        for key in ('multipliers','max_steps'):
+            if not isinstance(value.get(key),list) or not 1<=len(value[key])<=15:raise ValueError('倍数及层数各须为1至15项')
+        multipliers=sorted(set(_number(v,'倍数',minimum=2,maximum=10,integer=True) for v in value['multipliers']))
+        steps=sorted(set(_number(v,'层数',minimum=1,maximum=20,integer=True) for v in value['max_steps']))
+        if len(multipliers)*len(steps)>MAX_STAKING_CANDIDATES:raise ValueError('倍数×层数最多生成15个候选')
+        refund=value.get('refund_action','hold');cap=value.get('cap_action','stop_round')
+        if refund not in REFUND_ACTIONS or cap not in CAP_ACTIONS:raise ValueError('退本或末层处理方式无效')
+        normalized=dict(metrics=metrics,multipliers=multipliers,max_steps=steps,refund_action=refund,cap_action=cap)
+        count,duplicates,warnings=None,0,[]
     else:
         value = _object(definition, ('metrics', 'policy'), '风控模板')
         selected = value.get('metrics')

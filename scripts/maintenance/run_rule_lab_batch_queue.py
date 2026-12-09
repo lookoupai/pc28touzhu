@@ -39,7 +39,16 @@ def queue_step(service, manifest, *, now):
             reports.append(dict(batch_id=batch_id, state='removed' if item.get('removed') else 'completed' if item.get('completed') else 'configured'))
             continue
         try:
-            eligibility = service.store.queue_eligibility(user_id,batch_id,item['configuration_hash'])
+            database_queue=manifest.get('database_queue') is True
+            if database_queue:
+                # Explicit completion handoff for the persistent scheduler.
+                # This observer must never start, resume, or reorder its work.
+                with service.store._connect() as connection:
+                    queued=connection.execute("SELECT state,user_id FROM lab_queue_items WHERE owner_kind='batch' AND owner_id=?",(batch_id,)).fetchone()
+                eligibility=dict(removed=not queued or queued['user_id']!=user_id or queued['state']=='removed',
+                    reason='批次已移出数据库队列')
+            else:
+                eligibility = service.store.queue_eligibility(user_id,batch_id,item['configuration_hash'])
             if eligibility['removed']:
                 item['removed'] = True
                 reports.append(dict(batch_id=batch_id,state='removed',reason=eligibility['reason']))
@@ -69,6 +78,9 @@ def queue_step(service, manifest, *, now):
                 service.set_continuation(user_id, 'batch', batch_id, payload, now=now)
                 item['configured'] = True
                 reports.append(dict(batch_id=batch_id, state='configured'))
+            elif database_queue:
+                reports.append(dict(batch_id=batch_id,state=batch.get('display_status',batch['status']),
+                    processed_issues=batch['processed_issues'],error=batch['error']))
             elif batch['status'] == 'paused' and not batch['started_at'] and not item.get('started'):
                 if batch['experiment_count'] <= service.store.capacity()['remaining_running']:
                     result=service.store.start_queued_batch(user_id,batch_id,item['configuration_hash'],now=now)
@@ -119,6 +131,7 @@ def main():
         manifest = json.loads(path.read_text())
         if (manifest.get('version') != 1 or type(manifest.get('user_id')) is not int
                 or type(manifest.get('enable_continuation',True)) is not bool
+                or type(manifest.get('database_queue',False)) is not bool
                 or not isinstance(manifest.get('batches'), list) or not 1 <= len(manifest['batches']) <= 50):
             raise ValueError('队列清单无效')
         service = RuleLabService()

@@ -137,6 +137,7 @@ def present(store,c,row):
         waiting_reason=waiting,actions=actions,error=owner['error'],start_date=children[0]['start_date'] if children else None,
         end_date=children[0]['end_date'] if children else None,predictor_name=children[0]['predictor_name'] if children else '',
         predictor_id=children[0]['predictor_id'] if children else None,metric=children[0]['metric'] if children else None,
+        metrics=list(dict.fromkeys(child['metric'] for child in children)),
         current_child=unfinished['name'] if kind=='study' and unfinished else None,history=history)
 
 

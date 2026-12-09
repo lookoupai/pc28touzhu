@@ -69,12 +69,25 @@ def _page_limit(value, maximum=200):
 
 
 class RuleLabSource:
-    def __init__(self, db_path=None, *, timeout_seconds=.25):
+    def __init__(self, db_path=None, *, timeout_seconds=.25, imports_dir=None):
+        default_data = Path(__file__).resolve().parents[3] / 'data' / 'rule_lab'
+        self.imports_dir = Path(imports_dir) if imports_dir is not None else None
+        if self.imports_dir is None and db_path is None:
+            self.imports_dir = Path(os.environ.get('RULE_LAB_DATA_DIR', str(default_data))) / 'imports'
+        self._import_readers = {}
         self.db_path = Path(db_path or os.environ.get('RULE_LAB_SOURCE_DB',
                             '/www/wwwroot/AITradingSimulator/pc28_predictor.db')).expanduser().resolve()
         if not isinstance(timeout_seconds, (int, float)) or not math.isfinite(timeout_seconds) or not 0 < timeout_seconds <= 2:
             raise ValueError('数据源超时设置无效')
         self.timeout_seconds = float(timeout_seconds)
+
+    def for_predictor(self, predictor_id):
+        from pc28touzhu.services.rule_lab_imports import reader
+        return reader(self, predictor_id)
+
+    def imported_predictors(self, user_id):
+        from pc28touzhu.services.rule_lab_imports import visible_sources
+        return visible_sources(self, user_id)
 
     @contextmanager
     def _read(self):
@@ -103,6 +116,9 @@ class RuleLabSource:
 
     def history_identity(self, predictor_id):
         """Authorize a retained-input reader without exposing source credentials."""
+        target = self.for_predictor(predictor_id)
+        if target is not self:
+            return target.history_identity(predictor_id)
         if type(predictor_id) is not int or predictor_id <= 0:
             raise ValueError('预测器编号无效')
         with self._read() as (c, deadline):
@@ -115,6 +131,9 @@ class RuleLabSource:
             return _hash([str(self.db_path), predictor_id, created])
 
     def quality_page(self,payload,*,now):
+        target = self.for_predictor(payload.get('predictor_id')) if isinstance(payload, dict) else self
+        if target is not self:
+            return target.quality_page(payload, now=now)
         from pc28touzhu.services.rule_lab_quality import page
         return page(self,payload,now=now)
 
@@ -126,6 +145,9 @@ class RuleLabSource:
         return [dict(id=r['id'], name=str(r['name'] or '')[:200]) for r in rows]
 
     def get_predictor(self, predictor_id):
+        target = self.for_predictor(predictor_id)
+        if target is not self:
+            return target.get_predictor(predictor_id)
         if type(predictor_id) is not int or predictor_id <= 0:
             raise ValueError('预测器编号无效')
         with self._read() as (c, deadline):
@@ -221,6 +243,9 @@ class RuleLabSource:
         return self._draw_page(rows, observed_at=observed_at, limit=limit, width=len(before), reverse=True)
 
     def get_predictions(self, predictor_id, issue_nos, *, observed_at):
+        target = self.for_predictor(predictor_id)
+        if target is not self:
+            return target.get_predictions(predictor_id, issue_nos, observed_at=observed_at)
         if type(predictor_id) is not int or predictor_id <= 0 or len(issue_nos) > 200:
             raise ValueError('预测读取范围无效')
         issues = list(dict.fromkeys(_issue(i) for i in issue_nos))
@@ -260,6 +285,9 @@ class RuleLabSource:
         per-predictor archive summary tells us which dates may have been purged.
         Sources without that metadata remain conservatively incomplete.
         """
+        target = self.for_predictor(predictor_id)
+        if target is not self:
+            return target.capture_page(predictor_id, after_issue=after_issue, limit=limit, observed_at=observed_at)
         if type(predictor_id) is not int or predictor_id <= 0:
             raise ValueError('预测器编号无效')
         limit = _page_limit(limit)
@@ -423,6 +451,9 @@ class RuleLabSource:
         or frozen here; the caller labels this view current_source and rechecks
         pages when execution later starts.
         """
+        target = self.for_predictor(predictor_id)
+        if target is not self:
+            return target.replay_availability(predictor_id, start_date, end_date, observed_at=observed_at)
         begin,end=date.fromisoformat(start_date),date.fromisoformat(end_date)
         requested=dict(start_date=start_date,end_date=end_date)
         base=dict(available=False,reason='当前来源未完整保留所选区间及暖机数据',requested_range=requested,
@@ -459,6 +490,9 @@ class RuleLabSource:
 
     def validate_replay_page(self,predictor_id,draws,predictions,*,observed_at):
         """Recheck absent predictions after preview; a cleared row is not a loss."""
+        target = self.for_predictor(predictor_id)
+        if target is not self:
+            return target.validate_replay_page(predictor_id, draws, predictions, observed_at=observed_at)
         _utc(observed_at)
         if len(draws)>200:raise ValueError('读取批次超过200期')
         present={str(p['issue_no']) for p in predictions}

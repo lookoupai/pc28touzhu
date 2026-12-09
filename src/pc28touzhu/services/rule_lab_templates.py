@@ -81,7 +81,7 @@ def builtins():
 
 
 def list_templates(store,user_id,*,kind=None,metric=None):
-    if kind not in (None,'condition','risk') or metric not in (None,*METRICS):
+    if kind not in (None,'condition','risk','staking') or metric not in (None,*METRICS):
         raise RuleLabError('invalid_input','模板类型或玩法无效')
     with store._connect() as c:
         rows=c.execute('SELECT * FROM lab_templates WHERE user_id=? AND deleted_at IS NULL ORDER BY id DESC LIMIT 200',(user_id,)).fetchall()
@@ -102,7 +102,9 @@ def normalize_payload(payload,*,kind=None,preview=False):
 def preview_template(payload):
     validate_request(payload,('kind','name','description','definition'))
     value=normalize_payload(payload,preview=True)
+    from pc28touzhu.domain.rule_lab_templates import staking_candidates
     return dict(valid=True,definition=value['definition'],conditions=value['definition'].get('conditions',[]),
+        candidates=staking_candidates(value['definition']) if value['kind']=='staking' else [],
         condition_count=value['condition_count'],duplicates_removed=value['duplicates_removed'],warnings=value['warnings'])
 
 

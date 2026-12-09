@@ -194,6 +194,7 @@ def _compatible(strategy,metric):
 def _reusable(strategy,frozen):
     """Keep the dispatcher family while freezing execution settings on routes."""
     funds=frozen.get('staking_policy') or {}
+    if funds.get('chase'):return False
     if strategy['staking_policy']['mode']!=funds.get('mode','fixed') or not _compatible(strategy,frozen['metric']):
         return False
     selection=funds.get('selection') or {}
@@ -302,6 +303,8 @@ def _issue(items,code,field,message):
 def _new_strategy(frozen,draft,differences,blockers):
     initial_blockers=len(blockers)
     metric=frozen['metric'];funds=frozen.get('staking_policy') or {};mode=funds.get('mode','fixed')
+    if funds.get('chase'):
+        _issue(blockers,'unsupported_mapping','staking_policy.chase','追损段的盈利退出与亏损层数尚不能完整映射；可选择已有方案仅采用触发条件')
     selection=funds.get('selection') or {'mode':'follow'}
     amount=draft['stake_amount']
     if mode=='fixed':staking={'mode':'fixed','fixed_amount':amount}
@@ -375,6 +378,8 @@ def _build(service,repo,uid,origin,source,frozen,raw_draft,*,current_execution_c
     from pc28touzhu.domain.rule_lab_templates import normalize_condition
     available=service.source.get_predictor(frozen['predictor_id'])
     if not available:raise RuleLabError('source_unavailable','预测来源已停用或不再公开分享逐期数据',503)
+    if available.get('history_only'):
+        raise RuleLabError('invalid_input','此实验使用历史信号快照；创建实盘规则前须另行核对当前共识来源及配置')
     sources=repo.list_rule_lab_available_sources(uid)
     trusted=_trusted_origin(sources)
     matching=[s for s in sources if trusted and _source_identity(s)==(trusted,frozen['predictor_id'])]

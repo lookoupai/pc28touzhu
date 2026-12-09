@@ -360,6 +360,17 @@ def commit_capture(store, stream_id, expected_revision, *, draws, predictions, c
         c.execute('''UPDATE lab_capture_streams SET revision=revision+1,after_issue=?,highest_seen_issue=?,
             covered_through_issue=?,source_identity=?,last_success_at=?,updated_at=?,state=?,error=?,recheck_after_issue=? WHERE id=?''',
             (after,highest,covered,identity,now,now,state,error,recheck,stream_id))
+        if state=='idle':
+            # A recovered source must clear the propagated failure even when
+            # no new calculation segment is due yet. Keep schedules unchanged.
+            c.execute('''UPDATE lab_series SET state=COALESCE(
+                (SELECT status FROM lab_segments g WHERE g.series_id=lab_series.id
+                    AND status IN ('queued','running','paused') LIMIT 1),
+                CASE WHEN capture_enabled=0 THEN 'disabled'
+                    WHEN EXISTS(SELECT 1 FROM lab_continuation_requests r WHERE r.series_id=lab_series.id
+                        AND kind='append' AND status='waiting_inputs') THEN 'waiting_inputs' ELSE 'idle' END),
+                error='',revision=revision+1,updated_at=?
+                WHERE stream_id=? AND state='source_unavailable' ''',(now,stream_id))
         if poll_kind is not None:
             progressed = (after > stream['after_issue'] or covered > stream['covered_through_issue']
                           or revision > previous_revision)

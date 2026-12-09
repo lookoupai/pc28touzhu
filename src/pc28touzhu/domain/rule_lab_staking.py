@@ -68,6 +68,8 @@ def normalize_staking_policy(value, *, metric, stake_cents, risk_policy):
     version = value.get('version', 1)
     if type(version) is int and version == 2:
         allowed.add('entry')
+        if mode in ('fixed','martingale'):
+            allowed.add('chase')
     if mode == 'win_streak_roll':
         allowed.update(('target_streak', 'roll_mode', 'on_target', 'on_bust'))
         if type(version) is int and version == 2:
@@ -111,6 +113,17 @@ def normalize_staking_policy(value, *, metric, stake_cents, risk_policy):
         if not isinstance(cap, str) or cap not in CAP_ACTIONS:
             raise ValueError('封顶动作无效')
         result.update(multiplier=multiplier, max_steps=steps, refund_action=refund, cap_action=cap)
+    if 'chase' in value:
+        chase=value['chase']
+        if type(chase) is not dict or set(chase)!={'max_losses'}:
+            raise ValueError('追损段须明确最大亏损层数')
+        losses=_number(chase['max_losses'],'追损段最大亏损层数',minimum=1,maximum=20,integer=True)
+        if stake_cents%100:
+            raise ValueError('追损段起注须为整数元')
+        if mode=='martingale' and (result['max_steps']!=losses or result['refund_action']!='hold' or
+                result['cap_action']!='stop_round' or result['multiplier']!=int(result['multiplier'])):
+            raise ValueError('追损段倍投须使用整数倍数、相同层数、退本保持和末层亏损退出')
+        result['chase']=dict(max_losses=losses)
     if mode == 'win_streak_roll':
         target = _number(value.get('target_streak', 3), '目标关数', minimum=1, maximum=100, integer=True)
         roll = value.get('roll_mode', 'chain')
@@ -291,7 +304,7 @@ def reserve_stake(policy, runtime, plan, *, round_no):
                    step=r['step'], runtime_before=copy.deepcopy(runtime))
     r.update(reserved_cents=amount, state='active', stop_reason='', stop_issue=None, last_closed_issue=None)
     r['max_stake_cents'] = max(r['max_stake_cents'], amount)
-    if policy['mode'] == 'martingale':
+    if policy['mode'] == 'martingale' or policy.get('chase'):
         r['step_counts'][r['step'] - 1] += 1
         r['max_step'] = max(r['max_step'], r['step'])
     return dict(runtime=r, context=context)
@@ -341,7 +354,22 @@ def settle_stake(policy, runtime, context, outcome):
         r['last_settlement_available_at'] = outcome.get('available_at') or outcome.get('settled_at')
     _update_equity(r)
     close_reason = ''
-    if policy['mode'] == 'martingale':
+    if policy.get('chase'):
+        step=context['step']
+        if net>0:
+            close_reason='chase_profit'
+        elif net<0:
+            if step<policy['chase']['max_losses']:
+                r['step']=step+1
+            else:
+                r['cap_hits']+=1
+                close_reason='chase_loss_cap'
+        else:
+            r['step']=step
+        if close_reason:
+            r.update(state='waiting',step=1,stop_reason=close_reason,stop_issue=context['issue_no'],
+                     last_closed_issue=context['issue_no'])
+    elif policy['mode'] == 'martingale':
         step = context['step']
         if kind == 'hit' or kind == 'refund' and policy['refund_action'] == 'reset':
             r['step'] = 1
@@ -406,7 +434,7 @@ def close_staking_round(policy, runtime, *, round_summary, reason, issue_no, sta
     if r['state'] == 'exhausted':
         return r
     r.update(state='waiting', step=1, stop_reason=reason, stop_issue=str(issue_no), stopped_day=None,
-             last_closed_issue=str(issue_no) if is_roll or reason in ('martingale_cap', 'stake_limit') else None)
+             last_closed_issue=str(issue_no) if is_roll or reason in ('martingale_cap', 'stake_limit','chase_profit','chase_loss_cap') else None)
     if reason.startswith(('day_', 'daily_')):
         r.update(state='day_stopped', stopped_day=stat_date)
     elif is_roll and reason in ('roll_target', 'roll_bust'):
@@ -436,6 +464,9 @@ def staking_view(policy, runtime, stats, risk_runtime):
     if policy['mode'] == 'win_streak_roll':
         result.update(roll_unfinished=int(bool(risk_runtime.get('active_round'))),
                       roll_success_percent=round(r['roll_success'] / r['roll_completed'] * 100, 6) if r['roll_completed'] else None)
+    if policy.get('chase'):
+        result['chase']=copy.deepcopy(policy['chase'])
+        result['label']='分段均注' if policy['mode']=='fixed' else '分段倍投'
     if stake_units(policy)==3:
         result.update(play_type='kill_group',unit_count=3,amount_basis='cycle_total' if policy['mode']=='win_streak_roll' else 'per_combo',
                       selection=copy.deepcopy(policy['selection']))

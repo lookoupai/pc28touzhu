@@ -117,6 +117,8 @@ class CaptureSchedulingTests(unittest.TestCase):
         self.capture(seconds=45)
         with self.store._connect() as c:
             row = c.execute('SELECT * FROM lab_capture_streams WHERE predictor_id=1').fetchone()
+            series = c.execute('SELECT state,error FROM lab_series WHERE predictor_id=1').fetchone()
+            self.assertEqual((series['state'],series['error']),('idle',''))
         self.assertEqual(row['poll_failures'], 0)
         self.assertEqual(row['poll_state'], 'waiting')
 

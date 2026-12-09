@@ -1,6 +1,7 @@
 import importlib.util
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 from pc28touzhu.domain.rule_lab import build_experiments, normalize_batch_payload
@@ -39,7 +40,7 @@ class BatchQueueTests(unittest.TestCase):
             self.assertEqual(store.get_batch(1,batches[2]['batch_id'])['status'],'running')
             self.assertEqual(store.capacity()['running'],100)
 
-    def test_completed_batch_enables_daily_once_and_preserves_later_user_disable(self):
+    def test_completed_batch_enables_daily_once_and_preserves_later_user_disable(self, database_queue=False):
         fixture = fixtures.SeriesTests(methodName='runTest'); fixture.setUp(); self.addCleanup(fixture.doCleanups)
         self.addCleanup(fixture.tearDown)
         store = fixture.store
@@ -47,8 +48,11 @@ class BatchQueueTests(unittest.TestCase):
         service = RuleLabService(store, RuleLabSource(source.path))
         bid = fixture.batch['id']
         preview = service.continuation_preview(1,'batch',bid,now=NOW)
-        manifest = dict(user_id=1,request_prefix='queue-test',daily_at='00:10',
+        manifest = dict(user_id=1,request_prefix='queue-test',daily_at='00:10',database_queue=database_queue,
                         batches=[dict(batch_id=bid,configuration_hash=preview['configuration_hash'])])
+        if database_queue:
+            with store._connect(write=True) as c:
+                c.execute("INSERT INTO lab_queue_items(user_id,owner_kind,owner_id,state,queue_order,configuration_hash,origin,created_at,updated_at) VALUES(1,'batch',?,'completed',1,?,'test',?,?)",(bid,preview['configuration_hash'],NOW,NOW))
         before = [x['id'] for x in store.list_experiments(1,bid)]
         result = queue.queue_step(service,manifest,now=NOW)
         self.assertTrue(result['complete'],result)
@@ -60,3 +64,27 @@ class BatchQueueTests(unittest.TestCase):
         self.assertTrue(queue.queue_step(service,manifest,now=NOW)['complete'])
         self.assertFalse(service.continuation_preview(1,'batch',bid,now=NOW)['continuation']['compute_enabled'])
         self.assertEqual([x['id'] for x in store.list_experiments(1,bid)],before)
+
+    def test_database_queue_completion_enables_continuation_once(self):
+        self.test_completed_batch_enables_daily_once_and_preserves_later_user_disable(database_queue=True)
+
+    def test_database_queue_observer_never_starts_or_resumes_batches(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store=RuleLabStore(Path(tmp)/'lab.db');store.initialize()
+            source=SourceFixture(Path(tmp)/'source.db');service=RuleLabService(store,RuleLabSource(source.path))
+            config=normalize_batch_payload(dict(name='database queue',mode='backtest',predictor_id=1,
+                metric='big_small',start_date='2026-11-26',end_date='2026-11-26'),now=NOW)
+            batch=store.create_batch(1,config,'test',build_experiments('big_small'),now=NOW)
+            from pc28touzhu.services.rule_lab_queue import register
+            with store._connect(write=True) as c:register(store,c,1,'batch',batch['id'],NOW)
+            preview=service.continuation_preview(1,'batch',batch['id'],now=NOW)
+            manifest=dict(user_id=1,request_prefix='queue-observer',daily_at='00:10',database_queue=True,
+                batches=[dict(batch_id=batch['id'],configuration_hash=preview['configuration_hash'])])
+            with patch.object(store,'start_queued_batch',side_effect=AssertionError('observer cannot start')):
+                result=queue.queue_step(service,manifest,now=NOW)
+                self.assertEqual(result['batches'][0]['state'],'queued')
+                service.set_batch_state(1,batch['id'],{'state':'paused'},now=NOW)
+                result=queue.queue_step(service,manifest,now=NOW)
+                self.assertEqual(result['batches'][0]['state'],'paused')
+            self.assertFalse(result['complete'])
+            self.assertIsNone(store.get_batch(1,batch['id'])['started_at'])

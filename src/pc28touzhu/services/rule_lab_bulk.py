@@ -185,6 +185,10 @@ def _study_selection(service,c,user_id,payload,*,now=None):
     from pc28touzhu.services.rule_lab_history import resolve_range
     from pc28touzhu.services.rule_lab_service import _now
     selected_range=resolve_range(c,batch,payload,now=_now(now))
+    from pc28touzhu.services.rule_lab_imports import MIN_IMPORT_ID, validate_definition
+    if batch['predictor_id'] >= MIN_IMPORT_ID:
+        predictor = service._source_predictor(batch['predictor_id'], user_id)
+        validate_definition(predictor, dict(mode=batch['mode'], metric=batch['metric'], **selected_range))
     keys=payload['condition_keys'];rules=payload['settlement_rule_ids'];candidates=payload['candidates']
     if not isinstance(keys,list) or not 1<=len(keys)<=50 or any(not isinstance(v,str) for v in keys):raise RuleLabError('invalid_input','请选择有效的条件')
     if not isinstance(rules,list) or not 1<=len(rules)<=2 or any(not isinstance(v,str) for v in rules):raise RuleLabError('invalid_input','请选择实际存在的赔率')

@@ -356,7 +356,7 @@
         const scope=observation?observation.window.start_date+'—'+observation.window.end_date:'';
         const known=rows.some(row=>row.observation?.quality.warnings.includes('known_skips'));
         const amountLabel=owner?.metric==='kill_group'?(owner.staking_policy?.mode==='win_streak_roll'?'每轮总资金 ':'每组合起注 '):'每注 ';
-        $('labResultMeta').textContent=[source,owner?metricNames[owner.metric]:'',scope,stakes.size===1?amountLabel+money([...stakes][0]/100):'',known?'含已知跳过':''].filter(Boolean).join(' · ');
+        $('labResultMeta').textContent=[source,studies&&state.study?.origin?.kind==='source_chase'?state.study.origin.metrics.map(m=>metricNames[m]).join(' / '):owner?metricNames[owner.metric]:'',scope,studies&&state.study?.origin?.kind==='source_chase'?'每期基础总投入 '+money(state.study.origin.base_total_amount):stakes.size===1?amountLabel+money([...stakes][0]/100):'',known?'含已知跳过':''].filter(Boolean).join(' · ');
         if(state.selectedId!==null&&[...$('labBatchSelect').options].some(o=>o.value===String(state.selectedId)))$('labBatchSelect').value=String(state.selectedId);
         if(state.studyId!==null&&[...$('labStudySelect').options].some(o=>o.value===String(state.studyId)))$('labStudySelect').value=String(state.studyId);
     }
@@ -452,6 +452,7 @@
             const identity=element('td',null,'lab-compact-identity');
             const button=actionButton(conditionName(item.condition),()=>openDetail(item,button));button.className='lab-condition-button';button.dataset.experimentId=String(id);button.setAttribute('aria-haspopup','dialog');button.setAttribute('aria-controls','labExperimentDetail');
             identity.append(button,element('span',settlementName(item)+(study?' · '+item.variant_label:''),'lab-identity-secondary'));if(item.staking){identity.append(element('span',item.staking.label+' · '+(window.RuleLabStaking?.status(item.staking)||''),'lab-identity-secondary'));identity.append(element('span',(item.staking.play_type==='kill_group'?'全程最大整组投入 ':'全程最大单注 ')+money(item.staking.max_stake_cents/100)+' · 平均注额 '+money(item.staking.average_stake_cents/100)+' · 累计投入 '+money(item.staking.total_stake_cents/100),'lab-identity-secondary'));}row.append(identity,compactStatus(item));
+            if(study&&state.study?.comparison_basis==='paired_chase'){identity.append(element('span','配对基准：'+(item.baseline_variant_label||'待核对'),'lab-identity-secondary'));identity.append(element('span',item.comparable&&item.delta_net_profit!=null?'累计净利差 '+money(item.delta_net_profit,true)+' · 逐笔回撤差 '+money(item.delta_drawdown,true):'全部方案完成且输入一致后显示配对差异','lab-identity-secondary'));}
             favoriteBadge(identity,item);
             if(view==='overview'){
                 row.append(compactValue(percent(observationMetric(item,'minimum_roi')),'最低月ROI'),
@@ -558,6 +559,14 @@
         if (!c || typeof c !== "object") return "条件信息不可用";
         const compare = c.operator === "lte" ? "≤" : "≥";
         if (c.type === "always") return "无条件跟随（基准）";
+        if (c.metric === "kill_group") {
+            const threshold = " " + compare + " " + c.threshold + " 期";
+            if (c.type === "draw_streak") return c.bet_value + "连续不出" + threshold + "（杀" + c.bet_value + "连续覆盖）";
+            if (c.type === "draw_absence") return c.bet_value + "连续开出" + threshold + "（杀" + c.bet_value + "连续未覆盖）";
+            if (c.type === "hit_streak") return "杀组预测连续覆盖" + threshold;
+            if (c.type === "miss_streak") return "杀组预测连续未覆盖" + threshold;
+            if (c.type === "hit_rate") return "近 " + c.window_size + " 期预测覆盖率 " + compare + " " + c.threshold + "%";
+        }
         if (c.type === "hit_rate") return "近 " + c.window_size + " 期预测命中率 " + compare + " " + c.threshold + "%";
         if (c.type === "miss_streak") return "预测连错 " + compare + " " + c.threshold + " 期";
         if (c.type === "hit_streak") return "预测连中 " + compare + " " + c.threshold + " 期";
@@ -649,7 +658,7 @@
         $("labResultNext").disabled = locked() || (state.resultPage + 1) * pageSize >= state.resultFilteredCount;
         $("labBatchSelect").disabled=locked();$("labStudySelect").disabled=locked();
         $("labEditRiskButton").disabled=locked();$("labSaveRiskButton").disabled=locked();$("labCancelRiskButton").disabled=state.mutating;
-        ['labCompareButton','labCreateStudyButton','labStudyExportButton','labTemplatesButton','labQueueButton','labNewExperiment','labResearchButton','labFavoriteDetailButton'].forEach(id=>$(id).disabled=locked());
+        ['labCompareButton','labCreateStudyButton','labStudyExportButton','labTemplatesButton','labQueueButton','labNewExperiment','labChaseStudyButton','labResearchButton','labFavoriteDetailButton'].forEach(id=>$(id).disabled=locked());
         $("labFavoriteDetailButton").textContent=state.detailResult?.experiment?.favorite_id?'已收藏 · 查看收藏':'收藏候选';
         $("labFavoriteDetailButton").disabled=locked()||!state.detailResult?.experiment;
         $("labStudyPrevious").disabled=locked()||state.studyPage<=0;
@@ -1209,7 +1218,7 @@
     function renderStudyResults(){
         const study=state.study;$("labStudyResults").hidden=!study||state.layout.tab!=="studies";if(!study){renderLayout();return;}
         $("labStudyTitle").textContent=study.name;
-        let basis=$('labStakingComparisonBasis');if(!basis){basis=element('p',null,'lab-note');basis.id='labStakingComparisonBasis';$('labStudyResults').prepend(basis);}basis.hidden=study.kind!=='staking';basis.textContent=study.comparison_basis==='configured_plans'?'整体方案比较：候选起注或风控不同，差异不能全部归因于资金策略。':'资金策略比较：相同来源、条件、赔率、起注与风控；各版本独立使用相同初始本金。';
+        let basis=$('labStakingComparisonBasis');if(!basis){basis=element('p',null,'lab-note');basis.id='labStakingComparisonBasis';$('labStudyResults').prepend(basis);}basis.hidden=study.kind!=='staking';basis.textContent=study.comparison_basis==='paired_chase'?'来源倍投比较：按相同玩法、条件、赔率与相同层数配对均注；每期基础总投入一致。余额不足后停止，不补款。':study.comparison_basis==='configured_plans'?'整体方案比较：候选起注或风控不同，差异不能全部归因于资金策略。':'资金策略比较：相同来源、条件、赔率、起注与风控；各版本独立使用相同初始本金。';
         const active=study.children.find(child=>child.status==='running');
         const preparing=study.history&&study.history.state!=='ready',preparationNames={pending:'等待准备输入',collecting:'正在保存比较输入',verifying:'正在核对完整区间'};
         const mainState=preparing&&['running','queued'].includes(study.status)?preparationNames[study.history.state]||'输入准备需要处理':studyNames[study.status]||study.status;
@@ -1218,15 +1227,17 @@
         $('labStudyHistory').textContent=historyPreparationText(study.history,study.status);
         $("labStudyStateButton").textContent=study.continuation?.active_segment_id?(['running','queued'].includes(study.status)?'暂停本段计算':'恢复本段计算'):['running','queued'].includes(study.status)?'暂停比较队列':'启动比较队列';$("labStudyStateButton").hidden=study.status==='completed';
         if(study.continuation?.enabled)$("labStudyMeta").append(document.createTextNode(' · '+continuationBrief(study.continuation)));
-        $("labStudyProgress").replaceChildren();study.children.forEach(child=>{const row=element('p');const waiting=child.status==='paused'&&['running','queued'].includes(study.status),preparing=study.history&&study.history.state!=='ready';row.append(document.createTextNode(child.label+'：'+(preparing?'等待完整输入核对':waiting?'等待前序方案完成':statusNames[child.status]||child.status)+'，已处理 '+child.processed_issues+' 期。'+child.changes.join('；')+' '));const button=actionButton('查看子批次',()=>selectBatch(child.batch_id));button.dataset.childBatch=child.batch_id;row.append(button);$("labStudyProgress").append(row);});
+        $("labStudyProgress").replaceChildren();study.children.forEach(child=>{const row=element('p');const waiting=child.status==='paused'&&['running','queued'].includes(study.status),preparing=study.history&&study.history.state!=='ready';row.append(document.createTextNode(child.label+'：'+(preparing?'等待完整输入核对':waiting?'等待前序方案完成':statusNames[child.status]||child.status)+'，已处理 '+child.processed_issues+' 期。'+child.changes.map(change=>change.startsWith('配对基准：')?'配对基准：'+(study.children.find(c=>c.variant_key===change.slice(5))?.label||change.slice(5)):change).join('；')+' '));const button=actionButton('查看子批次',()=>selectBatch(child.batch_id));button.dataset.childBatch=child.batch_id;row.append(button);$("labStudyProgress").append(row);});
         function fillSelect(id,options){const select=$(id),value=select.value;select.replaceChildren();options.forEach(([key,label])=>{const option=element('option',label);option.value=key;select.append(option);});if(options.some(([key])=>key===value))select.value=value;}
-        fillSelect('labStudyVariant',[['','全部方案'],...study.children.map(c=>[c.variant_key,c.label])]);
-        const settlementMap=new Map();state.studyRows.forEach(r=>settlementMap.set(r.settlement_rule_id,r.settlement_rule_name||r.settlement_rule_id));
+        const studyMetrics=new Map(study.children.map(c=>[c.metric,metricNames[c.metric]||c.metric]));fillSelect('labStudyMetric',[['','全部玩法'],...studyMetrics.entries()]);
+        const metricFilter=$('labStudyMetric').value,metricRows=state.studyRows.filter(r=>!metricFilter||r.metric===metricFilter);
+        fillSelect('labStudyVariant',[['','全部方案'],...study.children.filter(c=>!metricFilter||c.metric===metricFilter).map(c=>[c.variant_key,c.label])]);
+        const settlementMap=new Map();metricRows.forEach(r=>settlementMap.set(r.settlement_rule_id,r.settlement_rule_name||r.settlement_rule_id));
         fillSelect('labStudySettlement',[['','全部赔率'],...settlementMap.entries()]);
-        const conditionMap=new Map();state.studyRows.forEach(r=>conditionMap.set(r.condition_key,conditionName(r.condition)));
+        const conditionMap=new Map();metricRows.forEach(r=>conditionMap.set(r.condition_key,conditionName(r.condition)));
         fillSelect('labStudyCondition',[['','全部条件'],...conditionMap.entries()]);
         const variantOrder=new Map(study.children.map((c,i)=>[c.variant_key,i]));
-        const candidates=state.studyRows.filter(r=>(!$("labStudyVariant").value||r.variant_key===$("labStudyVariant").value)&&(!$("labStudySettlement").value||r.settlement_rule_id===$("labStudySettlement").value)&&(!$("labStudyCondition").value||r.condition_key===$("labStudyCondition").value));
+        const candidates=metricRows.filter(r=>(!$("labStudyVariant").value||r.variant_key===$("labStudyVariant").value)&&(!$("labStudySettlement").value||r.settlement_rule_id===$("labStudySettlement").value)&&(!$("labStudyCondition").value||r.condition_key===$("labStudyCondition").value));
         const all=candidates.map(item=>({item,assessment:assessObservation(item)}));
         const rows=all.filter(row=>!state.observation.settings.matchesOnly||row.assessment.matches).map(row=>row.item);
         const conditionOrder=new Map([...conditionMap.keys()].map((k,i)=>[k,i]));
@@ -1734,7 +1745,7 @@
     $("labExportButton").addEventListener("click", exportCsv);
     $("labCompareButton").addEventListener('click',()=>extensions.compare?extensions.compare():comparisonPreview());$("labCreateStudyButton").addEventListener('click',createStudy);
     $("labStudyStateButton").addEventListener('click',changeStudyState);$("labStudyExportButton").addEventListener('click',exportStudy);
-    ['labStudyVariant','labStudySettlement','labStudyCondition','labStudySort'].forEach(id=>$(id).addEventListener('change',()=>{state.studyPage=0;renderStudyResults();updateControls();}));
+    ['labStudyMetric','labStudyVariant','labStudySettlement','labStudyCondition','labStudySort'].forEach(id=>$(id).addEventListener('change',()=>{state.studyPage=0;renderStudyResults();updateControls();}));
     $("labStudyPrevious").addEventListener('click',()=>{state.studyPage=Math.max(0,state.studyPage-1);renderStudyResults();updateControls();});$("labStudyNext").addEventListener('click',()=>{if((state.studyPage+1)*pageSize<state.studyFilteredCount)state.studyPage++;renderStudyResults();updateControls();});
     $("labManageBatchButton").addEventListener('click',()=>{const batch=state.batch;if(batch)openManagement(batch.study_id?'study':'batch',batch.study_id||batch.id,$("labManageBatchButton"));});
     $("labManageStudyButton").addEventListener('click',()=>state.study&&openManagement('study',state.study.id,$("labManageStudyButton")));
@@ -1768,7 +1779,7 @@
     $("labObservationForm").addEventListener('submit',event=>{event.preventDefault();applyObservation();});
     $("labObservationReset").addEventListener('click',()=>{fillObservationForm(observationDefaults);state.observation.dirty=true;applyObservation();});
     document.querySelectorAll('[data-observation-months]').forEach(button=>button.addEventListener('click',()=>{$("labObservationMonths").value=button.dataset.observationMonths;state.observation.dirty=true;}));
-    window.RuleLabUI={request,refresh,openDrawer,dismissDrawer,closeActiveDrawer,denyAccess,feedback,createRiskEditor,fillRisk,riskValue,riskError,riskSummary,renderRiskPresets,createOddsEditor,setFavoriteStatus,historyPreparationText,
+    window.RuleLabUI={request,refresh,openDrawer,dismissDrawer,closeActiveDrawer,denyAccess,feedback,createRiskEditor,fillRisk,riskValue,riskError,riskSummary,renderRiskPresets,createOddsEditor,setFavoriteStatus,historyPreparationText,conditionName,
         getContext:()=>({options:state.options,batch:state.batch,selectedId:state.selectedId,selectedCondition:state.detailContext?.item?.condition,detailBatch:state.detailContext?.batch,detailExperiment:state.detailResult?.experiment,accessDenied:state.accessDenied,loading:state.loading,mutating:state.mutating}),
         setBusy:value=>{state.mutating=Boolean(value);updateControls();},register:handlers=>{const {drawerId,close,reset,...actions}=handlers;if(drawerId)drawerExtensions.set(drawerId,{close,reset});Object.assign(extensions,actions);},selectBatch,openStudy};
     async function openInitialExperiment() {

@@ -5,6 +5,7 @@ import json
 
 from pc28touzhu.domain.rule_lab_staking import initial_staking_runtime, normalize_staking_policy
 from pc28touzhu.domain.rule_lab_entry import uses_entry_timing
+from pc28touzhu.domain.rule_lab_templates import MAX_STAKING_CANDIDATES
 
 
 def init_schema(connection):
@@ -35,7 +36,7 @@ def staking_options():
     from pc28touzhu.domain.rule_lab_staking import STAKE_LIMITS
     from pc28touzhu.domain.rule_lab import DEFAULT_SETTLEMENT_RULE_IDS
     return dict(modes=[dict(id='fixed',label='均注 · 资金模拟'),dict(id='martingale',label='有限倍投'),dict(id='win_streak_roll',label='单玩法过关')],
-        max_candidates=2,policy_versions=[1,2],default_policy_version=2,cycle_funding_modes=['fixed','equity_percent'],
+        max_candidates=MAX_STAKING_CANDIDATES,policy_versions=[1,2],default_policy_version=2,cycle_funding_modes=['fixed','equity_percent'],
         cycle_funding_percent=dict(min=0.01,max=100),day_transitions=['carry','restart'],initial_capital=dict(min=1,max=100000000),
         stake_limits={metric:dict(min=1,max=limit) for metric,limit in STAKE_LIMITS.items()},
         entry=dict(metrics=list(STAKE_LIMITS),policy_version=2,default={'enabled':False},
@@ -90,13 +91,28 @@ def _selection(service,c,user_id,payload,now):
     from pc28touzhu.services.rule_lab_store import RuleLabError
     from pc28touzhu.services.rule_lab_templates import validate_request,fingerprint
     from pc28touzhu.services.rule_lab_bulk import capacity,blockers_for
-    optional=('max_stake','stake_amount','risk_policy','policy_version')
+    optional=('max_stake','stake_amount','risk_policy','policy_version','staking_template')
     validate_request(payload,('source','start_date','end_date','initial_capital','candidates'),optional=optional)
     origin,source_revision=_origin(service,c,user_id,payload['source'])
+    if origin.get('staking_policy',{}).get('chase'):
+        raise RuleLabError('invalid_input','追损段对照请使用“来源倍投实验”，以保留相同层数的均注基准')
     candidates=payload['candidates'];version=payload.get('policy_version',1)
     if type(version) is not int or version not in (1,2):raise RuleLabError('invalid_input','资金策略版本无效')
-    if not isinstance(candidates,list) or not 1<=len(candidates)<=2:
-        raise RuleLabError('invalid_input','请选择1至2个资金策略候选')
+    if not isinstance(candidates,list) or not 1<=len(candidates)<=MAX_STAKING_CANDIDATES:
+        raise RuleLabError('invalid_input','请选择1至15个资金策略候选')
+    template_snapshot=None
+    if payload.get('staking_template') is not None:
+        from pc28touzhu.services.rule_lab_templates import _owned,present
+        from pc28touzhu.domain.rule_lab_templates import staking_candidates
+        ref=payload['staking_template'];validate_request(ref,('id','expected_revision'))
+        template=present(_owned(c,user_id,ref['id']))
+        if template['kind']!='staking' or origin['metric'] not in template['metrics']:
+            raise RuleLabError('invalid_input','倍投对比模板不适用于该实验')
+        if type(ref['expected_revision']) is not int or ref['expected_revision']!=template['revision']:
+            raise RuleLabError('stale_revision','倍投对比模板已变化，请重新应用模板',409)
+        if candidates!=staking_candidates(template['definition']):
+            raise RuleLabError('invalid_input','候选与引用的倍投模板不一致，请重新应用或改用自定义候选')
+        template_snapshot={key:template[key] for key in ('id','name','revision','definition')}
     base_policy=dict(version=version,mode='fixed',initial_capital=payload['initial_capital'])
     if origin['metric']=='kill_group':
         if version!=2:raise RuleLabError('invalid_input','杀组资金对照须使用版本2')
@@ -150,9 +166,10 @@ def _selection(service,c,user_id,payload,now):
     basis='configured_plans' if any(v['changes'] for v in variants) else 'staking_only'
     cap=capacity(service.store,c,user_id);blocked=blockers_for(cap)
     revision='staking-study:'+fingerprint(dict(source_revision=source_revision,source=payload['source'],config=config,
-        variants=[{k:v[k] for k in ('key','label','staking_policy','stake_amount','risk_policy')} for v in variants]))
+        variants=[{k:v[k] for k in ('key','label','staking_policy','stake_amount','risk_policy')} for v in variants],staking_template=template_snapshot))
     origin=copy.deepcopy(origin)
     origin['comparison_settings']=dict(stake_amount=config['stake_cents']/100,risk_policy=config['risk_policy'],policy_version=version,comparison_basis=basis)
+    if template_snapshot:origin['staking_template']=template_snapshot
     preview=dict(available=not blocked,preview_revision=revision,source_revision=source_revision,origin=origin,comparison_basis=basis,
         variants=variants,new_experiments=len(variants),batch_count=len(variants),capacity=cap,blockers=blocked,warnings=warnings)
     return preview,config
@@ -201,7 +218,7 @@ def create_staking_study(service,user_id,payload,*,now):
     from pc28touzhu.services.rule_lab_store import RuleLabError,_dump
     from pc28touzhu.services.rule_lab_templates import validate_request,receipt,save_receipt,fingerprint
     from pc28touzhu.services.rule_lab_management import _insert_batch,allocate_id
-    validate_request(payload,('source','start_date','end_date','initial_capital','candidates','name','request_id','preview_revision','enqueue'),optional=('max_stake','stake_amount','risk_policy','policy_version'))
+    validate_request(payload,('source','start_date','end_date','initial_capital','candidates','name','request_id','preview_revision','enqueue'),optional=('max_stake','stake_amount','risk_policy','policy_version','staking_template'))
     if not isinstance(payload['name'],str) or not 1<=len(payload['name'].strip())<=80 or type(payload['enqueue']) is not bool or not isinstance(payload['preview_revision'],str):
         raise RuleLabError('invalid_input','名称、预览标识或入队开关无效')
     action='staking-study.create'
@@ -226,6 +243,9 @@ def create_staking_study(service,user_id,payload,*,now):
         for index,(bid,variant) in enumerate(zip(ids,preview['variants'])):
             c.execute('INSERT INTO lab_study_batches(study_id,batch_id,variant_key,position,label,change_json) VALUES(?,?,?,?,?,?)',
                 (sid,bid,variant['key'],index,variant['label'],_dump(['资金策略：'+variant['label']]+variant['changes'])))
+        if origin.get('staking_template'):
+            from pc28touzhu.services.rule_lab_history import register_study
+            register_study(c,sid,user_id,config,config,now=now)
         if payload['enqueue']:
             from pc28touzhu.services.rule_lab_queue import register
             register(service.store,c,user_id,'study',sid,now,origin='study')

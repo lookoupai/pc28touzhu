@@ -101,6 +101,9 @@ class RuleLabService:
         return execute(self,user_id,payload,now=_now(now))
 
     def research_data_quality(self,user_id,payload,*,now=None):
+        from pc28touzhu.services.rule_lab_imports import MIN_IMPORT_ID
+        if isinstance(payload, dict) and type(payload.get('predictor_id')) is int and payload['predictor_id'] >= MIN_IMPORT_ID:
+            self._source_predictor(payload.get('predictor_id'), user_id)
         return self.source.quality_page(payload,now=_now(now))
 
     def performance(self):
@@ -207,19 +210,23 @@ class RuleLabService:
             policy['source']['modified']={k:v for k,v in policy.items() if k!='source'}!={k:v for k,v in reference.items() if k!='source'}
         return policy
 
-    def _source_predictor(self, predictor_id):
+    def _source_predictor(self, predictor_id, user_id=None):
         try:
             predictor = self.source.get_predictor(predictor_id)
         except (RuleLabError, OSError, sqlite3.Error) as exc:
             raise RuleLabError('source_unavailable', '预测来源暂不可用，请稍后重试', 503) from exc
         if predictor is None:
             raise RuleLabError('invalid_input', '请选择仍在公开逐期预测的有效来源')
+        if predictor.get('owner_user_id') is not None and predictor['owner_user_id'] != user_id:
+            raise RuleLabError('source_forbidden', '此实验来源不属于当前账号', 403)
         return predictor
 
     def options(self, user_id=None, *, now=None):
         available, message = True, ''
         try:
             predictors = self.source.list_predictors()
+            if user_id is not None and hasattr(self.source, 'imported_predictors'):
+                predictors += self.source.imported_predictors(user_id)
         except (RuleLabError, OSError, sqlite3.Error):
             predictors = []
             available, message = False, '预测来源暂不可用，已有实验成绩仍可查看'
@@ -263,7 +270,20 @@ class RuleLabService:
         return self.store.comparison_preview(user_id,batch_id)
 
     def continuation_preview(self,user_id,owner_kind,owner_id,*,now=None):
-        return self.store.continuation_preview(user_id,owner_kind,owner_id,now=_now(now))
+        from pc28touzhu.services.rule_lab_imports import MIN_IMPORT_ID
+        preview=self.store.continuation_preview(user_id,owner_kind,owner_id,now=_now(now))
+        # Imported snapshots have finite inputs even when their ledger is ready.
+        # Keep ordinary previews independent of live source availability so that
+        # existing series can still be inspected and disabled during an outage.
+        predictor_id=preview['predictor_id']
+        if predictor_id is not None and predictor_id>=MIN_IMPORT_ID and self.source.imports_dir is not None:
+            try:self._require_continuation_source(preview['predictor_id'])
+            except RuleLabError as exc:
+                preview['eligible']=False
+                preview['blockers'].append(dict(
+                    code='history_only_source' if exc.code=='invalid_input' else exc.code,
+                    message=exc.message))
+        return preview
 
     @staticmethod
     def _continuation_payload(payload,kind,*,now):
@@ -300,6 +320,10 @@ class RuleLabService:
             raise RuleLabError('source_unavailable','预测来源暂不可用，已有成绩仍可查看',503) from exc
         if predictor is None:
             raise RuleLabError('source_forbidden','来源已停用或不再共享逐期预测，不能开始采集或续算',403)
+        if predictor.get('history_only'):
+            raise RuleLabError('invalid_input',
+                f"此实验使用固定信号快照（{predictor['start_date']}—{predictor['end_date']}），"
+                '尚未接入持续数据，不能采集新期或续算。需先接入同配置的持续信号，或导入新版本。')
 
     def set_continuation(self,user_id,owner_kind,owner_id,payload,*,now=None):
         timestamp=_now(now)
@@ -439,6 +463,14 @@ class RuleLabService:
         from pc28touzhu.services.rule_lab_queue import set_state
         return set_state(self.store,user_id,qid,payload,now=_now(now))
 
+    def preview_chase_study(self,user_id,payload,*,now=None):
+        from pc28touzhu.services.rule_lab_chase_study import preview_chase_study
+        return preview_chase_study(self,user_id,payload,now=_now(now))
+
+    def create_chase_study(self,user_id,payload,*,now=None):
+        from pc28touzhu.services.rule_lab_chase_study import create_chase_study
+        return create_chase_study(self,user_id,payload,now=_now(now))
+
     def list_studies(self,user_id):return dict(studies=self.store.list_studies(user_id))
 
     def study_detail(self,user_id,study_id,*,observation_months=None,observation_partial=None,now=None):
@@ -455,7 +487,7 @@ class RuleLabService:
         fields=['experiment_id','batch_id','condition','settlement_rule_name','settlement_odds','legacy_odds','variant_key','variant_label','risk_policy',
             'settled_count','stake_total','net_profit','roi_percent','max_drawdown','worst_day_profit','profitable_days','betting_days',
             'completed_rounds','sample_label','cutoff_issue','cutoff_at','comparable','comparison_reason','input_digest',
-            'delta_net_profit','delta_roi_pp','delta_drawdown']
+            'delta_net_profit','delta_roi_pp','delta_drawdown','metric','baseline_experiment_id','baseline_variant_label']
         from pc28touzhu.services.rule_lab_staking import FUNDING_CSV_FIELDS,funding_csv
         fields+=FUNDING_CSV_FIELDS
         output=io.StringIO(newline='');writer=csv.writer(output);writer.writerow(fields)
@@ -563,7 +595,9 @@ class RuleLabService:
             else:definitions=build_experiments(config['metric'],template_pack=pack,settlement_rule_ids=config.get('settlement_rule_ids'))
             config.update(risk_template_snapshot=risk_snapshot)
             if risk_selection is not None:config['_risk_selection']=risk_selection
-        predictor=self._source_predictor(config['predictor_id'])
+        predictor=self._source_predictor(config['predictor_id'], user_id)
+        from pc28touzhu.services.rule_lab_imports import validate_definition
+        validate_definition(predictor, config)
         try:
             if original is None or config['risk_policy']!=_load(original['risk_policy_json']):
                 config['risk_policy']=self._risk_snapshot(user_id,config['risk_policy'],config['metric'],allow_natural_exit=allows_funded_exit(config.get('staking_policy')))
@@ -592,7 +626,7 @@ class RuleLabService:
         if (batch.get('continuation') or {}).get('active_segment_id'):
             return dict(preview,available=False,input_basis='unavailable',verified_range=None,
                         reason='请等待当前追加完成后重测，不能把尚未计算完的日期作为完整重测区间')
-        self._source_predictor(batch['predictor_id'])
+        self._source_predictor(batch['predictor_id'], user_id)
         if preview['available'] and preview['input_basis']=='local_frozen':
             return preview
         interval=preview['requested_range']
@@ -660,7 +694,7 @@ class RuleLabService:
             raise RuleLabError('invalid_input', '状态参数仅支持 running 或 paused')
         batch = self.store.get_batch(user_id, batch_id)
         if payload['state'] == 'running':
-            self._source_predictor(batch['predictor_id'])
+            self._source_predictor(batch['predictor_id'], user_id)
             cursor=self.store.get_work_batch(batch_id)['cursor']
             if cursor.get('replay_require_coverage') and not batch.get('started_at'):
                 available=self.source.replay_availability(batch['predictor_id'],batch['start_date'],batch['end_date'],observed_at=_now(now))

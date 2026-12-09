@@ -313,6 +313,8 @@ def process_retained_sources(store, source, *, now, limit=200, deadline=None):
     lane = None
     through = None
     try:
+        if hasattr(source, 'for_predictor'):
+            source = source.for_predictor(row['predictor_id'])
         store._require_space(reserve=True)
         if shutil.disk_usage(store.db_path.parent).free < SYSTEM_RESERVE_BYTES:
             raise RuleLabError('storage_limit', '可用磁盘不足256 MiB，已暂停长期采集并保护已保存输入', 503)

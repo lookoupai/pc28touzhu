@@ -550,6 +550,12 @@ def _mark_error(store,job,exc,now):
     # ordinary budget, so an administrator sees why preparation paused.
     with store._connect(write=True,reserve=True,control=True) as c:
         if not _active(c,job):return
+        if exc.code=='source_unavailable' and exc.status==503:
+            # A bounded source read can time out while the upstream writer is
+            # busy. Keep the page cursor and queue intent for the next tick.
+            c.execute('UPDATE lab_history_jobs SET error=?,revision=revision+1,updated_at=? WHERE id=?',
+                      (exc.message,now,job['id']))
+            return
         c.execute('UPDATE lab_history_jobs SET state=?,error=?,revision=revision+1,updated_at=? WHERE id=?',
                   (state,exc.message,now,job['id']))
         c.execute('UPDATE lab_studies SET status=?,error=?,updated_at=? WHERE id=?',(state,exc.message,now,job['study_id']))
@@ -571,6 +577,8 @@ def process_jobs(store, source, *, now, limit=200, deadline=None):
     if row is None:return dict(processed_periods=0,pending=False)
     job=dict(row)
     try:
+        if hasattr(source, 'for_predictor'):
+            source = source.for_predictor(job['predictor_id'])
         if not job['first_issue']:
             processed=_initialize_job(store,source,job,now,deadline)
         elif job['archive_revision'] is None:

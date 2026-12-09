@@ -118,6 +118,11 @@ def staking_diagnostics(policy,*,risk_policy,base_stake_cents,metric,snapshot):
             result['natural_paths'].append(_path(policy,natural,base,snapshot,metric,value,'hit',policy['target_streak'],winning))
         if allocation//(units*100)==0:warnings.append(dict(code='allocation_too_small',message='按当前余额比例拨出的资金不足%s元，无法起注。'%units))
         result['requested_stakes_cents']=[r['stake_cents'] for r in result['natural_paths'][0]['rows']]
+    elif policy.get('chase'):
+        layers=policy['chase']['max_losses']
+        result['requested_stakes_cents']=[base*units]*layers
+        result['sequence_loss_cents']=base*units*layers
+        result['paths'].append(_path(policy,risk,base,snapshot,metric,values[0],'miss',layers))
     else:
         result['requested_stakes_cents']=[base*units];result['paths'].append(_path(policy,risk,base,snapshot,metric,values[0],'miss',1))
     if group:

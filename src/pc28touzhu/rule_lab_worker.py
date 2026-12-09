@@ -69,6 +69,12 @@ class RuleLabWorker:
         """Read all inputs from the selected immutable history or continuation view."""
         context = self._frozen_context(batch)
         if not context:
+            target = self.source.for_predictor(batch['predictor_id']) if hasattr(self.source, 'for_predictor') else self.source
+            if target is not self.source:
+                key = ('imported', batch['predictor_id'], method, repr(args), repr(sorted(kwargs.items())))
+                if key not in self._cache:
+                    self._cache[key] = getattr(target, method)(*args, **kwargs)
+                return self._cache[key]
             return self._source(method, *args, **kwargs)
         identity = (batch['id'], context.get('segment_id'),context.get('history_job_id'),context['archive_revision'])
         if identity not in self._archives:
@@ -581,7 +587,7 @@ class RuleLabWorker:
             return False
         if strict:
             following=(datetime.fromisoformat(batch['end_date'])+timedelta(days=1)).date().isoformat()
-            after=self._source('find_start_issue',following,observed_at=self._now)
+            after=self._inputs(batch,'find_start_issue',following,observed_at=self._now)
             if after:latest={**latest,'issue_no':str(min(int(latest['issue_no']),int(after)-1))}
         warm = self._inputs(batch,'history_draws', before_issue=first, limit=100, observed_at=self._now)
         if study:warm={**warm,'items':[d for d in warm['items'] if _time(d['source_created_at'])<=_time(study['cutoff_at'])]}

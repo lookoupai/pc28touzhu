@@ -87,6 +87,33 @@ class HistoryPreparationTests(unittest.TestCase):
         with self.store._connect() as c:
             self.assertEqual(c.execute('SELECT COUNT(*) FROM lab_daily').fetchone()[0],0)
 
+    def test_transient_source_read_retries_same_page_without_stopping_queue(self):
+        self.enqueue()
+        self.history.process_jobs(self.store,self.source,now=self.now,limit=50)
+        self.history.process_jobs(self.store,self.source,now=self.now,limit=50)
+        before=self.current()
+        with patch.object(self.source,'capture_page',side_effect=RuleLabError('source_unavailable','temporary timeout',503)):
+            result=self.history.process_jobs(self.store,self.source,now=self.now,limit=50)
+        after=self.current()
+        self.assertEqual(result['code'],'source_unavailable')
+        self.assertEqual(after['state'],before['state'])
+        self.assertEqual(after['prepared_periods'],before['prepared_periods'])
+        self.assertEqual(after['error'],'temporary timeout')
+        with self.store._connect() as c:
+            self.assertIn(c.execute("SELECT state FROM lab_queue_items WHERE owner_kind='study' AND owner_id=?",(self.study['id'],)).fetchone()[0],('queued','running'))
+        for _ in range(40):
+            self.history.process_jobs(self.store,self.source,now=self.now,limit=50)
+            if self.current()['state']=='ready':break
+        self.assertEqual(self.current()['state'],'ready')
+        self.assertEqual(self.current()['error'],'')
+
+    def test_source_access_revocation_remains_blocking(self):
+        self.enqueue()
+        with patch.object(self.source,'history_identity',side_effect=RuleLabError('source_unavailable','sharing revoked',403)):
+            self.history.process_jobs(self.store,self.source,now=self.now)
+        self.assertEqual(self.current()['state'],'error')
+        self.assertEqual(self.current()['error'],'sharing revoked')
+
     def test_missing_warm_prediction_is_not_inferred_as_no_prediction(self):
         self.fixture.execute("DELETE FROM predictions WHERE issue_no='1000'")
         self.fixture.execute("INSERT INTO pc28_prediction_daily_summary VALUES(1,'2026-11-25')")
