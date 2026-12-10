@@ -13,8 +13,10 @@ env
 .env
 .env.*
 *.db
+**/*.db-*
 *.sqlite3
 *.log
 *.session
 *.session-journal
 data
+backups

@@ -3,7 +3,9 @@ import json
 import sqlite3
 import tempfile
 import unittest
+from contextlib import closing
 from pathlib import Path
+from unittest.mock import patch
 from pc28touzhu.domain.rule_lab import build_experiments, normalize_batch_payload
 from pc28touzhu.services.rule_lab_store import RuleLabError, RuleLabStore
 
@@ -11,6 +13,19 @@ NOW='2026-11-26T04:00:00Z'
 
 
 class RuleLabStoreTests(unittest.TestCase):
+    def test_cold_start_retries_a_competing_database_lock(self):
+        store = RuleLabStore(self.path.with_name('new.db'))
+        with closing(sqlite3.connect(store.db_path)) as other:
+            other.execute('BEGIN EXCLUSIVE')
+            # Release the other writer once initialization has actually met the lock.
+            with patch('pc28touzhu.services.rule_lab_store.time.sleep', side_effect=lambda delay: other.rollback()) as retry:
+                store.initialize()
+        self.assertTrue(retry.called)
+        with closing(sqlite3.connect(store.db_path)) as db:
+            self.assertEqual(db.execute('PRAGMA journal_mode').fetchone()[0], 'wal')
+            self.assertEqual(db.execute('PRAGMA auto_vacuum').fetchone()[0], 2)
+        self.assertEqual(store.list_batches(1), [])
+
     def test_old_odds_are_labeled_without_changing_saved_results_or_snapshot(self):
         eid=self.store.list_experiments(1,self.batch['id'])[0]['id']
         with sqlite3.connect(self.path) as c:

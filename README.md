@@ -1,15 +1,8 @@
 # pc28touzhu
 
-PC28 投注信号平台与 Telegram 执行器。
+PC28 投注信号平台与 Telegram 执行器。平台接入预测来源，按跟单方案或自动触发规则派发任务，跟踪发送回执、结算和异常告警。用户可通过收益 Bot 分别查询手动方案和自动规则的盈亏，管理员可配置日报和月度排行榜的推送目标。
 
-当前仓库已经不是“骨架”，而是一个可运行的最小闭环实现，覆盖：
-
-- 平台侧来源、原始数据、标准信号、订阅、派发任务
-- 用户侧登录会话与基础管理页面
-- Telegram 执行器拉取任务、发送、回执、心跳
-- 执行异常告警与 Telegram Bot 通知
-- Telegram Bot 绑定、手动方案/自动触发分类收益查询、日报与月度排行榜推送
-- `systemd` 部署脚本与基础单元测试
+管理员可在规则实验室做历史回测、前向模拟和方案对比，再从选中的实验创建自动触发规则。
 
 ## 当前能力
 
@@ -24,19 +17,43 @@ PC28 投注信号平台与 Telegram 执行器。
   - 资源配置：`/autobet/sources`、`/autobet/accounts`、`/autobet/targets`、`/autobet/templates`
   - 收益 Bot 绑定：`/autobet/bot`
   - 原 `/autobet` 兼容跳转到工作台，旧区块链接映射到对应页面
-  - 管理控制台：`/admin`
+  - 规则实验室（管理员）位于 `/rule-lab`
+  - 管理控制台从 `/admin` 进入值班总览，另有来源接入、信号、执行、告警、Telegram 配置和支持查询页
 - **执行链路**：`signal -> subscription -> delivery_target -> execution_job -> executor report`
 - **执行器模型**：支持多用户、多 Telegram 账号、多投递目标
 - **运行模式**：
-  - 本地最小验证：`./pc28 api`、`./pc28 fake`、`./pc28 seed`
+  - 本地验证可用 `./pc28 api` 启动平台、`./pc28 seed` 写入演示任务、`./pc28 fake` 查看模拟执行器的拉取结果
   - 真实 Telegram 执行：`./pc28 executor executor-001`
   - 来源自动同步：`./pc28 source-sync`
+  - 自动触发调度使用 `./pc28 auto-trigger`
   - PC28 自动结算：`./pc28 settlement`
   - 收益查询 Bot：`./pc28 bot`
   - 日报与月报排行榜推送：`./pc28 report`
   - `systemd` 托管：`./pc28 up executor-001`
 
-## 按预测表现或连续开奖结果触发
+## 规则实验室
+
+管理员从「平台管理 → 规则实验室」进入。实验在独立的模拟库中记账，可以先保存草稿，也可以把历史回测加入运行队列。新建实验按开奖日统计盈亏，按决策日判断能否入场，按开轮日统计启动次数。
+
+| 想验证什么 | 页面操作 |
+| --- | --- |
+| 自己配置的一套策略表现如何 | 选「新建实验」，可多选来源，按玩法选择条件、赔率和风控。开启资金模拟后可配置均注、有限倍投或单玩法过关。 |
+| 同一来源上，亏损后加注与保持均注的结果差多少 | 选「来源倍投实验」，勾选大小、单双、组合或杀组。每种玩法都用「综合条件 v2」的全部条件和同一套选定赔率，生成两个均注基准和四个倍投方案。「方案对比」按相同层数配对，例如 2 倍 3 层对均注 3 层。四种玩法全选时共 24 个子批次、810 个独立版本。 |
+| 哪些结果值得继续观察 | 在结果页查看月度收益、回撤和样本量，可导出 CSV。「研究工作区」提供来源排名、候选收藏、批量管理和数据质量检查。「模板库」可复用条件、风控和倍投对比设置。 |
+
+要延长已完成批次或比较组的回测区间，可在「增量续算」检查历史输入后手动追加，也可以另行开启每日自动续算。对于不带历史命中率门槛的三来源单双多数票，维护脚本可导入平台实际留存的信号快照，接入同一共识配置的后续信号后可继续计算。[增量续算](docs/RULE_LAB.md#增量续算) · [共识来源的固定信号快照](docs/RULE_LAB.md#共识来源的固定信号快照)
+
+在实验详情或候选收藏中选择「创建自动触发规则」，可复用兼容的跟单方案、新建方案，或仅采用实验条件。分段倍投可在预览中核对逐层注额、停段动作和每条路由的执行预算。保存后规则为「未启用」，在自动触发页可查看实验出处，再决定何时启用。[从实验创建自动触发规则](docs/RULE_LAB.md#从实验创建自动触发规则)
+
+**配对执行对账**从尚无执行记录的实验和规则开始。当前支持大小或单双的实时均注实验，采用当前执行口径，触发条件为无条件、连中或连错。与按该实验完整生成的单方案、单目标新规则配对后，可逐期核对方向、金额和结算结果，区分业务差异与证据缺失，并导出 JSONL。采集默认关闭，规则的试跑截止时间单独设置。[配对执行对账](docs/EXECUTION_OBSERVATION.md)
+
+## 跟单方案与自动触发
+
+新建或复制跟单方案后，状态为「未启动」。选择「开始直接跟单」会从之后的新信号开始执行。选择自动触发时，先保存规则，再点「启用规则并让方案待命」。自动待命方案也可以点「手动开一轮」，这轮使用方案自己的群组、金额和风控，结束且在途投注结算后回到待命。[保存与启动流程](docs/EXPLICIT_START_WORKFLOW.md) · [手动开一轮](docs/DISPATCH_ISOLATION_UPGRADE.md#同一方案手动开一轮)
+
+规则可按条件、定时时段或两者组合开轮。「条件 + 定时」只在所选星期和时段内判断是否开新轮，已启动的轮次可跨时段继续。[条件与定时组合](docs/CONDITION_SCHEDULE_TRIGGER.md)
+
+### 按预测表现或连续开奖结果触发
 
 自动触发规则的开始条件及同时达成条件区支持以下四种连续条件，均可选择大小、单双、组合、双组或杀组：
 
@@ -65,7 +82,9 @@ pc28                统一命令入口
 fake_executor.py    模拟执行器
 telegram_executor.py 真实 Telegram 执行器
 platform_alert_notifier.py 告警通知 worker
+platform_auto_trigger.py 自动触发调度 worker
 src/pc28touzhu/pc28_auto_settlement_worker.py PC28 自动结算 worker
+src/pc28touzhu/rule_lab_worker.py 规则实验室模拟与续算 worker
 telegram_profit_bot.py Telegram 收益查询 Bot worker
 telegram_daily_reporter.py Telegram 日报推送 worker
 seed_demo.py        演示数据注入脚本
@@ -96,22 +115,18 @@ pip install -e ".[telegram]"
 
 ### 2）准备配置
 
-```bash
-cp ".env.example" ".env"
-```
-
-默认会从项目根目录 `.env` 读取配置，读取逻辑在 `src/pc28touzhu/config.py`。
-对于 Telegram 告警、收益查询 Bot、日报推送，`.env` 现在只作为默认值；上线后更推荐在后台控制台 `/admin/telegram` 里维护，保存后对应 worker 会在下一轮自动热更新，无需重启。
-
-最小必填项通常是：
+在新检出的项目根目录创建 `.env`。下面的配置使用单独的本机演示库。将两个占位符分别换成独立生成的随机值，平台和执行器共用同一个 `EXECUTOR_API_TOKEN`。
 
 ```env
-DATABASE_PATH=pc28touzhu.db
-EXECUTOR_API_TOKEN=change-me
-SESSION_SECRET=replace-me
+HOST=127.0.0.1
+DATABASE_PATH=data/pc28-demo.db
+EXECUTOR_API_TOKEN=<执行器令牌>
+SESSION_SECRET=<会话签名密钥>
 ```
 
-如果要运行真实 Telegram 执行器，还需要：
+平台默认从项目根目录读取 `.env`，进程环境中的同名变量优先。Telegram 告警、收益 Bot 和日报推送的默认值可在 `/admin/telegram` 更新，对应 worker 在下一轮读取新配置。
+
+真实 Telegram 执行器还需要 API ID 和 API Hash。手机号和 Session 路径优先取任务绑定的托管账号，后两项用于配置执行器的默认账号。
 
 ```env
 TELEGRAM_API_ID=123456
@@ -155,9 +170,9 @@ TG_REPORT_TIMEZONE=Asia/Shanghai
 /auto 2026-08                  自动触发月度总览
 ```
 
-频道榜单包含用户的手动方案与自动触发总盈亏，并列出两类汇总；私聊查询按方案或规则分开。统计统一按北京时间的结算日期归属，跨日、跨月轮次不会全部计入开轮日。
+频道榜单包含手动方案与自动规则的总盈亏，并分别列出两类汇总。私聊可以按方案或规则查询。统计按北京时间逐笔归属。采用执行口径 v2 的投注按实际开奖日记账，例如 11 月 30 日开奖、12 月 1 日才结算，盈亏仍计入 11 月。旧口径的投注按实际结算日记账。
 
-报表使用独立的 `profit_report_daily_stats` 日汇总，按用户、订阅、规则和结算日归并金额与笔数，月报由日汇总计算。结算写入与报表更新处于同一数据库事务；首次升级启动时，只回填一次仍然存在的已结算明细，重复启动不会重复入账。旧版 worker 在升级期间写入的结算也由数据库触发器同步。
+报表使用独立的 `profit_report_daily_stats` 日汇总，按用户、订阅、规则和记账日归并金额与笔数，月报由日汇总计算。数据库在结算事务中同步更新报表，首次升级时一次性回填仍存在的已结算明细。旧版 worker 在升级期间写入的结算也由数据库触发器同步。
 
 当前自动清理策略并非统一保留两个月：
 
@@ -193,6 +208,7 @@ TG_REPORT_TIMEZONE=Asia/Shanghai
 ./pc28 executor executor-001
 ./pc28 alert
 ./pc28 source-sync
+./pc28 auto-trigger
 ./pc28 settlement
 ./pc28 bot
 ./pc28 report
@@ -215,6 +231,7 @@ TG_REPORT_TIMEZONE=Asia/Shanghai
 - 不传 `executor_id` 时，默认管理 `platform + source-sync + auto-trigger + auto-settlement + alert + telegram-bot + telegram-report + rule-lab` 八个服务
 - 传入 `executor_id` 时，会额外管理对应执行器实例
 - `./pc28 executor executor-001` 会以常驻模式运行真实执行器
+- 规则实验室由 `pc28touzhu-rule-lab.service` 运行。部署时核对平台 API 与模拟 worker 使用同一实验目录（`RULE_LAB_DATA_DIR`）和预测源库（`RULE_LAB_SOURCE_DB`）。[实验室部署配置](docs/RULE_LAB.md#部署配置)
 
 ## 本地验证流程
 
@@ -224,21 +241,7 @@ TG_REPORT_TIMEZONE=Asia/Shanghai
 ./pc28 api
 ```
 
-默认监听：
-
-- `http://127.0.0.1:35100`
-
-可访问页面：
-
-- `GET /`
-- `GET /records`
-- `GET /alerts`
-- `GET /autobet/subscriptions`
-- `GET /auto-triggers`
-- `GET /autobet/sources`、`GET /autobet/accounts`、`GET /autobet/targets`、`GET /autobet/templates`
-- `GET /autobet/bot`
-- `GET /autobet`（兼容重定向）
-- `GET /admin`
+按上面的本机配置启动后，浏览器访问 `http://127.0.0.1:35100/` 打开工作台。`GET /api/health` 应返回 `{"status":"ok"}`。程序在未设置 `HOST` 和 `PORT` 时默认监听 `0.0.0.0:35100`。各页面的地址和权限见[当前能力](#当前能力)。
 
 ### 注入演示任务
 
@@ -246,7 +249,7 @@ TG_REPORT_TIMEZONE=Asia/Shanghai
 ./pc28 seed
 ```
 
-该脚本会根据 `.env` 中的演示配置写入一条可执行任务，用于验证“平台派发 -> 执行器回报”闭环。
+在本机演示库首次运行时，脚本会创建演示用户、来源、投递群组和一条待执行任务。演示群组初始为停用，执行器只领取目标已启用且仍在发送时间内的任务。
 
 ### 运行模拟执行器
 
@@ -254,7 +257,11 @@ TG_REPORT_TIMEZONE=Asia/Shanghai
 ./pc28 fake
 ```
 
-模拟执行器不会连接 Telegram，只会拉取任务、打印内容并回报 `delivered`。
+模拟执行器领取任务后在终端打印消息并回报 `delivered`。在空库按上述步骤只注入默认演示数据时，预期日志为 `pulled=0 delivered=0`。可在仓库根目录运行以下离线用例，验证领取一条任务、模拟发送和回报送达的流程。
+
+```bash
+python -m unittest tests.test_executor_runtime.ExecutorRuntimeTests.test_run_executor_cycle_reports_delivered_job
+```
 
 ### 运行真实 Telegram 执行器
 
@@ -264,10 +271,7 @@ TG_REPORT_TIMEZONE=Asia/Shanghai
 
 真实执行器入口是 `telegram_executor.py`，当前基于 `Telethon`。
 
-支持两种会话模式：
-
-- **首次手机号登录**：配置 `TELEGRAM_PHONE`，首次运行时登录并写入 `TELEGRAM_SESSION`
-- **直接复用 session**：`TELEGRAM_SESSION` 指向已有可用 Telethon session
+先在「Telegram 账号」（`/autobet/accounts`）选择「手机号登录」完成授权，或选择「导入 Session」导入有效的 Telethon 会话，再将投递群组绑定到该账号。执行器发送前会检查会话的授权状态。
 
 注意：
 
@@ -280,17 +284,18 @@ TG_REPORT_TIMEZONE=Asia/Shanghai
 当前主链路围绕以下实体组织：
 
 - `users`：平台用户
-- `sources`：来源配置
-- `raw_items`：抓取到的原始载荷
-- `signals`：标准化投注信号
-- `subscriptions`：订阅规则
+- `signal_sources` 保存来源配置
+- `source_raw_items` 保存抓取到的原始载荷
+- `normalized_signals` 保存标准化投注信号
+- `user_subscriptions` 保存跟单方案
+- `auto_trigger_rules` 和 `auto_trigger_rule_routes` 保存自动触发规则及投递路由
 - `telegram_accounts`：用户 Telegram 账号
 - `delivery_targets`：投递目标，必须绑定到某个 Telegram 账号
 - `execution_jobs`：最终待执行任务
 - `executor_instances`：执行器心跳与运行状态
-- `platform_alerts`：平台告警与通知记录
+- `platform_alert_records` 保存平台告警与通知记录
 
-这意味着当前系统已经切到“多用户 + 多账号 + 多目标”的执行模型，不再是单账号、单群的简单发消息脚本。
+规则实验室使用独立的 `rule_lab.db`，其中 `lab_batches`、`lab_experiments` 和 `lab_studies` 分别保存批次、实验版本和方案比较组。
 
 托管账号删除采用“归档后删除”策略：没有启用中群组和待执行任务即可删除；有历史执行记录时保留账号墓碑和历史显示，清除手机号、Session 等凭据，并解除停用/归档群组的账号绑定。
 
@@ -317,6 +322,8 @@ TG_REPORT_TIMEZONE=Asia/Shanghai
 - `/api/platform/raw-items`
 - `/api/platform/signals`
 - `/api/platform/subscriptions`
+- `/api/platform/auto-trigger-rules`
+- `/api/platform/auto-trigger-events`
 - `/api/platform/telegram-accounts`
 - `/api/platform/delivery-targets`
 - `/api/platform/message-templates`
@@ -332,11 +339,14 @@ TG_REPORT_TIMEZONE=Asia/Shanghai
 - `/api/platform/admin/telegram-settings`
 - `/api/platform/admin/executors`
 - `/api/platform/admin/alerts`
+- `/api/platform/rule-lab` 下提供实验批次、比较组、队列、续算、生成规则和配对执行对账接口
 
 ### 执行器接口
 
 - `GET /api/executor/jobs/pull`
+- `POST /api/executor/jobs/<job_id>/validate` 在发送前校验任务
 - `POST /api/executor/jobs/<job_id>/report`
+- `GET /api/executor/reconciliations/pull` 和 `POST /api/executor/jobs/<job_id>/reconcile` 用于核对原任务的投递结果
 - `POST /api/executor/heartbeat`
 
 说明：
@@ -346,7 +356,7 @@ TG_REPORT_TIMEZONE=Asia/Shanghai
 
 ## 关键配置项
 
-来自 `.env.example` 的常用配置分组如下。
+平台和执行器的配置名称及默认值见[配置读取代码](src/pc28touzhu/config.py)。
 
 ### 平台
 
@@ -399,9 +409,9 @@ TG_REPORT_TIMEZONE=Asia/Shanghai
 ./pc28 test
 ```
 
-当前测试目录为 `tests/`，基于 `unittest discover`。
+该命令通过 `unittest discover` 运行 `tests/` 下的 Python 用例。浏览器交互回归使用单独的 Node 脚本，运行方式见[页面回归说明](tests/README.md#导航与页面回归)。
 
-### 来源条件请求
+## 来源条件请求
 
 `ai_trading_simulator_export` 来源会记录上游 `ETag`，后续带 `If-None-Match` 拉取。
 收到 `304` 时跳过重复 JSON 和已解析信号的处理，日志中的 `not_modified` 表示本轮命中次数。
@@ -414,23 +424,38 @@ TG_REPORT_TIMEZONE=Asia/Shanghai
 
 ## 部署
 
-`systemd` 模板与说明见：
+多进程部署使用 systemd。仓库根目录的 `./pc28` 将生命周期命令转交给运维脚本。[systemd 部署说明](deploy/systemd/README.md) · [运维脚本](deploy/systemd/pc28ctl.sh)
 
-- `deploy/systemd/README.md`
+### Docker 部署规则实验室
 
-统一运维脚本实际转发到：
+基础 Compose 启动平台 API。启用规则实验室时，叠加实验室配置，用同一版本的镜像启动模拟 worker。网页负责保存实验，worker 负责回测、前向模拟和续算。[基础配置](docker-compose.yml) · [规则实验室配置](docker-compose.rule-lab.yml) · [镜像入口](Dockerfile)
 
-- `deploy/systemd/pc28ctl.sh`
+| 数据 | 宿主机上的位置 | 容器如何使用 |
+| --- | --- | --- |
+| 平台主库 | `./data/pc28touzhu.db` | API 读写用户、跟单方案和自动规则 |
+| 实验库及配套文件 | `./data/rule_lab/` | API 与 worker 共享整个目录，包括 `rule_lab.db`、导入快照及 SQLite 辅助文件。重建容器后沿用原进度 |
+| 预测源库 | `PC28_PREDICTOR_DATA_DIR` 目录中的 `pc28_predictor.db` | API 读取可选预测器，worker 读取逐期预测和开奖。两个容器都将数据库主文件挂为只读 |
+
+在项目根目录的 `.env` 中填入已有预测库的数据目录，例如 `PC28_PREDICTOR_DATA_DIR=/srv/pc28/predictor-data`。两个容器需要该目录的写权限，方便 SQLite 在上游连接关闭后重新创建 `-wal` 和 `-shm`。请使用只存放预测数据的目录，避免把上游项目的代码和凭据一起挂入容器。仅做历史回测时，也可在专用目录放一份通过 SQLite 在线备份生成的一致快照。前向模拟需要持续更新的预测数据。
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.rule-lab.yml up -d
+docker compose -f docker-compose.yml -f docker-compose.rule-lab.yml logs --tail 30 rule-lab
+```
+
+默认拉取发布镜像。`PC28_IMAGE` 可指定两个容器共同使用的版本。从当前源码验证时可运行 `docker build -t pc28touzhu:local .`，设置 `PC28_IMAGE=pc28touzhu:local`，并在上述启动命令中加上 `--pull never`。
+
+从 systemd 迁移时，核对平台主库位置，保留完整实验目录，同一实验目录只运行一个 worker。容器内的预测库绝对路径与 systemd 模板一致。已有续算实验若使用自定义源库路径，迁移时须保留该绝对路径，以匹配已记录的来源身份。上游若替换数据库主文件，需重建这两个容器以重新绑定新文件。模拟 worker 使用 0.2 核 CPU 和 256 MiB 内存上限，Docker 部署通过 Compose 调整资源。
+
+来源同步、自动触发、结算及 Telegram 执行器按需另行运行。已接入共识持续信号的实验依赖来源同步进程，请让它使用同一平台库、实验目录和预测源库。[共识信号与续算](docs/RULE_LAB.md#共识来源的固定信号快照)
 
 ## 相关文档
 
-- `PROJECT_BRIEF.md`
-- `docs/ARCHITECTURE.md`
-- `docs/DOMAIN_MODEL.md`
-- `docs/API_CONTRACT.md`
-- `docs/SIGNAL_PROTOCOL.md`
-- `docs/AITRADINGSIMULATOR_INTEGRATION.md`
-- `docs/PRODUCT_UX_REDESIGN.md`
+- [规则实验室使用与部署](docs/RULE_LAB.md) · [实验与规则的配对执行对账](docs/EXECUTION_OBSERVATION.md)
+- [跟单玩法与资金策略](docs/GENERIC_PLAY_STAKING.md) · [双组与杀组](docs/GROUP_PLAYS.md) · [定时时段前的有效信号](docs/SCHEDULE_SIGNAL_CARRY.md)
+- [系统架构](docs/ARCHITECTURE.md) · [领域模型](docs/DOMAIN_MODEL.md) · [接口契约](docs/API_CONTRACT.md)
+- [信号协议](docs/SIGNAL_PROTOCOL.md) · [AITradingSimulator 接入](docs/AITRADINGSIMULATOR_INTEGRATION.md) · [可信开奖校验](docs/PC28_TRUSTED_DRAW_ENFORCEMENT.md)
+- [项目背景](PROJECT_BRIEF.md) · [产品设计](docs/PRODUCT_UX_REDESIGN.md)
 
 ## 安全说明
 
@@ -452,12 +477,12 @@ TG_REPORT_TIMEZONE=Asia/Shanghai
 
 自动规则的“过关轮次管理”独立设置：
 
-- 每个方案每天最多启动 1–1000 轮；同一规则关联多个方案时各自计次，同一轮投递多个群只计一次。
+- 每个方案可设每日启动上限，定时或「条件 + 定时」的过关规则还可设每个时段的上限。两项均接受 0–1000，0 表示该项不限。同一规则关联多个方案时各自计次，同一轮投递多个群只计一次。
 - 过关成功或本轮资金耗尽后，分别选择“等待条件”“直接续开”“当天收工”。等待条件必须使用本轮完成期之后的新开奖证据，并遵守触发冷却；直接续开不重新等条件和触发冷却，仍受日次数、风控、规则启停和投注窗口限制。
 - 每次自动新轮从方案的起始金额开始，本轮使用启动时的投注与结束配置快照。进行中修改方案不会改变已运行轮的投注结构、金额或关数。
 - 规则卡片显示各方案的已用次数和各投递的过关状态。“恢复本方案待命”只作用于该规则和该方案，不立即派单、不清空已用次数或当日盈亏。次数已满需先明确提高上限；未结算、停用或风控仍触发时不能恢复。
 
-启动次数按北京时间启动日归属。跨午夜未结束的一轮继续原进度，结算盈亏仍按原有结算日期统计。没有创建新投注任务的检查不耗次数；“仅开轮、不立即派发”则会认领一次额度，之后首个可投注信号属于同一轮。
+启动次数按北京时间启动日归属。进行中的轮次可跨午夜继续。只检查条件时不耗次数，选择「仅开轮、不立即派发」会认领一次额度，之后首个可投注信号属于同一轮。
 
 升级前的规则显示“沿用原有结束设置”，其旧生命周期会冻结保存，不随之后修改手动方案而变化。普通保存不会解封旧收工；明确切换到规则控制后，可在额度和风控允许时恢复指定方案待命，其他受原整规则收工影响的方案仍保持停止。
 

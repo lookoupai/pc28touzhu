@@ -1,0 +1,38 @@
+services:
+  pc28touzhu:
+    environment: &lab-environment
+      RULE_LAB_DATA_DIR: /app/data/rule_lab
+      # The source's absolute path is part of the lab's historical input identity.
+      RULE_LAB_SOURCE_DB: /www/wwwroot/AITradingSimulator/pc28_predictor.db
+    volumes:
+      # SQLite opens the main file read-only but needs the directory for WAL/SHM.
+      - &predictor-dir
+        type: bind
+        source: ${PC28_PREDICTOR_DATA_DIR:?Set PC28_PREDICTOR_DATA_DIR to the predictor database directory}
+        target: /www/wwwroot/AITradingSimulator
+        bind:
+          create_host_path: false
+      - &predictor-db
+        type: bind
+        source: ${PC28_PREDICTOR_DATA_DIR:?Set PC28_PREDICTOR_DATA_DIR}/pc28_predictor.db
+        target: /www/wwwroot/AITradingSimulator/pc28_predictor.db
+        read_only: true
+        bind:
+          create_host_path: false
+
+  rule-lab:
+    image: ${PC28_IMAGE:-lookoupai/pc28touzhu:latest}
+    pull_policy: always
+    command: ["python", "-m", "pc28touzhu.rule_lab_worker"]
+    environment:
+      <<: *lab-environment
+      SQLITE_TMPDIR: /app/data/rule_lab
+    volumes:
+      - ./data/rule_lab:/app/data/rule_lab
+      - *predictor-dir
+      - *predictor-db
+    network_mode: none
+    cpus: 0.2
+    mem_limit: 256m
+    memswap_limit: 256m
+    restart: unless-stopped

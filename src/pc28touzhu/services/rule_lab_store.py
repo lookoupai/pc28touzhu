@@ -9,7 +9,8 @@ import re
 import shutil
 import sqlite3
 import threading
-from contextlib import contextmanager
+import time
+from contextlib import closing, contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -30,6 +31,13 @@ class RuleLabError(Exception):
     def __init__(self, code: str, message: str, status: int = 400):
         super().__init__(message)
         self.code, self.message, self.status = code, message, status
+
+
+def _store_busy(error):
+    if isinstance(error, RuleLabError):
+        return error.code == 'store_busy'
+    message = str(error).lower()
+    return 'locked' in message or 'busy' in message
 
 
 def _dump(value):
@@ -139,7 +147,7 @@ class RuleLabStore:
             if conn is not None:
                 conn.rollback()
             message = str(exc).lower()
-            if 'locked' in message or 'busy' in message:
+            if _store_busy(exc):
                 raise RuleLabError('store_busy', '模拟账本正忙，请稍后重试', 503) from exc
             if 'full' in message:
                 raise RuleLabError('storage_limit', '模拟存储空间不足，已保留现有成绩', 503) from exc
@@ -163,8 +171,21 @@ class RuleLabStore:
 
     def initialize(self):
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        # The API and worker can both reach a fresh ledger before WAL is enabled.
+        deadline = time.monotonic() + 3
+        while True:
+            try:
+                return self._initialize_schema()
+            except (sqlite3.OperationalError, RuleLabError) as exc:
+                if not _store_busy(exc):
+                    raise
+                if time.monotonic() >= deadline:
+                    raise RuleLabError('store_busy', '模拟账本正忙，请稍后重试', 503) from exc
+            time.sleep(.05)
+
+    def _initialize_schema(self):
         # journal mode cannot be changed inside the schema transaction.
-        with sqlite3.connect(str(self.db_path), timeout=.25) as connection:
+        with closing(sqlite3.connect(str(self.db_path), timeout=.25)) as connection:
             if not connection.execute("SELECT 1 FROM sqlite_master WHERE type='table' LIMIT 1").fetchone():
                 connection.execute('PRAGMA auto_vacuum=INCREMENTAL')
             connection.execute('PRAGMA journal_mode=WAL')

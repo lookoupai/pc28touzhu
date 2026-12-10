@@ -1,6 +1,6 @@
 services:
   pc28touzhu:
-    image: lookoupai/pc28touzhu:latest
+    image: ${PC28_IMAGE:-lookoupai/pc28touzhu:latest}
     container_name: pc28touzhu
     pull_policy: always
     ports:
