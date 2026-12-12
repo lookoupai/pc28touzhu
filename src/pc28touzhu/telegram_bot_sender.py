@@ -41,6 +41,8 @@ class TelegramBotSender:
         message_text: str,
         *,
         reply_markup: Optional[Dict[str, Any]] = None,
+        thread_id: Optional[int] = None,
+        reply_to: Optional[int] = None,
     ) -> Dict[str, Any]:
         chat_id = str(target_chat_id or "").strip()
         if not chat_id:
@@ -51,6 +53,10 @@ class TelegramBotSender:
             "text": str(message_text or ""),
             "disable_web_page_preview": True,
         }
+        if thread_id:
+            payload['message_thread_id'] = int(thread_id)
+        if reply_to:
+            payload['reply_parameters'] = {'message_id': int(reply_to), 'allow_sending_without_reply': False}
         if isinstance(reply_markup, dict) and reply_markup:
             payload["reply_markup"] = reply_markup
         result = self._request(
@@ -65,6 +71,25 @@ class TelegramBotSender:
             "text": message_text,
             "target_chat_id": chat_id,
         }
+
+    def verify_chat(self, chat_id, user_id):
+        chat = self._request('getChat', payload={'chat_id':chat_id})['result']
+        if chat['type'] not in ('channel','supergroup','group'):
+            raise ValueError('请选择频道或群组')
+        bot = self._request('getMe')['result']
+        for account in (bot['id'], user_id):
+            member = self._request('getChatMember', payload={'chat_id':chat['id'], 'user_id':account})['result']
+            if member['status'] not in ('administrator','creator'):
+                raise PermissionError('需要管理员权限')
+            if chat['type'] == 'channel' and member['status'] != 'creator' and not member.get('can_post_messages'):
+                raise PermissionError('需要频道发布权限')
+        return chat
+
+    def create_topic(self, chat_id, name):
+        return self._request('createForumTopic', payload={'chat_id':chat_id, 'name':name})['result']['message_thread_id']
+
+    def pin(self, chat_id, message_id):
+        self._request('pinChatMessage', payload={'chat_id':chat_id, 'message_id':message_id, 'disable_notification':True})
 
     def edit_text(
         self,

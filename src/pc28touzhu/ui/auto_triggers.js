@@ -784,6 +784,7 @@
                     cycleRuntimeHtml(rule) +
                     '<div class="rule-actions">' +
                         '<button class="tiny-btn edit-rule-btn" type="button" data-id="' + escapeHtml(rule.id) + '">编辑</button>' +
+                        (rule.status === 'archived' ? '' : '<a class="tiny-btn" href="/live?auto=' + encodeURIComponent(rule.id) + '">策略直播</a>') +
                         '<button class="tiny-btn copy-rule-btn" type="button" data-id="' + escapeHtml(rule.id) + '">复制为未启用规则</button>' +
                         '<button class="tiny-btn run-rule-btn" type="button" data-id="' + escapeHtml(rule.id) + '">检查</button>' +
                         (isDailyRiskStopped(rule) || stoppedRouteCount ? '<button class="tiny-btn resume-rule-btn" type="button" data-id="' + escapeHtml(rule.id) + '">恢复规则日风控</button>' : '') +

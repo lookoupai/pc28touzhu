@@ -1,0 +1,49 @@
+.live { font-size:14px; font-variant-numeric:tabular-nums; overflow-wrap:anywhere }
+.live :is(h1,h2,h3,p) { margin:0; letter-spacing:0 }
+.live h2 { font-size:19px }
+.live h3 { font-size:16px }
+.live p,.live small,.live time { color:var(--muted); font-size:13px; line-height:1.7 }
+.live button,.live a { cursor:pointer; font:inherit; color:#12665e }
+.live button { border:1px solid #d5e0e4; border-radius:6px; background:white; min-height:36px; padding:6px 13px }
+.live button:hover { background:#eff6f5 }
+.live button:disabled { opacity:.55; cursor:default }
+.live button.primary-btn { color:white; border-color:#0f766e; padding:9px 16px }
+.live .actions,.live .line,.live .metrics,.live #tabs { display:flex; flex-wrap:wrap; align-items:center; gap:10px }
+.live .line { justify-content:space-between; padding:18px 0; border-bottom:1px solid var(--line) }
+.live .line > div:first-child { flex:1 1 180px; min-width:0 }
+.live .actions label { display:flex; align-items:center; gap:6px }
+.live #tabs { gap:20px; border-bottom:1px solid var(--line); margin-bottom:14px }
+.live #tabs button { padding:12px 0; border:0; border-radius:0; background:none; color:#596974; border-bottom:3px solid transparent }
+.live #tabs [aria-pressed=true] { color:#0f766e; border-color:currentColor; font-weight:bold }
+.live #content { background:white; padding:0 22px; min-height:150px }
+.live .metrics { gap:20px; padding:16px 0 }
+.live .metrics > div { min-width:88px; flex:1 1 auto }
+.live strong { display:block; margin-top:3px; font-size:17px }
+.live .pos,.live .running { color:#087568 }
+.live .neg,.live #formError,.live #statusMessage:not(:empty) { color:#ad392e }
+.live .state { display:inline-block; padding:3px 7px; font-size:12px; border-radius:4px; background:#edf2f5; margin-left:8px }
+.live .running { background:#e6f6f1 }
+.live .empty { padding:50px 0; text-align:center }
+.live input:not([type=checkbox]),.live select { min-width:0; width:100%; font:inherit; color:inherit; height:40px; border:1px solid #ccd8dd; border-radius:6px; background:white; padding:0 10px }
+.live input[type=checkbox] { accent-color:#0f766e; width:17px; height:17px; flex-shrink:0 }
+.live dialog { width:min(530px,94%); padding:22px; border:0; border-radius:8px; color:var(--text); max-height:91dvh; margin:auto }
+.live dialog::backdrop { background:#10252f60 }
+.live form,.live label,.live #destinations { display:grid; gap:12px; min-width:0 }
+.live label { gap:6px }
+.live .pair { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px }
+.live fieldset { border:1px solid var(--line); min-width:0; border-radius:6px; margin:0; padding:10px }
+.live legend { color:#53656e; padding:0 6px }
+.live #chart { width:100%; height:150px; display:block; margin:12px 0 }
+.live details { padding:12px 0; border-top:1px solid var(--line) }
+.live summary { cursor:pointer; line-height:1.9 }
+.live #statusMessage:not(:empty) { padding:10px 0 }
+.live #command { display:block; user-select:all; padding:10px 0; color:#0f766e }
+@media(max-width:700px){
+    .live #tabs { gap:10px; justify-content:space-between; font-size:13px }
+    .live #content { padding:0 12px }
+    .live .line { align-items:stretch; flex-direction:column; gap:12px }
+    .live .line > div:first-child { flex:auto }
+    .live .metrics { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px; padding:8px 0 }
+    .live .metrics strong { font-size:15px }
+    .live dialog { padding:15px }
+}

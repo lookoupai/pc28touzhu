@@ -16,6 +16,7 @@ PC28 投注信号平台与 Telegram 执行器。平台接入预测来源，按�
   - 跟单方案：`/autobet/subscriptions`，自动触发：`/auto-triggers`
   - 资源配置：`/autobet/sources`、`/autobet/accounts`、`/autobet/targets`、`/autobet/templates`
   - 收益 Bot 绑定：`/autobet/bot`
+  - [策略直播](docs/STRATEGY_LIVE.md)：`/live`，可选独立进程 `./pc28 live`
   - 原 `/autobet` 兼容跳转到工作台，旧区块链接映射到对应页面
   - 规则实验室（管理员）位于 `/rule-lab`
   - 管理控制台从 `/admin` 进入值班总览，另有来源接入、信号、执行、告警、Telegram 配置和支持查询页

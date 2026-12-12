@@ -326,6 +326,8 @@ class PlatformApiApplication:
             "/assets/app-shell.css": ("app_shell.css", "text/css"),
             "/assets/app-shell.js": ("app_shell.js", "application/javascript"),
             "/assets/bot-binding.js": ("bot_binding.js", "application/javascript"),
+            "/assets/live.js": ("live.js", "application/javascript"),
+            "/assets/live.css": ("live.css", "text/css"),
             "/assets/workbench.css": ("workbench.css", "text/css"),
             "/assets/rule_lab.css": ("rule_lab.css", "text/css"),
             "/assets/rule_lab.js": ("rule_lab.js", "application/javascript"),
@@ -1012,6 +1014,33 @@ class PlatformApiApplication:
                 payload=_read_json_body(environ),
             )
             return _json_response(start_response, 200, payload)
+
+        if path == '/api/platform/live':
+            import time
+            from pc28touzhu.services import live_publisher, strategy_live
+            uid = current_user['id']
+            if method == 'GET':
+                sid = _query_value(environ, 'id')
+                before = _query_value(environ, 'before')
+                with self.repository._connect() as db:
+                    db.execute('BEGIN')
+                    result = strategy_live.overview(db, uid, int(time.time()),
+                        int(sid) if sid else None, int(before) if before else None)
+            elif method == 'POST':
+                if environ.get('CONTENT_TYPE','').split(';')[0].strip() != 'application/json':
+                    raise ValueError('需要 JSON 请求')
+                body = _read_json_body(environ)
+                action = body.get('action')
+                if not isinstance(action, str):
+                    raise ValueError('操作无效')
+                if action in ('private','code','chat','topic'):
+                    client = live_publisher.configured_bot(self.repository, self.runtime_config) if action in ('chat','topic') else None
+                    result = live_publisher.bind(self.repository, uid, body, client)
+                else:
+                    result = strategy_live.manage(self.repository, uid, body)
+            else:
+                return _json_response(start_response, 405, {'error':'method not allowed'})
+            return _json_response(start_response, 200, result)
 
         if path == "/api/platform/telegram-binding":
             if method == "GET":

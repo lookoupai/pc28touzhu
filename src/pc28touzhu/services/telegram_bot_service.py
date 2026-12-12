@@ -1515,6 +1515,17 @@ def process_telegram_bot_cycle(
         telegram_user_id = from_user.get("id")
         telegram_username = str(from_user.get("username") or "").strip()
 
+        if chat_type in ('group','supergroup') and text.startswith('/livebind'):
+            from pc28touzhu.services.live_publisher import group_command
+            try:
+                bound = group_command(repository, bot_client, message)
+            except Exception:
+                bound = False
+            handled_count += int(bound)
+            ignored_count += int(not bound)
+            if update_id > 0:
+                repository.update_telegram_bot_runtime_state(bot_name=bot_name, last_update_id=update_id)
+            continue
         if not message or not text or not chat_id or telegram_user_id is None or chat_type != "private":
             ignored_count += 1
             if update_id > 0:

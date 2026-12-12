@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>策略直播 · pc28touzhu</title>
+<link rel="stylesheet" href="/assets/home.css"><link rel="stylesheet" href="/assets/live.css">
+</head>
+<body>
+__APP_SHELL__
+<main class="app-page live" id="mainContent" tabindex="-1">
+    <header class="app-page-heading"><div><h1>策略直播</h1><p id="worker">正在连接</p></div>
+        <div class="actions"><button class="ghost-btn" id="refresh">刷新</button><button class="primary-btn" id="newLive" disabled>新建直播</button></div>
+    </header>
+    <div id="statusMessage" role="status"></div>
+    <nav id="tabs" aria-label="直播视图">
+        <button data-tab="current" aria-pressed="true">直播大厅</button><button data-tab="history">历史战绩</button>
+        <button data-tab="targets">分享目标</button><button data-tab="queue">发布队列</button>
+    </nav>
+    <section id="content"></section>
+    <dialog id="editor" aria-labelledby="editorTitle">
+        <form id="launch">
+            <h2 id="editorTitle">新建直播</h2>
+            <label>直播来源<select required id="source"></select></label>
+            <label>公开名称<input id="alias" required maxlength="48" placeholder="仅向观众展示此名称"></label>
+            <div class="pair"><label>模拟账本<select id="mode"></select></label>
+                <label id="initialField">初始本金 (U)<input id="initial" type="number" min="0.01" max="100000000" value="100" step="0.01" required></label>
+            </div>
+            <label id="bookField" hidden>共享账本名称<input id="bookName" maxlength="48"></label>
+            <label>发布时间<select id="delay"><option value="0">实时</option><option value="30">延迟 30 秒</option><option value="60">延迟 60 秒</option><option value="-1">开奖后</option></select></label>
+            <div id="destinations"></div>
+            <div class="actions"><label><input type="checkbox" id="board" checked> 置顶看板</label><label><input type="checkbox" id="daily" checked> 逐笔目标同步日报</label></div>
+            <p id="formError" role="alert"></p>
+            <div class="actions"><button class="primary-btn" type="submit">开始直播</button><button class="ghost-btn" type="button" id="cancel">取消</button></div>
+        </form>
+    </dialog>
+</main>
+__ACCOUNT_DIALOG__
+<script src="/assets/ui-text.js"></script><script src="/assets/auth-panel.js"></script>
+<script src="/assets/account-menu.js"></script><script src="/assets/auth-guard.js"></script><script src="/assets/live.js"></script>
+</body></html>

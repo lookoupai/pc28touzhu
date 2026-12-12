@@ -4533,6 +4533,7 @@
                     ]),
                     stoppedReasonMarkup,
                     canManualRound && manualBlockedReason ? '<div class="config-card-note">' + escapeHtml(manualBlockedReason) + '，结束并完成结算后可手动开一轮。</div>' : '',
+                    item.status === 'archived' ? '' : '<a class="ghost-btn link-btn" href="/live?manual=' + encodeURIComponent(item.id) + '">策略直播</a>',
                     renderManualCycleState(item),
                     settlementPanelMarkup,
                     expandedDetailMarkup,

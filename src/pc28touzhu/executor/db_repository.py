@@ -1115,6 +1115,8 @@ class DatabaseRepository:
             from pc28touzhu.services.execution_observation import initialize as observation_schema
             observation_schema(conn)
             ensure_profit_reporting(conn)
+            from pc28touzhu.services.strategy_live import initialize as live_schema
+            live_schema(conn)
             self._migrate_legacy_cycle_states(conn)
             conn.commit()
 

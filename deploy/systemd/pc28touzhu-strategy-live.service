@@ -1,0 +1,16 @@
+[Unit]
+Description=PC28 strategy live ledger and Telegram publisher
+After=network.target pc28touzhu-platform.service
+
+[Service]
+Type=simple
+WorkingDirectory=/www/wwwroot/pc28touzhu
+EnvironmentFile=/www/wwwroot/pc28touzhu/.env
+ExecStart=/www/wwwroot/pc28touzhu/deploy/systemd/pc28-python.sh -m pc28touzhu.services.live_publisher
+Restart=on-failure
+RestartSec=5
+User=www
+Group=www
+
+[Install]
+WantedBy=multi-user.target

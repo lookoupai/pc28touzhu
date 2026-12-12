@@ -51,6 +51,7 @@ usage() {
   ./pc28 auto-trigger
   ./pc28 settlement
   ./pc28 bot
+  ./pc28 live
   ./pc28 report
   ./pc28 seed
   ./pc28 test
@@ -121,6 +122,9 @@ case "${COMMAND}" in
         ;;
     bot)
         exec env TG_BOT_ONCE=false "${PYTHON_LAUNCHER}" "telegram_profit_bot.py"
+        ;;
+    live)
+        run_module pc28touzhu.services.live_publisher
         ;;
     report)
         exec env TG_REPORT_ONCE=false "${PYTHON_LAUNCHER}" "telegram_daily_reporter.py"

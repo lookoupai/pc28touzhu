@@ -8,6 +8,7 @@ PAGE_GROUPS = (
     ("策略管理", (
         ("/autobet/subscriptions", "跟单方案", "autobet.html"),
         ("/auto-triggers", "自动触发", "auto_triggers.html"),
+        ("/live", "策略直播", "live.html"),
     )),
     ("资源配置", (
         ("/autobet/sources", "方案来源", "autobet.html"),
